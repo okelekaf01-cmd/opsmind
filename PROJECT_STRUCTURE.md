@@ -1,7 +1,7 @@
 # OpsMind 项目目录结构
 
 ## 项目概述
-OpsMind 是一个智能运营助手，基于 Python + Streamlit + PandasAI + MaxKB API 的技术栈，用于数据分析和智能查询。
+OpsMind 是一个智能运营助手，基于 Python + Streamlit + DeepSeek LLM + MaxKB API 的技术栈，用于数据分析和智能查询。
 
 **当前版本**: v0.4.0  
 **最后更新**: 2026-02-27  
@@ -29,7 +29,7 @@ opsmind/
 │   │
 │   ├── services/                     # 业务逻辑层
 │   │   ├── __init__.py               # ✅ 模块导出
-│   │   ├── pandas_ai_service.py      # ✅ 数据分析引擎
+│   │   ├── data_engine.py           # ✅ 数据分析引擎
 │   │   ├── knowledge_engine.py       # ✅ 知识库引擎
 │   │   ├── context_manager.py        # ✅ 会话上下文管理器
 │   │   ├── chart_recommender.py      # ✅ 智能图表推荐引擎
@@ -70,7 +70,7 @@ opsmind/
 |------|------|------|------------|
 | **配置管理** | `config.py` | 环境变量和配置管理 | `Config`, `setup_logging()` |
 | **三维意图识别** | `router.py` | primary/domain/logic 三维分类 | `classify_query()`, `IntentResult` |
-| **数据分析** | `pandas_ai_service.py` | AI 数据分析 | `DataAnalysisEngine`, `analyze_data()` |
+| **数据分析** | `data_engine.py` | AI 数据分析 | `DataAnalysisEngine`, `analyze_data()` |
 | **知识库** | `knowledge_engine.py` | MaxKB 知识库查询 | `MaxKBEngine`, `ask_knowledge_base()` |
 | **工作流** | `main_workflow.py` | 中枢大脑协调 | `OpsMindCore`, `process_query()` |
 | **上下文管理** | `context_manager.py` | 会话和上下文管理 | `ContextManager`, `SessionContext` |

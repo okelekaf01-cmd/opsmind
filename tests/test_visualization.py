@@ -89,7 +89,7 @@ def test_integration():
     print("测试集成功能")
     print("=" * 60)
     
-    from src.services.pandas_ai_service import DataAnalysisEngine
+    from src.services.data_engine import DataAnalysisEngine
     
     sample_data = {
         '日期': pd.date_range('2024-01-01', periods=50, freq='D'),

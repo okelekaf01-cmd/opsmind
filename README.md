@@ -1,6 +1,6 @@
 # OpsMind - 智能运营助手 🤖
 
-一个基于 **Python + Streamlit + PandasAI + MaxKB** 的智能运营助手系统。通过 AI 能力和知识库集成，为用户提供数据分析、文档查询、流程咨询等一站式运营支持。
+一个基于 **Python + Streamlit + DeepSeek LLM + MaxKB** 的智能运营助手系统。通过 AI 能力和知识库集成，为用户提供数据分析、文档查询、流程咨询等一站式运营支持。
 
 **项目状态**: 🚧 开发中（功能完善阶段）
 
@@ -29,8 +29,8 @@ OpsMind 是一个智能运营辅助系统，核心功能包括：
 |------|------|--------|
 | **意图识别** | 自动识别用户查询类型 | DeepSeek LLM |
 | **知识库查询** | RAG 式的文档检索和问答 | MaxKB API |
-| **数据分析** | Excel/CSV 数据分析和可视化 | PandasAI + DeepSeek |
-| **图表生成** | 自动生成数据分析图表 | PandasAI |
+| **数据分析** | Excel/CSV 数据分析和可视化 | DeepSeek LLM |
+| **图表生成** | 自动生成数据分析图表 | Plotly + Matplotlib |
 | **多轮对话** | 支持上下文相关的对话 | Streamlit + DeepSeek |
 
 ### 💡 应用场景
@@ -51,7 +51,7 @@ Frontend:        Streamlit
 Backend:         Python 3.8+
 LLM:             DeepSeek API
 知识库:          MaxKB API
-数据分析:        PandasAI
+数据分析:        Pandas + DeepSeek
 数据处理:        Pandas + NumPy
 ```
 
@@ -61,7 +61,6 @@ LLM:             DeepSeek API
 |----|------|------|
 | `streamlit` | 1.28.0 | Web UI 框架 |
 | `pandas` | 2.0.3 | 数据处理 |
-| `pandasai` | 1.3.0 | AI 数据分析 |
 | `openai` | 1.3.0 | LLM API 客户端 |
 | `python-dotenv` | 1.0.0 | 环境变量管理 |
 | `requests` | 2.31.0 | HTTP 请求 |
@@ -97,9 +96,9 @@ get_intent(user_query: str) -> str  # 返回 "RAG" 或 "DATA"
 route_query(user_query: str) -> dict  # 完整路由信息
 ```
 
-#### 3. 数据分析引擎 (`src/services/pandas_ai_service.py`) ✓
+#### 3. 数据分析引擎 (`src/services/data_engine.py`) ✓
 - ✅ 支持 Excel/CSV 文件读取
-- ✅ 集成 PandasAI + DeepSeek 进行智能数据分析
+- ✅ 集成 DeepSeek LLM 进行智能数据分析
 - ✅ 智能图表生成（支持 14 种图表类型）
   - 基础图表：直方图、箱线图、热力图、折线图、条形图、散点图
   - 高级图表：饼图、堆叠条形图、分组条形图、小提琴图、核密度图、面积图、堆叠面积图、雷达图、配对图
@@ -169,7 +168,7 @@ opsmind/
 │   │
 │   ├── services/                     # 业务逻辑层
 │   │   ├── __init__.py               # ✅ 模块导出
-│   │   ├── pandas_ai_service.py      # ✅ 数据分析引擎
+│   │   ├── data_engine.py           # ✅ 数据分析引擎
 │   │   ├── knowledge_engine.py       # ✅ 知识库引擎
 │   │   └── deepseek_service.py       # 待开发
 │   │
@@ -264,7 +263,7 @@ LOG_LEVEL=INFO
 python src/router.py
 
 # 测试数据分析引擎
-python src/services/pandas_ai_service.py
+python src/services/data_engine.py
 
 # 测试知识库引擎
 python src/services/knowledge_engine.py
@@ -623,7 +622,6 @@ MIT License - 详见 [LICENSE](LICENSE) 文件
 感谢以下开源项目和服务：
 
 - [Streamlit](https://streamlit.io) - Web UI 框架
-- [PandasAI](https://github.com/Sinaptik-AI/pandas-ai) - AI 数据分析
 - [DeepSeek](https://deepseek.com) - LLM 服务
 - [MaxKB](https://maxkb.com) - 知识库平台
 

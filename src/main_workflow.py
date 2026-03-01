@@ -1,6 +1,6 @@
 """
 OpsMind 中枢大脑 - 工作流集成
-将 router（意图识别）、knowledge_engine（知识库）、pandas_ai_service（数据分析）
+将 router（意图识别）、knowledge_engine（知识库）、data_engine（数据分析）
 整合为一个完整的工作流程
 集成会话上下文管理功能
 """

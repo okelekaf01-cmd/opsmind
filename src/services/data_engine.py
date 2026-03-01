@@ -1,5 +1,5 @@
 """
-数据分析引擎 - 使用 PandasAI + DeepSeek
+数据分析引擎 - 基于 DeepSeek LLM
 用于处理 Excel 数据分析、统计、图表生成等任务
 """
 
@@ -37,7 +37,7 @@ class DataAnalysisEngine:
     
     功能：
     - 读取和解析 Excel/CSV 文件
-    - 使用 PandasAI + DeepSeek 进行智能数据分析
+    - 使用 DeepSeek LLM 进行智能数据分析
     - 自动生成图表
     - 错误处理和日志记录
     """
