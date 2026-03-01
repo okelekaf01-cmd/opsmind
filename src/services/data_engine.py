@@ -195,7 +195,6 @@ class DataAnalysisEngine:
                 "bar":              "条形图 - 对比分类数据",
                 "scatter":          "散点图 - 查看变量关系",
                 "pie":              "饼图 - 显示占比（需要分类列）",
-                "binned_pie":       "分箱饼图 - 将数值列分箱后显示占比（如年龄结构、收入分布）",
                 "stacked_bar":      "堆叠条形图 - 多分类对比",
                 "grouped_bar":      "分组条形图 - 分组对比",
                 "violin":           "小提琴图 - 查看分布",
@@ -207,18 +206,35 @@ class DataAnalysisEngine:
                 "population_pyramid":    "人口金字塔图 - 对比两组数据在各类别的分布",
                 "percent_stacked_bar":   "百分比堆叠柱状图 - 展示各类别中各分组的百分比构成（总和100%）",
                 # ── ACHIEVING（进度与达成） ────────────────────────────────
+                "kpi_card": "KPI指标卡 - 突出展示单个或多个关键数字指标及达成率",
                 "bullet":   "子弹图 - 对比实际值与目标值，并显示背景预警区间（差/中/好）",
                 "gauge":    "仪表盘 - 展示单指标或多类别的完成进度，含颜色区间",
                 # ── COMPOSITION（结构与演变） ─────────────────────────────
                 "waterfall":  "瀑布图 - 展示数值从起点到终点的逐步增减演变",
+                "treemap":    "矩形树图 - 用面积大小展示层级结构占比（含多级分类）",
+                "waffle":     "华夫饼图 - 用10×10方格展示各类别的百分比构成",
                 "sunburst":   "旭日图 - 展示多级层级结构的占比（如大类→中类→小类）",
                 # ── FLOW（流转与损耗） ────────────────────────────────────
                 "sankey":  "桑基图 - 展示复杂流向及流量大小（source→target）",
                 "funnel":  "漏斗图 - 展示多阶段转化率分析",
                 # ── DISTRIBUTION（分布与集中） ────────────────────────────
-                "choropleth":        "地理地图 - 展示各省份/地区的数值分布（需 GeoJSON）",
+                "hexbin":        "蜂巢图 - 大数据集双变量密度分布（六边形分箱）",
+                "choropleth":    "地理地图 - 展示各省份/地区的数值分布（需 GeoJSON）",
                 # ── CORRELATION（关联与对比） ─────────────────────────────
+                "bubble":              "气泡图 - 三维变量关系（X轴、Y轴、气泡大小）",
                 "correlation_heatmap": "相关性热力矩阵 - 展示多变量间相关系数（pearson/spearman）",
+                # ── COMPARISON（排名对比） ────────────────────────────────
+                "polar_bar":   "极坐标柱状图 - 展示各方向/类别的数值强度（罗盘式）",
+                "mirror_bar":  "镜像条形图 - 两组指标的背靠背水平对比（如男/女、实际/预算）",
+                # ── TREND 新增 ────────────────────────────────────────────
+                "candlestick": "蜡烛图 - 展示金融OHLC价格数据（K线图）",
+                "step":        "阶梯图 - 展示离散时间步长的阶梯式变化（阶跃折线）",
+                # ── QUALITY（工程/质量） ──────────────────────────────────
+                "pareto":          "帕累托图 - 柱状图降序+累计占比折线，识别主要问题（80/20法则）",
+                "control_chart":   "控制图 - SPC质量控制图，含均值线和±Nσ控制限，识别过程异常",
+                "qqplot":          "Q-Q图 - 检验数值列是否符合正态分布",
+                # ── PROCESS（流程/进度） ──────────────────────────────────
+                "gantt":  "甘特图 - 展示项目任务的时间进度和里程碑（需开始/结束日期列）",
             }
             
             # 构建领域/逻辑上下文注入块（有则显示，无则省略）
@@ -242,8 +258,18 @@ class DataAnalysisEngine:
 请根据用户问题，选择合适的图表类型。注意：
 1. **用户明确要求的图表类型必须选择**，例如用户说"饼图"、"柱状图"、"折线图"等，必须包含对应类型
 2. 数据分析应默认包含可视化，请主动推荐 2-4 个相关图表
-3. 如果用户询问"年龄结构"、"年龄段分布"、"收入分布"等需要将数值分组的占比问题，选择 binned_pie
-4. 如果用户要求饼图但没有分类列，但有合适的数值列（如年龄、收入），选择 binned_pie 或 pie
+3. 【Logic维度优先推荐】若有分析逻辑导向，优先选择对应逻辑的专业图表：
+   - ACHIEVING → kpi_card / bullet / gauge
+   - COMPARISON → mirror_bar / polar_bar / grouped_bar / radar
+   - COMPOSITION → treemap / waffle / waterfall / sunburst
+   - DISTRIBUTION → hexbin / histogram / boxplot
+   - FLOW → sankey / funnel
+   - GEOSPATIAL → choropleth
+   - PROCESS → gantt / waterfall
+   - QUALITY → pareto / control_chart / qqplot
+   - TREND → candlestick / step / line / area
+   - CORRELATION → bubble / correlation_heatmap / scatter
+4. candlestick 仅在数据含 open/high/low/close 四列时选择；gantt 仅在含任务名+日期列时选择
 5. 即使数据特征不完全匹配，只要用户要求，也要尝试生成
 
 请以 JSON 格式返回（只返回 JSON，不要其他内容）：
@@ -251,9 +277,7 @@ class DataAnalysisEngine:
   "chart_types": ["bar", "pie"],
   "binned_columns": [],
   "reason": "用户询问各城市销售占比，需要条形图和饼图"
-}}
-
-如果需要分箱饼图，请在 binned_columns 中指定需要分箱的数值列名称。"""
+}}"""
             
             response = self.client.chat.completions.create(
                 model="deepseek-chat",
@@ -480,7 +504,7 @@ class DataAnalysisEngine:
 
         # ── 7. Schema 验证：必填字段存在 + 列名有效 → 决定 status ─────────────
         # 非列名字段（值不是列名，跳过列名校验）
-        NON_COL_FIELDS = {"agg_func", "method", "left_label", "right_label"}
+        NON_COL_FIELDS = {"agg_func", "method", "left_label", "right_label", "sigma", "gridsize", "label"}
         validated_mappings: Dict[str, Any] = {}
 
         for ct in chart_types:
@@ -1881,6 +1905,528 @@ class DataAnalysisEngine:
                         logger.info(f"生成地区分布图: {chart_path}")
                     except Exception as e:
                         logger.warning(f"生成地区分布图失败: {str(e)}")
+
+            # 23. 蜡烛图 (K线图)
+            if "candlestick" in chart_types:
+                m = column_mappings.get("candlestick", {})
+                if not _skip("candlestick", m):
+                    try:
+                        import mplfinance as mpf
+                        date_col  = m["date_col"]
+                        open_col  = m["open_col"]
+                        high_col  = m["high_col"]
+                        low_col   = m["low_col"]
+                        close_col = m["close_col"]
+                        ohlc = df[[date_col, open_col, high_col, low_col, close_col]].copy()
+                        ohlc[date_col] = pd.to_datetime(ohlc[date_col])
+                        ohlc = ohlc.set_index(date_col)
+                        ohlc.columns = ["Open", "High", "Low", "Close"]
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_candlestick.png')
+                        mpf.plot(ohlc, type='candle', style='charles',
+                                 savefig=chart_path, figsize=(14, 6))
+                        chart_files.append(f'chart_{timestamp}_candlestick.png')
+                        logger.info(f"生成蜡烛图: {chart_path}")
+                    except ImportError:
+                        # mplfinance 未安装时降级为折线图
+                        try:
+                            date_col  = m["date_col"]
+                            close_col = m["close_col"]
+                            sub = df[[date_col, close_col]].dropna()
+                            fig, ax = plt.subplots(figsize=(14, 6))
+                            ax.plot(range(len(sub)), sub[close_col], color='#2563EB', linewidth=1.5)
+                            ax.set_xticks(range(0, len(sub), max(1, len(sub)//10)))
+                            ax.set_xticklabels(sub[date_col].iloc[::max(1, len(sub)//10)], rotation=30)
+                            ax.set_title(f'{close_col} 价格走势（降级折线图，请安装 mplfinance）')
+                            plt.tight_layout()
+                            chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_candlestick.png')
+                            plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                            plt.close()
+                            chart_files.append(f'chart_{timestamp}_candlestick.png')
+                        except Exception as e2:
+                            logger.warning(f"生成蜡烛图(降级)失败: {str(e2)}")
+                    except Exception as e:
+                        logger.warning(f"生成蜡烛图失败: {str(e)}")
+
+            # 24. 阶梯图
+            if "step" in chart_types:
+                m = column_mappings.get("step", {})
+                if not _skip("step", m):
+                    try:
+                        y_cols_s = m["y_cols"]
+                        x_col_s  = m.get("x_col")
+                        x_vals   = df[x_col_s] if x_col_s and x_col_s in df.columns else df.index
+                        fig, ax  = plt.subplots(figsize=(12, 6))
+                        colors_s = plt.cm.tab10.colors
+                        for i, col in enumerate(y_cols_s[:4]):
+                            if col in df.columns:
+                                ax.step(x_vals, df[col], where='post',
+                                        color=colors_s[i], label=col, linewidth=2)
+                        ax.legend()
+                        ax.set_title('阶梯图')
+                        ax.grid(alpha=0.3)
+                        plt.tight_layout()
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_step.png')
+                        plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                        plt.close()
+                        chart_files.append(f'chart_{timestamp}_step.png')
+                        logger.info(f"生成阶梯图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成阶梯图失败: {str(e)}")
+
+            # 25. 矩形树图
+            if "treemap" in chart_types:
+                m = column_mappings.get("treemap", {})
+                if not _skip("treemap", m):
+                    try:
+                        import squarify
+                        path_cols_t = m["path_cols"]
+                        val_col_t   = m["value_col"]
+                        # 聚合到第一级分类
+                        grp_col = path_cols_t[0]
+                        agg = df.groupby(grp_col)[val_col_t].sum().sort_values(ascending=False)
+                        total = agg.sum()
+                        sizes = agg.values
+                        labels = [f"{k}\n{v:,.0f}\n({v/total*100:.1f}%)"
+                                  for k, v in zip(agg.index, sizes)]
+                        colors_t = plt.cm.Set3(np.linspace(0, 1, len(sizes)))
+                        fig, ax = plt.subplots(figsize=(14, 8))
+                        squarify.plot(sizes=sizes, label=labels, color=colors_t,
+                                      alpha=0.85, ax=ax, text_kwargs={'fontsize': 9})
+                        ax.axis('off')
+                        ax.set_title(f'{grp_col} - {val_col_t} 矩形树图', pad=15)
+                        plt.tight_layout()
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_treemap.png')
+                        plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                        plt.close()
+                        chart_files.append(f'chart_{timestamp}_treemap.png')
+                        logger.info(f"生成矩形树图: {chart_path}")
+                    except ImportError:
+                        logger.warning("生成矩形树图失败: squarify 未安装，请 pip install squarify")
+                    except Exception as e:
+                        logger.warning(f"生成矩形树图失败: {str(e)}")
+
+            # 26. 华夫饼图
+            if "waffle" in chart_types:
+                m = column_mappings.get("waffle", {})
+                if not _skip("waffle", m):
+                    try:
+                        cat_col_w = m["category_col"]
+                        val_col_w = m["value_col"]
+                        agg_f_w   = m.get("agg_func", "sum")
+                        agg = df.groupby(cat_col_w)[val_col_w].agg(agg_f_w)
+                        pcts = (agg / agg.sum() * 100).round(0).astype(int)
+                        diff = 100 - pcts.sum()
+                        if diff != 0:
+                            pcts.iloc[pcts.values.argmax()] += diff
+                        grid = []
+                        cats_w = list(pcts.index)
+                        for cat, cnt in pcts.items():
+                            grid.extend([cat] * int(cnt))
+                        grid = (grid + [''] * 100)[:100]
+                        cmap_w = plt.cm.Set2(np.linspace(0, 1, len(cats_w)))
+                        cat_color = dict(zip(cats_w, cmap_w))
+                        fig, ax = plt.subplots(figsize=(10, 5))
+                        for k, val in enumerate(grid):
+                            r, c = divmod(k, 10)
+                            color = cat_color.get(val, (0.95, 0.95, 0.95, 1))
+                            ax.add_patch(plt.Rectangle((c, 9 - r), 0.9, 0.9,
+                                                        facecolor=color, edgecolor='white', lw=1.5))
+                        ax.set_xlim(0, 10)
+                        ax.set_ylim(0, 10)
+                        ax.set_aspect('equal')
+                        ax.axis('off')
+                        handles = [plt.Rectangle((0, 0), 1, 1, facecolor=cat_color[c])
+                                   for c in cats_w]
+                        ax.legend(handles, [f"{c} ({pcts[c]}%)" for c in cats_w],
+                                  loc='upper right', bbox_to_anchor=(1.25, 1))
+                        ax.set_title(f'{cat_col_w} 华夫饼图', pad=15)
+                        plt.tight_layout()
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_waffle.png')
+                        plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                        plt.close()
+                        chart_files.append(f'chart_{timestamp}_waffle.png')
+                        logger.info(f"生成华夫饼图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成华夫饼图失败: {str(e)}")
+
+            # 27. 气泡图
+            if "bubble" in chart_types:
+                m = column_mappings.get("bubble", {})
+                if not _skip("bubble", m):
+                    try:
+                        x_col_b    = m["x_col"]
+                        y_col_b    = m["y_col"]
+                        size_col_b = m["size_col"]
+                        color_col_b = m.get("color_col")
+                        sub_b = df[[x_col_b, y_col_b, size_col_b]
+                                   + ([color_col_b] if color_col_b and color_col_b in df.columns else [])
+                                  ].dropna()
+                        sizes_b = (sub_b[size_col_b] - sub_b[size_col_b].min())
+                        sizes_b = (sizes_b / sizes_b.max() * 800 + 20) if sizes_b.max() > 0 else [200] * len(sub_b)
+                        fig, ax = plt.subplots(figsize=(10, 8))
+                        if color_col_b and color_col_b in sub_b.columns:
+                            groups_b = sub_b[color_col_b].unique()
+                            cmap_b   = plt.cm.tab10.colors
+                            for i, grp in enumerate(groups_b[:10]):
+                                mask = sub_b[color_col_b] == grp
+                                ax.scatter(sub_b.loc[mask, x_col_b],
+                                           sub_b.loc[mask, y_col_b],
+                                           s=sizes_b[mask], alpha=0.65,
+                                           color=cmap_b[i % 10], label=str(grp), edgecolors='white', lw=0.5)
+                            ax.legend()
+                        else:
+                            sc = ax.scatter(sub_b[x_col_b], sub_b[y_col_b],
+                                            s=sizes_b, alpha=0.65,
+                                            c=sub_b[size_col_b], cmap='Blues',
+                                            edgecolors='white', lw=0.5)
+                            plt.colorbar(sc, ax=ax, label=size_col_b)
+                        ax.set_xlabel(x_col_b)
+                        ax.set_ylabel(y_col_b)
+                        ax.set_title(f'{x_col_b} vs {y_col_b} 气泡图（大小={size_col_b}）')
+                        ax.grid(alpha=0.3)
+                        plt.tight_layout()
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_bubble.png')
+                        plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                        plt.close()
+                        chart_files.append(f'chart_{timestamp}_bubble.png')
+                        logger.info(f"生成气泡图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成气泡图失败: {str(e)}")
+
+            # 28. 蜂巢图（六边形分箱）
+            if "hexbin" in chart_types:
+                m = column_mappings.get("hexbin", {})
+                if not _skip("hexbin", m):
+                    try:
+                        x_col_h  = m["x_col"]
+                        y_col_h  = m["y_col"]
+                        gridsize_h = int(m.get("gridsize") or 20)
+                        sub_h = df[[x_col_h, y_col_h]].dropna()
+                        fig, ax = plt.subplots(figsize=(10, 8))
+                        hb = ax.hexbin(sub_h[x_col_h], sub_h[y_col_h],
+                                       gridsize=gridsize_h, cmap='Blues', mincnt=1)
+                        plt.colorbar(hb, ax=ax, label='频次')
+                        ax.set_xlabel(x_col_h)
+                        ax.set_ylabel(y_col_h)
+                        ax.set_title(f'{x_col_h} vs {y_col_h} 蜂巢密度图')
+                        plt.tight_layout()
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_hexbin.png')
+                        plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                        plt.close()
+                        chart_files.append(f'chart_{timestamp}_hexbin.png')
+                        logger.info(f"生成蜂巢图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成蜂巢图失败: {str(e)}")
+
+            # 29. 极坐标柱状图
+            if "polar_bar" in chart_types:
+                m = column_mappings.get("polar_bar", {})
+                if not _skip("polar_bar", m):
+                    try:
+                        cat_col_p = m["category_col"]
+                        val_col_p = m["value_col"]
+                        agg_f_p   = m.get("agg_func", "sum")
+                        agg_p = df.groupby(cat_col_p)[val_col_p].agg(agg_f_p).sort_values(ascending=False)
+                        n_p   = len(agg_p)
+                        theta = np.linspace(0, 2 * np.pi, n_p, endpoint=False)
+                        width = 2 * np.pi / n_p * 0.8
+                        fig, ax = plt.subplots(figsize=(8, 8), subplot_kw=dict(projection='polar'))
+                        colors_p = plt.cm.viridis(np.linspace(0.2, 0.9, n_p))
+                        bars_p   = ax.bar(theta, agg_p.values, width=width,
+                                          color=colors_p, alpha=0.85, edgecolor='white')
+                        ax.set_xticks(theta)
+                        ax.set_xticklabels(agg_p.index, fontsize=9)
+                        ax.set_title(f'{cat_col_p} 极坐标图', pad=20)
+                        plt.tight_layout()
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_polar_bar.png')
+                        plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                        plt.close()
+                        chart_files.append(f'chart_{timestamp}_polar_bar.png')
+                        logger.info(f"生成极坐标柱状图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成极坐标柱状图失败: {str(e)}")
+
+            # 30. 镜像条形图
+            if "mirror_bar" in chart_types:
+                m = column_mappings.get("mirror_bar", {})
+                if not _skip("mirror_bar", m):
+                    try:
+                        cat_col_mb  = m["category_col"]
+                        left_col_mb = m["left_col"]
+                        right_col_mb = m["right_col"]
+                        left_label_mb  = m.get("left_label")  or left_col_mb
+                        right_label_mb = m.get("right_label") or right_col_mb
+                        agg_mb = df.groupby(cat_col_mb)[[left_col_mb, right_col_mb]].sum()
+                        cats_mb = agg_mb.index.tolist()
+                        y_pos = range(len(cats_mb))
+                        fig, ax = plt.subplots(figsize=(12, max(5, len(cats_mb) * 0.4)))
+                        ax.barh(y_pos, -agg_mb[left_col_mb], color='#2563EB',
+                                alpha=0.85, label=left_label_mb)
+                        ax.barh(y_pos,  agg_mb[right_col_mb], color='#16A34A',
+                                alpha=0.85, label=right_label_mb)
+                        ax.set_yticks(y_pos)
+                        ax.set_yticklabels(cats_mb)
+                        ax.axvline(0, color='black', linewidth=0.8)
+                        max_val_mb = max(agg_mb[left_col_mb].max(), agg_mb[right_col_mb].max())
+                        ax.set_xlim(-max_val_mb * 1.15, max_val_mb * 1.15)
+                        # 将负值 X 轴标签转为正数
+                        ticks_mb = ax.get_xticks()
+                        ax.set_xticklabels([f'{abs(t):,.0f}' for t in ticks_mb])
+                        ax.legend()
+                        ax.set_title(f'{left_label_mb} vs {right_label_mb} 镜像图')
+                        ax.grid(axis='x', alpha=0.3)
+                        plt.tight_layout()
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_mirror_bar.png')
+                        plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                        plt.close()
+                        chart_files.append(f'chart_{timestamp}_mirror_bar.png')
+                        logger.info(f"生成镜像条形图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成镜像条形图失败: {str(e)}")
+
+            # 31. KPI 指标卡
+            if "kpi_card" in chart_types:
+                m = column_mappings.get("kpi_card", {})
+                if not _skip("kpi_card", m):
+                    try:
+                        val_col_k    = m["value_col"]
+                        target_col_k = m.get("target_col")
+                        cat_col_k    = m.get("category_col")
+                        lbl_k        = m.get("label") or val_col_k
+                        if cat_col_k and cat_col_k in df.columns:
+                            groups_k   = df.groupby(cat_col_k)[val_col_k].sum()
+                            targets_k  = (df.groupby(cat_col_k)[target_col_k].sum()
+                                          if target_col_k and target_col_k in df.columns else None)
+                            n_k = min(len(groups_k), 8)
+                            cols_k = min(n_k, 4)
+                            rows_k = (n_k + 3) // 4
+                            fig, axes_k = plt.subplots(rows_k, cols_k,
+                                                        figsize=(cols_k * 3.5, rows_k * 2.5))
+                            axes_k = np.array(axes_k).flatten()
+                            for i, (cat, val) in enumerate(groups_k.items()):
+                                if i >= n_k:
+                                    break
+                                ax_k = axes_k[i]
+                                ax_k.axis('off')
+                                ax_k.text(0.5, 0.6, f'{val:,.1f}',
+                                          ha='center', va='center', fontsize=22,
+                                          color='#2563EB', fontweight='bold',
+                                          transform=ax_k.transAxes)
+                                ax_k.text(0.5, 0.2, str(cat),
+                                          ha='center', va='center', fontsize=10,
+                                          color='#6B7280', transform=ax_k.transAxes)
+                                if targets_k is not None and cat in targets_k:
+                                    pct = val / targets_k[cat] * 100
+                                    color_a = '#16A34A' if pct >= 100 else '#DC2626'
+                                    ax_k.text(0.5, 0.85, f'{pct:.1f}%',
+                                              ha='center', va='center', fontsize=11,
+                                              color=color_a, transform=ax_k.transAxes)
+                            for i in range(n_k, len(axes_k)):
+                                axes_k[i].axis('off')
+                        else:
+                            total_k  = df[val_col_k].sum()
+                            fig, ax_k = plt.subplots(figsize=(5, 3))
+                            ax_k.axis('off')
+                            ax_k.text(0.5, 0.6, f'{total_k:,.1f}',
+                                      ha='center', va='center', fontsize=40,
+                                      color='#2563EB', fontweight='bold',
+                                      transform=ax_k.transAxes)
+                            ax_k.text(0.5, 0.2, lbl_k,
+                                      ha='center', va='center', fontsize=13,
+                                      color='#6B7280', transform=ax_k.transAxes)
+                            if target_col_k and target_col_k in df.columns:
+                                tgt = df[target_col_k].sum()
+                                pct = total_k / tgt * 100 if tgt != 0 else 0
+                                color_a = '#16A34A' if pct >= 100 else '#DC2626'
+                                ax_k.text(0.5, 0.85, f'达成率 {pct:.1f}%',
+                                          ha='center', va='center', fontsize=12,
+                                          color=color_a, transform=ax_k.transAxes)
+                        plt.suptitle('KPI 指标卡', y=1.02)
+                        plt.tight_layout()
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_kpi_card.png')
+                        plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                        plt.close()
+                        chart_files.append(f'chart_{timestamp}_kpi_card.png')
+                        logger.info(f"生成 KPI 指标卡: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成 KPI 指标卡失败: {str(e)}")
+
+            # 32. 帕累托图
+            if "pareto" in chart_types:
+                m = column_mappings.get("pareto", {})
+                if not _skip("pareto", m):
+                    try:
+                        cat_col_pa = m["category_col"]
+                        val_col_pa = m["value_col"]
+                        agg_f_pa   = m.get("agg_func", "sum")
+                        agg_pa = df.groupby(cat_col_pa)[val_col_pa].agg(agg_f_pa).sort_values(ascending=False)
+                        cumsum_pa  = agg_pa.cumsum() / agg_pa.sum() * 100
+                        x_pos_pa   = range(len(agg_pa))
+                        fig, ax1_pa = plt.subplots(figsize=(12, 6))
+                        colors_pa = plt.cm.Blues(np.linspace(0.4, 0.8, len(agg_pa)))[::-1]
+                        ax1_pa.bar(x_pos_pa, agg_pa.values, color=colors_pa, edgecolor='white')
+                        ax1_pa.set_xticks(x_pos_pa)
+                        ax1_pa.set_xticklabels(agg_pa.index, rotation=30, ha='right', fontsize=9)
+                        ax1_pa.set_ylabel(val_col_pa)
+                        ax2_pa = ax1_pa.twinx()
+                        ax2_pa.plot(x_pos_pa, cumsum_pa.values, 'r-o', markersize=5, linewidth=2)
+                        ax2_pa.axhline(80, linestyle='--', color='orange', linewidth=1.2,
+                                       label='80% 线')
+                        ax2_pa.set_ylabel('累计占比 %')
+                        ax2_pa.set_ylim(0, 105)
+                        ax2_pa.legend(loc='center right')
+                        ax1_pa.set_title(f'{cat_col_pa} 帕累托图')
+                        ax1_pa.grid(axis='y', alpha=0.3)
+                        plt.tight_layout()
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_pareto.png')
+                        plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                        plt.close()
+                        chart_files.append(f'chart_{timestamp}_pareto.png')
+                        logger.info(f"生成帕累托图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成帕累托图失败: {str(e)}")
+
+            # 33. 控制图 (SPC)
+            if "control_chart" in chart_types:
+                m = column_mappings.get("control_chart", {})
+                if not _skip("control_chart", m):
+                    try:
+                        val_col_cc  = m["value_col"]
+                        x_col_cc    = m.get("x_col")
+                        group_col_cc = m.get("group_col")
+                        sigma_cc    = int(m.get("sigma") or 3)
+
+                        def _plot_spc(sub_cc, ax_cc, x_cc, name_cc):
+                            vals_cc = sub_cc[val_col_cc].values
+                            mean_cc = np.mean(vals_cc)
+                            std_cc  = np.std(vals_cc, ddof=1)
+                            ucl_cc  = mean_cc + sigma_cc * std_cc
+                            lcl_cc  = mean_cc - sigma_cc * std_cc
+                            out_cc  = (vals_cc > ucl_cc) | (vals_cc < lcl_cc)
+                            c_cc    = ['#DC2626' if o else '#2563EB' for o in out_cc]
+                            ax_cc.plot(x_cc, vals_cc, '-', color='#2563EB', lw=1.2, zorder=1)
+                            ax_cc.scatter(x_cc, vals_cc, c=c_cc, s=40, zorder=2)
+                            ax_cc.axhline(mean_cc, color='gray',   lw=1.2, label=f'均值 {mean_cc:.2f}')
+                            ax_cc.axhline(ucl_cc,  color='red',    lw=1,   linestyle='--',
+                                          label=f'UCL {ucl_cc:.2f}')
+                            ax_cc.axhline(lcl_cc,  color='red',    lw=1,   linestyle='--',
+                                          label=f'LCL {lcl_cc:.2f}')
+                            ax_cc.set_title(name_cc)
+                            ax_cc.legend(fontsize=8)
+                            ax_cc.grid(alpha=0.3)
+
+                        if group_col_cc and group_col_cc in df.columns:
+                            groups_cc = df[group_col_cc].unique()
+                            fig, axes_cc = plt.subplots(len(groups_cc), 1,
+                                                        figsize=(14, 4 * len(groups_cc)),
+                                                        sharex=False)
+                            axes_cc = [axes_cc] if len(groups_cc) == 1 else axes_cc
+                            for i, grp_cc in enumerate(groups_cc):
+                                sub_cc = df[df[group_col_cc] == grp_cc]
+                                x_cc = (sub_cc[x_col_cc].values if x_col_cc and x_col_cc in df.columns
+                                        else range(len(sub_cc)))
+                                _plot_spc(sub_cc, axes_cc[i], x_cc, str(grp_cc))
+                        else:
+                            fig, ax_cc = plt.subplots(figsize=(14, 5))
+                            x_cc = (df[x_col_cc].values if x_col_cc and x_col_cc in df.columns
+                                    else range(len(df)))
+                            _plot_spc(df, ax_cc, x_cc, f'{val_col_cc} 控制图 (±{sigma_cc}σ)')
+                        plt.tight_layout()
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_control_chart.png')
+                        plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                        plt.close()
+                        chart_files.append(f'chart_{timestamp}_control_chart.png')
+                        logger.info(f"生成控制图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成控制图失败: {str(e)}")
+
+            # 34. Q-Q 图
+            if "qqplot" in chart_types:
+                m = column_mappings.get("qqplot", {})
+                if not _skip("qqplot", m):
+                    try:
+                        import scipy.stats as stats
+                        val_col_qq   = m["value_col"]
+                        group_col_qq = m.get("group_col")
+                        if group_col_qq and group_col_qq in df.columns:
+                            groups_qq = df[group_col_qq].unique()
+                            n_qq = len(groups_qq)
+                            fig, axes_qq = plt.subplots(1, n_qq,
+                                                        figsize=(5 * n_qq, 5),
+                                                        sharey=False)
+                            axes_qq = [axes_qq] if n_qq == 1 else axes_qq
+                            for i, grp_qq in enumerate(groups_qq):
+                                vals_qq = df[df[group_col_qq] == grp_qq][val_col_qq].dropna()
+                                stats.probplot(vals_qq, dist="norm", plot=axes_qq[i])
+                                axes_qq[i].set_title(f'Q-Q 图 ({grp_qq})')
+                        else:
+                            vals_qq = df[val_col_qq].dropna()
+                            fig, ax_qq = plt.subplots(figsize=(6, 6))
+                            stats.probplot(vals_qq, dist="norm", plot=ax_qq)
+                            ax_qq.set_title(f'{val_col_qq} Q-Q 图')
+                        plt.tight_layout()
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_qqplot.png')
+                        plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                        plt.close()
+                        chart_files.append(f'chart_{timestamp}_qqplot.png')
+                        logger.info(f"生成 Q-Q 图: {chart_path}")
+                    except ImportError:
+                        logger.warning("生成 Q-Q 图失败: scipy 未安装，请 pip install scipy")
+                    except Exception as e:
+                        logger.warning(f"生成 Q-Q 图失败: {str(e)}")
+
+            # 35. 甘特图
+            if "gantt" in chart_types:
+                m = column_mappings.get("gantt", {})
+                if not _skip("gantt", m):
+                    try:
+                        task_col_g  = m["task_col"]
+                        start_col_g = m["start_col"]
+                        end_col_g   = m["end_col"]
+                        group_col_g = m.get("group_col")
+                        sub_g = df[[task_col_g, start_col_g, end_col_g]
+                                   + ([group_col_g] if group_col_g and group_col_g in df.columns else [])
+                                  ].dropna(subset=[task_col_g, start_col_g, end_col_g]).copy()
+                        sub_g[start_col_g] = pd.to_datetime(sub_g[start_col_g], errors='coerce')
+                        sub_g[end_col_g]   = pd.to_datetime(sub_g[end_col_g],   errors='coerce')
+                        sub_g = sub_g.dropna(subset=[start_col_g, end_col_g])
+                        sub_g = sub_g.sort_values(start_col_g)
+                        tasks_g  = sub_g[task_col_g].tolist()
+                        n_g      = len(tasks_g)
+                        fig, ax_g = plt.subplots(figsize=(14, max(4, n_g * 0.4)))
+                        colors_g  = plt.cm.tab20.colors
+                        if group_col_g and group_col_g in sub_g.columns:
+                            grp_cats = sub_g[group_col_g].unique()
+                            grp_map  = {g: i for i, g in enumerate(grp_cats)}
+                        for i, (_, row_g) in enumerate(sub_g.iterrows()):
+                            dur = (row_g[end_col_g] - row_g[start_col_g]).days
+                            color_idx = (grp_map[row_g[group_col_g]] if group_col_g and group_col_g in sub_g.columns
+                                         else i)
+                            ax_g.barh(i, dur, left=row_g[start_col_g],
+                                      color=colors_g[color_idx % len(colors_g)],
+                                      edgecolor='white', height=0.6, alpha=0.85)
+                        ax_g.set_yticks(range(n_g))
+                        ax_g.set_yticklabels(tasks_g, fontsize=9)
+                        ax_g.invert_yaxis()
+                        import matplotlib.dates as mdates
+                        ax_g.xaxis.set_major_formatter(mdates.DateFormatter('%Y-%m-%d'))
+                        ax_g.xaxis.set_major_locator(mdates.AutoDateLocator())
+                        plt.xticks(rotation=30, ha='right')
+                        ax_g.set_title('甘特图')
+                        ax_g.grid(axis='x', alpha=0.3)
+                        if group_col_g and group_col_g in sub_g.columns:
+                            handles_g = [plt.Rectangle((0, 0), 1, 1,
+                                          color=colors_g[grp_map[g] % len(colors_g)])
+                                         for g in grp_cats]
+                            ax_g.legend(handles_g, grp_cats, loc='lower right')
+                        plt.tight_layout()
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_gantt.png')
+                        plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                        plt.close()
+                        chart_files.append(f'chart_{timestamp}_gantt.png')
+                        logger.info(f"生成甘特图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成甘特图失败: {str(e)}")
 
             logger.info(f"共生成 {len(chart_files)} 个图表")
             return chart_files

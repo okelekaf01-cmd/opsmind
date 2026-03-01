@@ -325,6 +325,122 @@ class InteractiveChartGenerator:
             },
             "optional": {},
         },
+        # ── TREND 新增 ────────────────────────────────────────────────────────
+        "candlestick": {
+            "cond": "含日期列 + open/high/low/close 四列数值",
+            "required": {
+                "date_col":  "str : 日期/时间列名",
+                "open_col":  "str : 开盘价列名",
+                "high_col":  "str : 最高价列名",
+                "low_col":   "str : 最低价列名",
+                "close_col": "str : 收盘价列名",
+            },
+            "optional": {},
+        },
+        "step": {
+            "cond": "≥1 数值列",
+            "required": {"y_cols": "list[str] : Y轴数值列数组（1-3个）"},
+            "optional": {"x_col": "str|null : 时间/顺序列名，null=用行索引"},
+        },
+        # ── COMPOSITION 新增 ──────────────────────────────────────────────────
+        "treemap": {
+            "cond": "≥1 分类列 + ≥1 数值列",
+            "required": {
+                "path_cols": "list[str] : 层级路径列数组（从外到内，≥1个）",
+                "value_col": "str : 矩形面积数值列名",
+            },
+            "optional": {"color_col": "str|null : 颜色映射列名"},
+        },
+        "waffle": {
+            "cond": "≥1 分类列 + ≥1 数值列",
+            "required": {
+                "category_col": "str : 分类标签列名",
+                "value_col":    "str : 各类别数值列名",
+            },
+            "optional": {"agg_func": 'str : 聚合方式 "sum"|"mean"|"count"'},
+        },
+        # ── CORRELATION 新增 ──────────────────────────────────────────────────
+        "bubble": {
+            "cond": "≥3 数值列",
+            "required": {
+                "x_col":    "str : X轴数值列名",
+                "y_col":    "str : Y轴数值列名（须与x_col不同）",
+                "size_col": "str : 气泡大小数值列名（须与x_col/y_col不同）",
+            },
+            "optional": {"color_col": "str|null : 颜色分组列名"},
+        },
+        "hexbin": {
+            "cond": "≥2 数值列",
+            "required": {
+                "x_col": "str : X轴数值列名",
+                "y_col": "str : Y轴数值列名（须与x_col不同）",
+            },
+            "optional": {"gridsize": "int|null : 六边形网格尺寸，默认20"},
+        },
+        # ── COMPARISON 新增 ───────────────────────────────────────────────────
+        "polar_bar": {
+            "cond": "≥1 分类列 + ≥1 数值列",
+            "required": {
+                "category_col": "str : 角度轴分类列名",
+                "value_col":    "str : 半径数值列名",
+            },
+            "optional": {"agg_func": 'str : 聚合方式 "sum"|"mean"|"count"'},
+        },
+        "mirror_bar": {
+            "cond": "≥1 分类列 + ≥2 数值列",
+            "required": {
+                "category_col": "str : Y轴类别列名",
+                "left_col":     "str : 左侧数值列名",
+                "right_col":    "str : 右侧数值列名（须与left_col不同）",
+            },
+            "optional": {
+                "left_label":  "str|null : 左侧图例标签（非列名）",
+                "right_label": "str|null : 右侧图例标签（非列名）",
+            },
+        },
+        # ── ACHIEVING 新增 ────────────────────────────────────────────────────
+        "kpi_card": {
+            "cond": "≥1 数值列",
+            "required": {"value_col": "str : 当前值列名"},
+            "optional": {
+                "target_col":   "str|null : 目标值列名",
+                "category_col": "str|null : 指标名称/分类列名（≤8类）",
+                "label":        "str|null : 自定义指标标题（非列名）",
+            },
+        },
+        # ── QUALITY 新增 ──────────────────────────────────────────────────────
+        "pareto": {
+            "cond": "≥1 分类列 + ≥1 数值列",
+            "required": {
+                "category_col": "str : X轴分类列名（缺陷/原因类别）",
+                "value_col":    "str : 频次/数量数值列名",
+            },
+            "optional": {"agg_func": 'str : 聚合方式 "sum"|"mean"|"count"'},
+        },
+        "control_chart": {
+            "cond": "≥1 数值列",
+            "required": {"value_col": "str : 质量特征数值列名"},
+            "optional": {
+                "x_col":    "str|null : X轴时间/顺序列名",
+                "group_col": "str|null : 分组列名（用于分层控制图）",
+                "sigma":    "int|null : 控制限倍数，默认3（非列名）",
+            },
+        },
+        "qqplot": {
+            "cond": "≥1 数值列",
+            "required": {"value_col": "str : 检验正态分布的数值列名"},
+            "optional": {"group_col": "str|null : 分组列名（多组对比）"},
+        },
+        # ── PROCESS 新增 ──────────────────────────────────────────────────────
+        "gantt": {
+            "cond": "含任务名称列 + 开始/结束日期列",
+            "required": {
+                "task_col":  "str : 任务名称列名",
+                "start_col": "str : 开始日期列名",
+                "end_col":   "str : 结束日期列名",
+            },
+            "optional": {"group_col": "str|null : 分组/负责人列名"},
+        },
     }
 
     def __init__(self,
@@ -2169,17 +2285,596 @@ class InteractiveChartGenerator:
             raise
 
     # ══════════════════════════════════════════════════════════════════════════
+    # 新增图表 — TREND
+    # ══════════════════════════════════════════════════════════════════════════
+
+    def create_candlestick(
+        self,
+        df: pd.DataFrame,
+        date_col: str,
+        open_col: str,
+        high_col: str,
+        low_col: str,
+        close_col: str,
+        title: str = None,
+    ) -> go.Figure:
+        """蜡烛图（K线图）— 展示 OHLC 金融价格数据"""
+        try:
+            sub = df[[date_col, open_col, high_col, low_col, close_col]].dropna()
+            fig = go.Figure(go.Candlestick(
+                x=sub[date_col],
+                open=sub[open_col],
+                high=sub[high_col],
+                low=sub[low_col],
+                close=sub[close_col],
+                increasing_line_color=ChartTheme.OPSMIND["success"],
+                decreasing_line_color=ChartTheme.OPSMIND["danger"],
+            ))
+            self._apply_common_layout(fig, title or f"{close_col} K线图")
+            fig.update_layout(xaxis_rangeslider_visible=False)
+            logger.info(f"创建蜡烛图: {len(sub)} 条记录")
+            return fig
+        except Exception as e:
+            logger.error(f"创建蜡烛图失败: {e}")
+            raise
+
+    def create_step(
+        self,
+        df: pd.DataFrame,
+        y_cols: List[str],
+        x_col: str = None,
+        title: str = None,
+    ) -> go.Figure:
+        """阶梯图 — 展示离散时间步长的阶梯式变化"""
+        try:
+            OP = ChartTheme.OPSMIND
+            colors = OP["qualitative"]
+            fig = go.Figure()
+            x_vals = df[x_col] if x_col and x_col in df.columns else df.index
+            for i, col in enumerate(y_cols[:4]):
+                if col not in df.columns:
+                    continue
+                fig.add_trace(go.Scatter(
+                    x=x_vals,
+                    y=df[col],
+                    mode="lines",
+                    line=dict(shape="hv", color=colors[i % len(colors)], width=2),
+                    name=col,
+                ))
+            self._apply_common_layout(fig, title or "阶梯图")
+            logger.info(f"创建阶梯图: {len(y_cols)} 列")
+            return fig
+        except Exception as e:
+            logger.error(f"创建阶梯图失败: {e}")
+            raise
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # 新增图表 — COMPOSITION
+    # ══════════════════════════════════════════════════════════════════════════
+
+    def create_treemap(
+        self,
+        df: pd.DataFrame,
+        path_cols: List[str],
+        value_col: str,
+        color_col: str = None,
+        title: str = None,
+    ) -> go.Figure:
+        """矩形树图 — 展示多级层级结构的面积占比"""
+        try:
+            valid_path = [c for c in path_cols if c in df.columns]
+            kwargs = dict(
+                data_frame=df,
+                path=valid_path,
+                values=value_col,
+                color_continuous_scale=ChartTheme.OPSMIND["sequential"],
+            )
+            if color_col and color_col in df.columns:
+                kwargs["color"] = color_col
+            fig = px.treemap(**kwargs)
+            self._apply_common_layout(fig, title or "矩形树图")
+            logger.info(f"创建矩形树图: path={valid_path}")
+            return fig
+        except Exception as e:
+            logger.error(f"创建矩形树图失败: {e}")
+            raise
+
+    def create_waffle(
+        self,
+        df: pd.DataFrame,
+        category_col: str,
+        value_col: str,
+        agg_func: str = "sum",
+        title: str = None,
+    ) -> go.Figure:
+        """华夫饼图 — 用 10×10 方格网格展示结构占比"""
+        try:
+            OP = ChartTheme.OPSMIND
+            agg = df.groupby(category_col)[value_col].agg(agg_func)
+            pcts = (agg / agg.sum() * 100).round(0).astype(int)
+            # 补齐到 100
+            diff = 100 - pcts.sum()
+            if diff != 0:
+                pcts.iloc[pcts.argmax()] += diff
+
+            grid = []
+            cats = list(pcts.index)
+            for cat, cnt in pcts.items():
+                grid.extend([cat] * int(cnt))
+            grid = (grid + [""] * 100)[:100]
+
+            rows, cols_n = 10, 10
+            z = [[0] * cols_n for _ in range(rows)]
+            text_mat = [[""] * cols_n for _ in range(rows)]
+            cat_idx = {c: i for i, c in enumerate(cats)}
+            for k, val in enumerate(grid):
+                r, c = divmod(k, cols_n)
+                z[r][c] = cat_idx.get(val, -1) + 1
+                text_mat[r][c] = val
+
+            fig = go.Figure(go.Heatmap(
+                z=z,
+                text=text_mat,
+                texttemplate="%{text}",
+                colorscale=[[i / max(len(cats), 1), OP["qualitative"][i % len(OP["qualitative"])]]
+                            for i in range(len(cats) + 1)],
+                showscale=False,
+                hovertemplate="%{text}<extra></extra>",
+            ))
+            fig.update_layout(
+                xaxis=dict(showticklabels=False, showgrid=False, zeroline=False),
+                yaxis=dict(showticklabels=False, showgrid=False, zeroline=False, autorange="reversed"),
+                annotations=[
+                    dict(x=1.02, y=1 - i / max(len(cats), 1), xref="paper", yref="paper",
+                         text=f"■ {c} ({pcts[c]}%)", showarrow=False, xanchor="left",
+                         font=dict(color=OP["qualitative"][i % len(OP["qualitative"])]))
+                    for i, c in enumerate(cats)
+                ],
+                margin=dict(r=140),
+            )
+            self._apply_common_layout(fig, title or f"{category_col} 华夫饼图")
+            logger.info(f"创建华夫饼图: {len(cats)} 类")
+            return fig
+        except Exception as e:
+            logger.error(f"创建华夫饼图失败: {e}")
+            raise
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # 新增图表 — CORRELATION
+    # ══════════════════════════════════════════════════════════════════════════
+
+    def create_bubble(
+        self,
+        df: pd.DataFrame,
+        x_col: str,
+        y_col: str,
+        size_col: str,
+        color_col: str = None,
+        title: str = None,
+    ) -> go.Figure:
+        """气泡图 — 三维变量关系（X、Y、气泡大小）"""
+        try:
+            kwargs = dict(
+                data_frame=df,
+                x=x_col,
+                y=y_col,
+                size=size_col,
+                size_max=60,
+                color_discrete_sequence=ChartTheme.OPSMIND["qualitative"],
+            )
+            if color_col and color_col in df.columns:
+                kwargs["color"] = color_col
+            fig = px.scatter(**kwargs)
+            fig.update_traces(marker=dict(opacity=0.7, line=dict(width=1, color="white")))
+            self._apply_common_layout(fig, title or f"{x_col} vs {y_col} 气泡图")
+            logger.info(f"创建气泡图: x={x_col}, y={y_col}, size={size_col}")
+            return fig
+        except Exception as e:
+            logger.error(f"创建气泡图失败: {e}")
+            raise
+
+    def create_hexbin(
+        self,
+        df: pd.DataFrame,
+        x_col: str,
+        y_col: str,
+        gridsize: int = 20,
+        title: str = None,
+    ) -> go.Figure:
+        """蜂巢图（六边形分箱）— 大数据集密度分布"""
+        try:
+            fig = px.density_heatmap(
+                df, x=x_col, y=y_col,
+                nbinsx=gridsize, nbinsy=gridsize,
+                color_continuous_scale=ChartTheme.OPSMIND["sequential"],
+            )
+            self._apply_common_layout(fig, title or f"{x_col} vs {y_col} 密度图")
+            logger.info(f"创建蜂巢图: x={x_col}, y={y_col}, gridsize={gridsize}")
+            return fig
+        except Exception as e:
+            logger.error(f"创建蜂巢图失败: {e}")
+            raise
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # 新增图表 — COMPARISON
+    # ══════════════════════════════════════════════════════════════════════════
+
+    def create_polar_bar(
+        self,
+        df: pd.DataFrame,
+        category_col: str,
+        value_col: str,
+        agg_func: str = "sum",
+        title: str = None,
+    ) -> go.Figure:
+        """极坐标柱状图 — 展示各方向/类别的数值强度"""
+        try:
+            agg = df.groupby(category_col)[value_col].agg(agg_func).reset_index()
+            fig = px.bar_polar(
+                agg, r=value_col, theta=category_col,
+                color=value_col,
+                color_continuous_scale=ChartTheme.OPSMIND["sequential"],
+            )
+            self._apply_common_layout(fig, title or f"{category_col} 极坐标图")
+            logger.info(f"创建极坐标柱状图: {len(agg)} 类")
+            return fig
+        except Exception as e:
+            logger.error(f"创建极坐标柱状图失败: {e}")
+            raise
+
+    def create_mirror_bar(
+        self,
+        df: pd.DataFrame,
+        category_col: str,
+        left_col: str,
+        right_col: str,
+        left_label: str = None,
+        right_label: str = None,
+        title: str = None,
+    ) -> go.Figure:
+        """镜像条形图 — 两组指标的背靠背对比"""
+        try:
+            OP = ChartTheme.OPSMIND
+            agg = df.groupby(category_col)[[left_col, right_col]].sum()
+            cats = agg.index.tolist()
+            left_label  = left_label  or left_col
+            right_label = right_label or right_col
+
+            fig = go.Figure()
+            fig.add_trace(go.Bar(
+                y=cats, x=-agg[left_col],
+                orientation="h", name=left_label,
+                marker_color=OP["primary"],
+            ))
+            fig.add_trace(go.Bar(
+                y=cats, x=agg[right_col],
+                orientation="h", name=right_label,
+                marker_color=OP["success"],
+            ))
+            fig.update_layout(
+                barmode="overlay",
+                xaxis=dict(tickformat=",.0f", tickvals=[], ticktext=[]),
+            )
+            # 正值标签（右侧）
+            max_val = max(agg[left_col].max(), agg[right_col].max())
+            fig.update_xaxes(range=[-max_val * 1.15, max_val * 1.15])
+            self._apply_common_layout(fig, title or f"{left_label} vs {right_label} 镜像图")
+            logger.info(f"创建镜像条形图: {len(cats)} 类")
+            return fig
+        except Exception as e:
+            logger.error(f"创建镜像条形图失败: {e}")
+            raise
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # 新增图表 — ACHIEVING
+    # ══════════════════════════════════════════════════════════════════════════
+
+    def create_kpi_card(
+        self,
+        df: pd.DataFrame,
+        value_col: str,
+        target_col: str = None,
+        category_col: str = None,
+        label: str = None,
+        title: str = None,
+    ) -> go.Figure:
+        """KPI 指标卡 — 数字指标看板，含达成率和同比箭头"""
+        try:
+            OP = ChartTheme.OPSMIND
+
+            if category_col and category_col in df.columns:
+                groups = df.groupby(category_col)[value_col].sum()
+                if target_col and target_col in df.columns:
+                    targets = df.groupby(category_col)[target_col].sum()
+                else:
+                    targets = None
+                cats = groups.index.tolist()[:8]
+                rows_n = (len(cats) + 3) // 4
+                cols_n = min(len(cats), 4)
+                fig = make_subplots(
+                    rows=rows_n, cols=cols_n,
+                    specs=[[{"type": "indicator"}] * cols_n for _ in range(rows_n)],
+                )
+                for i, cat in enumerate(cats):
+                    r, c = divmod(i, 4)
+                    val = groups[cat]
+                    ind_kwargs = dict(
+                        mode="number+delta" if targets is not None else "number",
+                        value=val,
+                        title=dict(text=cat),
+                        number=dict(font=dict(size=36, color=OP["primary"])),
+                    )
+                    if targets is not None:
+                        ind_kwargs["delta"] = dict(
+                            reference=targets[cat],
+                            relative=True,
+                            increasing=dict(color=OP["success"]),
+                            decreasing=dict(color=OP["danger"]),
+                        )
+                    fig.add_trace(go.Indicator(**ind_kwargs), row=r + 1, col=c + 1)
+            else:
+                val = df[value_col].sum()
+                ind_kwargs = dict(
+                    mode="number+delta" if target_col and target_col in df.columns else "number",
+                    value=val,
+                    title=dict(text=label or value_col),
+                    number=dict(font=dict(size=64, color=OP["primary"])),
+                )
+                if target_col and target_col in df.columns:
+                    ind_kwargs["delta"] = dict(
+                        reference=df[target_col].sum(),
+                        relative=True,
+                        increasing=dict(color=OP["success"]),
+                        decreasing=dict(color=OP["danger"]),
+                    )
+                fig = go.Figure(go.Indicator(**ind_kwargs))
+
+            self._apply_common_layout(fig, title or "KPI 指标卡")
+            logger.info(f"创建 KPI 指标卡: value_col={value_col}")
+            return fig
+        except Exception as e:
+            logger.error(f"创建 KPI 指标卡失败: {e}")
+            raise
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # 新增图表 — QUALITY
+    # ══════════════════════════════════════════════════════════════════════════
+
+    def create_pareto(
+        self,
+        df: pd.DataFrame,
+        category_col: str,
+        value_col: str,
+        agg_func: str = "sum",
+        title: str = None,
+    ) -> go.Figure:
+        """帕累托图 — 柱状图（降序）+ 累计百分比折线"""
+        try:
+            OP = ChartTheme.OPSMIND
+            agg = df.groupby(category_col)[value_col].agg(agg_func).sort_values(ascending=False)
+            cumsum_pct = (agg.cumsum() / agg.sum() * 100)
+
+            fig = make_subplots(specs=[[{"secondary_y": True}]])
+            fig.add_trace(go.Bar(
+                x=agg.index, y=agg.values,
+                name=value_col,
+                marker_color=OP["primary"],
+            ), secondary_y=False)
+            fig.add_trace(go.Scatter(
+                x=cumsum_pct.index, y=cumsum_pct.values,
+                mode="lines+markers",
+                name="累计占比%",
+                line=dict(color=OP["danger"], width=2),
+                marker=dict(size=6),
+            ), secondary_y=True)
+            fig.add_hline(y=80, line_dash="dash", line_color=OP["warning"],
+                          annotation_text="80%", secondary_y=True)
+            fig.update_yaxes(title_text=value_col, secondary_y=False)
+            fig.update_yaxes(title_text="累计占比 %", range=[0, 105], secondary_y=True)
+            self._apply_common_layout(fig, title or f"{category_col} 帕累托图")
+            logger.info(f"创建帕累托图: {len(agg)} 类")
+            return fig
+        except Exception as e:
+            logger.error(f"创建帕累托图失败: {e}")
+            raise
+
+    def create_control_chart(
+        self,
+        df: pd.DataFrame,
+        value_col: str,
+        x_col: str = None,
+        group_col: str = None,
+        sigma: int = 3,
+        title: str = None,
+    ) -> go.Figure:
+        """控制图（SPC）— 均值 ± N σ 控制限，识别过程异常"""
+        try:
+            OP = ChartTheme.OPSMIND
+
+            def _draw_one(sub: pd.DataFrame, x_vals, name: str) -> go.Figure:
+                vals = sub[value_col].values
+                mean = np.mean(vals)
+                std  = np.std(vals, ddof=1)
+                ucl  = mean + sigma * std
+                lcl  = mean - sigma * std
+                out  = (vals > ucl) | (vals < lcl)
+
+                f = go.Figure()
+                f.add_trace(go.Scatter(
+                    x=x_vals, y=vals, mode="lines+markers",
+                    name=name,
+                    marker=dict(
+                        color=[OP["danger"] if o else OP["primary"] for o in out],
+                        size=8,
+                    ),
+                    line=dict(color=OP["primary"], width=1.5),
+                ))
+                for y_val, label, dash, color in [
+                    (mean, f"均值 {mean:.2f}", "solid",  OP["neutral"]),
+                    (ucl,  f"UCL {ucl:.2f}",  "dash",   OP["danger"]),
+                    (lcl,  f"LCL {lcl:.2f}",  "dash",   OP["danger"]),
+                ]:
+                    f.add_hline(y=y_val, line_dash=dash, line_color=color,
+                                annotation_text=label, annotation_position="right")
+                return f
+
+            x_vals = df[x_col] if x_col and x_col in df.columns else list(range(len(df)))
+
+            if group_col and group_col in df.columns:
+                groups = df[group_col].unique()
+                fig = make_subplots(rows=len(groups), cols=1,
+                                    subplot_titles=[str(g) for g in groups],
+                                    shared_xaxes=True)
+                for i, grp in enumerate(groups):
+                    sub = df[df[group_col] == grp]
+                    x_g = sub[x_col] if x_col and x_col in df.columns else list(range(len(sub)))
+                    f = _draw_one(sub, x_g, str(grp))
+                    for trace in f.data:
+                        fig.add_trace(trace, row=i + 1, col=1)
+                    for shape in f.layout.shapes:
+                        shape.update(yref=f"y{i+1}" if i > 0 else "y")
+                        fig.add_shape(shape)
+            else:
+                fig = _draw_one(df, x_vals, value_col)
+
+            self._apply_common_layout(fig, title or f"{value_col} 控制图 (±{sigma}σ)")
+            logger.info(f"创建控制图: value_col={value_col}, sigma={sigma}")
+            return fig
+        except Exception as e:
+            logger.error(f"创建控制图失败: {e}")
+            raise
+
+    def create_qqplot(
+        self,
+        df: pd.DataFrame,
+        value_col: str,
+        group_col: str = None,
+        title: str = None,
+    ) -> go.Figure:
+        """Q-Q 图 — 检验数值列是否服从正态分布"""
+        try:
+            OP = ChartTheme.OPSMIND
+
+            def _qq_trace(vals: np.ndarray, name: str, color: str):
+                n = len(vals)
+                sorted_vals = np.sort(vals)
+                probs = (np.arange(1, n + 1) - 0.5) / n
+                # 理论分位数（标准正态）
+                theor = np.array([np.sqrt(2) * self._erfinv(2 * p - 1) for p in probs])
+                return go.Scatter(
+                    x=theor, y=sorted_vals, mode="markers",
+                    name=name,
+                    marker=dict(color=color, size=6, opacity=0.7),
+                    hovertemplate=f"理论: %{{x:.2f}}<br>实际: %{{y:.2f}}<extra>{name}</extra>",
+                )
+
+            fig = go.Figure()
+            colors = OP["qualitative"]
+
+            if group_col and group_col in df.columns:
+                for i, grp in enumerate(df[group_col].unique()):
+                    vals = df[df[group_col] == grp][value_col].dropna().values
+                    if len(vals) >= 4:
+                        fig.add_trace(_qq_trace(vals, str(grp), colors[i % len(colors)]))
+            else:
+                vals = df[value_col].dropna().values
+                fig.add_trace(_qq_trace(vals, value_col, colors[0]))
+
+            # 45° 参考线
+            all_x = [t.x for t in fig.data if len(t.x) > 0]
+            all_y = [t.y for t in fig.data if len(t.y) > 0]
+            if all_x and all_y:
+                xmin = min(np.concatenate(all_x))
+                xmax = max(np.concatenate(all_x))
+                ymin = min(np.concatenate(all_y))
+                ymax = max(np.concatenate(all_y))
+                lo = min(xmin, ymin)
+                hi = max(xmax, ymax)
+                fig.add_trace(go.Scatter(
+                    x=[lo, hi], y=[lo, hi], mode="lines",
+                    name="正态参考线",
+                    line=dict(dash="dash", color=OP["neutral"], width=1.5),
+                ))
+
+            fig.update_layout(
+                xaxis_title="理论分位数（标准正态）",
+                yaxis_title=f"{value_col}（实际分位数）",
+            )
+            self._apply_common_layout(fig, title or f"{value_col} Q-Q 图")
+            logger.info(f"创建 Q-Q 图: value_col={value_col}")
+            return fig
+        except Exception as e:
+            logger.error(f"创建 Q-Q 图失败: {e}")
+            raise
+
+    @staticmethod
+    def _erfinv(x: float) -> float:
+        """近似 erfinv，用于 Q-Q 图理论分位数计算（避免引入 scipy）"""
+        # Halley 迭代近似，精度足够可视化
+        import math
+        a = 0.147
+        ln = math.log(1 - x * x)
+        term = (2 / (math.pi * a)) + (ln / 2)
+        return math.copysign(math.sqrt(math.sqrt(term ** 2 - ln / a) - term), x)
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # 新增图表 — PROCESS
+    # ══════════════════════════════════════════════════════════════════════════
+
+    def create_gantt(
+        self,
+        df: pd.DataFrame,
+        task_col: str,
+        start_col: str,
+        end_col: str,
+        group_col: str = None,
+        title: str = None,
+    ) -> go.Figure:
+        """甘特图 — 项目任务时序与里程碑"""
+        try:
+            OP = ChartTheme.OPSMIND
+            sub = df[[task_col, start_col, end_col]
+                      + ([group_col] if group_col and group_col in df.columns else [])
+                     ].dropna(subset=[task_col, start_col, end_col]).copy()
+            sub[start_col] = pd.to_datetime(sub[start_col], errors="coerce")
+            sub[end_col]   = pd.to_datetime(sub[end_col],   errors="coerce")
+            sub = sub.dropna(subset=[start_col, end_col])
+
+            kwargs = dict(
+                data_frame=sub,
+                x_start=start_col,
+                x_end=end_col,
+                y=task_col,
+                color_discrete_sequence=OP["qualitative"],
+            )
+            if group_col and group_col in sub.columns:
+                kwargs["color"] = group_col
+
+            fig = px.timeline(**kwargs)
+            fig.update_yaxes(autorange="reversed")
+            self._apply_common_layout(fig, title or "甘特图")
+            logger.info(f"创建甘特图: {len(sub)} 个任务")
+            return fig
+        except Exception as e:
+            logger.error(f"创建甘特图失败: {e}")
+            raise
+
+    # ══════════════════════════════════════════════════════════════════════════
     # 中枢调度 — recommend_and_draw
     # ══════════════════════════════════════════════════════════════════════════
 
     #: LogicPattern → 默认图表类型列表（按优先级排序）
     LOGIC_DEFAULT_CHARTS: Dict[str, List[str]] = {
-        "ACHIEVING":    ["bullet", "gauge"],
-        "COMPOSITION":  ["waterfall", "sunburst", "percent_stacked_bar"],
+        "ACHIEVING":    ["kpi_card", "bullet", "gauge"],
+        "COMPOSITION":  ["waterfall", "treemap", "sunburst", "percent_stacked_bar"],
         "FLOW":         ["sankey", "funnel"],
-        "DISTRIBUTION": ["boxplot", "histogram", "choropleth"],
-        "TREND":        ["line", "area", "stacked_area"],
-        "CORRELATION":  ["correlation_heatmap", "scatter", "radar"],
+        "DISTRIBUTION": ["boxplot", "histogram", "violin"],
+        "TREND":        ["line", "candlestick", "area", "stacked_area"],
+        "CORRELATION":  ["bubble", "correlation_heatmap", "scatter"],
+        "COMPARISON":   ["mirror_bar", "polar_bar", "grouped_bar", "radar"],
+        "GEOSPATIAL":   ["choropleth"],
+        "QUALITY":      ["pareto", "control_chart", "qqplot"],
+        "PROCESS":      ["gantt", "waterfall"],
     }
 
     def recommend_and_draw(

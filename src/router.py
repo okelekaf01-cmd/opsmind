@@ -7,7 +7,8 @@
 分类结构：
     primary  : "RAG" | "DATA"          —— 一级路由（不变）
     domain   : FINANCE | GROWTH | HR | GOVT | null  —— 四大业务领域
-    logic    : ACHIEVING | COMPOSITION | FLOW | DISTRIBUTION | TREND | CORRELATION | null
+    logic    : ACHIEVING | COMPOSITION | FLOW | DISTRIBUTION | TREND | CORRELATION
+             | COMPARISON | GEOSPATIAL | QUALITY | PROCESS | null
 """
 
 import json
@@ -42,13 +43,17 @@ class Domain(str, Enum):
 
 
 class LogicPattern(str, Enum):
-    """六大通用分析逻辑模式"""
+    """十大通用分析逻辑模式"""
     ACHIEVING    = "ACHIEVING"    # 进度与达成：实际 vs 目标
     COMPOSITION  = "COMPOSITION"  # 结构与演变：部分构成整体
     FLOW         = "FLOW"         # 流转与损耗：状态间转移
     DISTRIBUTION = "DISTRIBUTION" # 分布与集中：区间/离群点
     TREND        = "TREND"        # 趋势与波动：时间维度变化
     CORRELATION  = "CORRELATION"  # 关联与对比：变量间关系
+    COMPARISON   = "COMPARISON"   # 排名对比：横向多维比较
+    GEOSPATIAL   = "GEOSPATIAL"   # 地理分布：区域/省份热力
+    QUALITY      = "QUALITY"      # 工程质量：异常检测/帕累托
+    PROCESS      = "PROCESS"      # 流程规划：进度/时序/甘特
 
 
 # ─── 业务领域背景知识（注入 LLM 提示词） ────────────────────────────────────────
@@ -98,6 +103,22 @@ LOGIC_CONTEXT: dict[str, str] = {
     LogicPattern.CORRELATION: (
         "关联与对比分析：判断两个或多个变量之间是否存在同步变化规律，量化投入产出。"
         "优先图表：散点图、相关性热力矩阵、雷达图、气泡图。"
+    ),
+    LogicPattern.COMPARISON: (
+        "排名与横向对比分析：对多个维度/对象进行并排比较，突出差距与排名。"
+        "优先图表：镜像条形图、极坐标柱状图、分组条形图、雷达图。"
+    ),
+    LogicPattern.GEOSPATIAL: (
+        "地理分布分析：将数据映射到地理坐标（省份/城市/区域），识别空间聚集。"
+        "优先图表：地理热力图、省份分布条形图。"
+    ),
+    LogicPattern.QUALITY: (
+        "工程与质量分析：识别缺陷主因、异常波动、过程稳定性，支持 QC 方法论。"
+        "优先图表：帕累托图、控制图、Q-Q图、箱线图。"
+    ),
+    LogicPattern.PROCESS: (
+        "流程与时序分析：展示任务排期、项目里程碑、工作进度的时间轴视图。"
+        "优先图表：甘特图、时序折线图、瀑布图。"
     ),
 }
 
@@ -150,6 +171,10 @@ _SYSTEM_PROMPT = """你是一个企业智能运营助手的意图识别专家，
 - DISTRIBUTION : 分布区间、离群异常值、密度集中、薪资/客单价区间
 - TREND        : 时间趋势、月度/季度变化、同比/环比、波动周期
 - CORRELATION  : 变量关联、投入产出比、绩效与司龄关系、相关性热力图
+- COMPARISON   : 对比比较、排名对比、差距分析、横向比较、多维雷达
+- GEOSPATIAL   : 地图、省份、区域分布、城市热力、地理空间
+- QUALITY      : 质量分析、缺陷分布、异常检测、控制图、帕累托、SPC
+- PROCESS      : 流程图、里程碑、项目进度、任务排期、甘特图、时序
 
 【输出格式】严格输出 JSON，不含任何注释或多余文字：
 {"primary":"DATA","domain":"HR","logic":"DISTRIBUTION"}
