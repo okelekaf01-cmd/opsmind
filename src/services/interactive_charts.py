@@ -1,0 +1,2496 @@
+"""
+交互式图表生成引擎 - 使用 Plotly
+支持 15 种交互式图表，具备悬停、缩放、筛选等交互功能
+"""
+
+import os
+import logging
+from typing import Optional, List, Dict, Any, Union, Tuple
+from datetime import datetime
+from pathlib import Path
+import pandas as pd
+import numpy as np
+import plotly.graph_objects as go
+import plotly.express as px
+from plotly.subplots import make_subplots
+import plotly.io as pio
+
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from src.config import Config
+
+logger = logging.getLogger(__name__)
+
+
+class ChartTheme:
+    """图表主题配置"""
+
+    THEMES = {
+        "plotly_white": {"bg": "#ffffff", "grid": "#e1e1e1", "text": "#2a3f5f"},
+        "plotly_dark":  {"bg": "#111111", "grid": "#3d3d3d", "text": "#f2f2f2"},
+        "ggplot2":      {"bg": "#f5f5f5", "grid": "#d0d0d0", "text": "#333333"},
+        "seaborn":      {"bg": "#f8f8f8", "grid": "#cccccc", "text": "#444444"},
+    }
+
+    COLOR_PALETTES = {
+        "default": px.colors.qualitative.Plotly,
+        "viridis":  px.colors.sequential.Viridis,
+        "plasma":   px.colors.sequential.Plasma,
+        "set1":     px.colors.qualitative.Set1,
+        "set2":     px.colors.qualitative.Set2,
+        "pastel":   px.colors.qualitative.Pastel,
+        "bold":     px.colors.qualitative.Bold,
+    }
+
+    CHINESE_FONT = dict(
+        family="SimHei, Microsoft YaHei, Arial",
+        size=12,
+    )
+
+    # ── OpsMind 品牌色板 ───────────────────────────────────────────────────────
+    OPSMIND = {
+        # 语义色
+        "primary":  "#2563EB",   # 主蓝 — 基准/实际值
+        "success":  "#16A34A",   # 绿   — 达成/正增长
+        "danger":   "#DC2626",   # 红   — 未达成/负增长/预警
+        "warning":  "#D97706",   # 琥珀 — 警告/中等
+        "neutral":  "#6B7280",   # 灰   — 目标线/参考
+        "accent":   "#7C3AED",   # 紫   — 强调
+        # 定性色列表（10色）
+        "qualitative": [
+            "#2563EB", "#16A34A", "#DC2626", "#D97706", "#7C3AED",
+            "#0891B2", "#DB2777", "#EA580C", "#65A30D", "#0F766E",
+        ],
+        # 顺序色（浅→深蓝）
+        "sequential": [
+            "#DBEAFE", "#BFDBFE", "#93C5FD", "#60A5FA",
+            "#3B82F6", "#2563EB", "#1D4ED8", "#1E3A8A",
+        ],
+        # 发散色（红→白→蓝），用于相关性热力图
+        "diverging": [
+            "#DC2626", "#F87171", "#FCA5A5", "#F9FAFB",
+            "#93C5FD", "#3B82F6", "#1D4ED8",
+        ],
+        # 瀑布图专用
+        "waterfall_pos":   "#16A34A",
+        "waterfall_neg":   "#DC2626",
+        "waterfall_total": "#2563EB",
+        # 仪表盘区间色（差/中/好）
+        "gauge_low":  "#FEE2E2",
+        "gauge_mid":  "#FEF9C3",
+        "gauge_high": "#DCFCE7",
+        # 地图色
+        "choropleth_scale": "Blues",
+    }
+
+
+class InteractiveChartGenerator:
+    """
+    交互式图表生成器（OpsMind 专业版）
+
+    支持 25 种图表类型，按分析逻辑分类：
+
+    通用基础图表（17 种）：
+    1.  histogram        - 直方图
+    2.  scatter          - 散点图
+    3.  line             - 折线图
+    4.  bar              - 条形图
+    5.  pie              - 饼图
+    6.  boxplot          - 箱线图
+    7.  heatmap          - 热力图
+    8.  violin           - 小提琴图
+    9.  kde              - 核密度图
+    10. stacked_bar      - 堆叠条形图
+    11. grouped_bar      - 分组条形图
+    12. area             - 面积图
+    13. stacked_area     - 堆叠面积图
+    14. radar            - 雷达图
+    15. pairplot         - 配对图
+    16. population_pyramid   - 人口金字塔图
+    17. percent_stacked_bar  - 百分比堆叠柱状图
+
+    专业业务图表（8 种，按 LogicPattern 分类）：
+    ACHIEVING:
+    18. bullet           - 子弹图（实际值 vs 目标值 + 预警区间）
+    19. gauge            - 仪表盘（进度/完成率）
+    COMPOSITION:
+    20. waterfall        - 瀑布图（增减演变）
+    21. sunburst         - 旭日图（多级层级结构）
+    FLOW:
+    22. sankey           - 桑基图（复杂流向）
+    23. funnel           - 漏斗图（转化率分析）
+    DISTRIBUTION:
+    24. choropleth       - 地理地图（中国省级行政区，需 GeoJSON）
+    CORRELATION:
+    25. correlation_heatmap - 相关性热力矩阵
+
+    中枢调度函数：
+    - recommend_and_draw(df, intent) → 根据 LogicPattern 自动选图并绘制
+    """
+
+    # ── 图表渲染规范（Render Spec） ──────────────────────────────────────────────
+    # 字段名与各 create_*() 方法的 kwargs 完全对齐，LLM 直接输出此结构作为绘图参数。
+    # required: 必填字段（缺失则 skip）；optional: 可省略字段；
+    # one_of: population_pyramid 专用，二选一格式组。
+    CHART_RENDER_SPEC: Dict[str, Any] = {
+        "histogram": {
+            "cond": "≥1 数值列",
+            "required": {"col": "str : 分布分析的数值列名"},
+            "optional": {"color_col": "str|null : 分组显示的分类列名"},
+        },
+        "scatter": {
+            "cond": "≥2 不同数值列",
+            "required": {
+                "x_col": "str : X轴数值列名",
+                "y_col": "str : Y轴数值列名（须与x_col不同）",
+            },
+            "optional": {
+                "color_col": "str|null : 颜色分组列名",
+                "size_col":  "str|null : 大小映射数值列名",
+            },
+        },
+        "line": {
+            "cond": "≥1 数值列",
+            "required": {"y_cols": "list[str] : Y轴数值列数组（1-3个）"},
+            "optional": {"x_col": "str|null : 时间/顺序列名，null=用行索引"},
+        },
+        "bar": {
+            "cond": "≥1 分类列 + ≥1 数值列",
+            "required": {
+                "x_col":    "str : X轴分类列名",
+                "y_col":    "str : Y轴数值列名",
+                "agg_func": 'str : 聚合方式 "sum"|"mean"|"count"',
+            },
+            "optional": {},
+        },
+        "pie": {
+            "cond": "≥1 分类列 + ≥1 数值列",
+            "required": {
+                "names_col":  "str : 饼图标签分类列名",
+                "values_col": "str : 饼图面积数值列名",
+            },
+            "optional": {},
+        },
+        "boxplot": {
+            "cond": "≥1 数值列",
+            "required": {"y_col": "str : Y轴数值列名"},
+            "optional": {"x_col": "str|null : X轴分组列名"},
+        },
+        "heatmap": {
+            "cond": "≥2 数值列",
+            "required": {"numeric_cols": "list[str] : 相关性分析数值列数组（≥2个）"},
+            "optional": {},
+        },
+        "violin": {
+            "cond": "≥1 数值列",
+            "required": {"y_col": "str : Y轴数值列名"},
+            "optional": {"x_col": "str|null : X轴分组列名"},
+        },
+        "kde": {
+            "cond": "≥1 数值列",
+            "required": {"cols": "list[str] : 核密度分析数值列数组（1-3个）"},
+            "optional": {},
+        },
+        "stacked_bar": {
+            "cond": "≥2 分类列 + ≥1 数值列",
+            "required": {
+                "x_col":     "str : X轴主分类列名",
+                "y_col":     "str : 数值列名",
+                "color_col": "str : 堆叠分组列名（须与x_col不同）",
+            },
+            "optional": {"agg_func": 'str : 聚合方式 "sum"|"mean"|"count"，默认sum'},
+        },
+        "grouped_bar": {
+            "cond": "≥2 分类列 + ≥1 数值列",
+            "required": {
+                "x_col":     "str : X轴主分类列名",
+                "y_col":     "str : 数值列名",
+                "color_col": "str : 分组列名（须与x_col不同）",
+            },
+            "optional": {},
+        },
+        "area": {
+            "cond": "≥1 数值列",
+            "required": {"y_cols": "list[str] : Y轴数值列数组（1-3个）"},
+            "optional": {"x_col": "str|null : 时间/顺序列名"},
+        },
+        "stacked_area": {
+            "cond": "≥2 数值列",
+            "required": {"y_cols": "list[str] : Y轴数值列数组（≥2个）"},
+            "optional": {"x_col": "str|null : 时间/顺序列名"},
+        },
+        "radar": {
+            "cond": "≥3 数值列",
+            "required": {"numeric_cols": "list[str] : 雷达轴数值列数组（3-6个）"},
+            "optional": {"group_col": "str|null : 分组列名"},
+        },
+        "pairplot": {
+            "cond": "≥2 数值列",
+            "required": {"numeric_cols": "list[str] : 配对分析数值列数组（2-4个）"},
+            "optional": {"color_col": "str|null : 颜色分组列名"},
+        },
+        "population_pyramid": {
+            "cond": "宽表(≥2数值列+分类列) 或 长表(含2值的分类列+数值列)",
+            "required": {"category_col": "str : 年龄段/类别列（Y轴）"},
+            "one_of": [
+                {
+                    "note": "【长表格式，优先选用】",
+                    "group_col": "str : 分组列（如性别，恰好含2个值）",
+                    "value_col": "str : 人口/数量列",
+                },
+                {
+                    "note": "【宽表格式，备选】",
+                    "left_col":  "str : 左侧分组数值列（如男性）",
+                    "right_col": "str : 右侧分组数值列（如女性，须与left_col不同）",
+                },
+            ],
+            "optional": {
+                "left_label":  "str|null : 左侧显示标签（非列名，可选）",
+                "right_label": "str|null : 右侧显示标签（非列名，可选）",
+            },
+        },
+        "percent_stacked_bar": {
+            "cond": "≥2 分类列 + ≥1 数值列",
+            "required": {
+                "x_col":     "str : X轴主分类列名",
+                "y_col":     "str : 数值列名",
+                "color_col": "str : 堆叠分组列名（须与x_col不同）",
+                "agg_func":  'str : 聚合方式 "sum"|"mean"|"count"',
+            },
+            "optional": {},
+        },
+        "bullet": {
+            "cond": "≥2 数值列 + ≥1 分类列",
+            "required": {
+                "category_col": "str : 指标/类别列名",
+                "actual_col":   "str : 实际值列名",
+                "target_col":   "str : 目标值列名",
+            },
+            "optional": {},
+        },
+        "gauge": {
+            "cond": "≥1 数值列",
+            "required": {"value_col": "str : 实际值/进度列名"},
+            "optional": {
+                "target_col":   "str|null : 目标值列名",
+                "category_col": "str|null : 分面分组列名（≤6类）",
+            },
+        },
+        "waterfall": {
+            "cond": "≥1 分类列 + ≥1 数值列",
+            "required": {
+                "category_col": "str : 各节点名称列（X轴）",
+                "value_col":    "str : 增减数值列",
+            },
+            "optional": {"measure_col": 'str|null : 类型列（列值为 relative|total|absolute）'},
+        },
+        "sunburst": {
+            "cond": "≥2 分类列 + ≥1 数值列",
+            "required": {
+                "path_cols": "list[str] : 层级路径列数组（从外到内，≥2个）",
+                "value_col": "str : 扇区面积数值列名",
+            },
+            "optional": {},
+        },
+        "sankey": {
+            "cond": "≥2 分类列 + ≥1 数值列",
+            "required": {
+                "source_col": "str : 来源节点列名",
+                "target_col": "str : 目标节点列名（须与source_col不同）",
+                "value_col":  "str : 流量数值列名",
+            },
+            "optional": {},
+        },
+        "funnel": {
+            "cond": "≥1 分类列 + ≥1 数值列",
+            "required": {
+                "stage_col": "str : 阶段/步骤列名",
+                "value_col": "str : 各阶段数量列名",
+            },
+            "optional": {"group_col": "str|null : 分组列名"},
+        },
+        "choropleth": {
+            "cond": "含省份名称的分类列 + ≥1 数值列",
+            "required": {
+                "province_col": "str : 省份/地区名称列（值应为中文省名）",
+                "value_col":    "str : 地图颜色数值列名",
+            },
+            "optional": {},
+        },
+        "correlation_heatmap": {
+            "cond": "≥2 数值列",
+            "required": {
+                "numeric_cols": "list[str] : 相关性分析数值列数组（≥2个）",
+                "method":       'str : 相关系数方法 "pearson"|"spearman"|"kendall"',
+            },
+            "optional": {},
+        },
+    }
+
+    def __init__(self,
+                 theme: str = None,
+                 width: int = None,
+                 height: int = None,
+                 color_scale: str = None,
+                 export_format: str = None,
+                 export_path: str = "./data/exports/charts"):
+        """
+        初始化交互式图表生成器
+        
+        Args:
+            theme: 图表主题
+            width: 图表宽度
+            height: 图表高度
+            color_scale: 颜色方案
+            export_format: 导出格式 (png/svg/html)
+            export_path: 导出路径
+        """
+        self.theme = theme or Config.CHART_THEME
+        self.width = width or Config.CHART_WIDTH
+        self.height = height or Config.CHART_HEIGHT
+        self.color_scale = color_scale or Config.CHART_COLOR_SCALE
+        self.export_format = export_format or Config.CHART_EXPORT_FORMAT
+        self.export_path = export_path
+        
+        Path(self.export_path).mkdir(parents=True, exist_ok=True)
+        
+        self._setup_theme()
+        
+        logger.info(f"交互式图表生成器初始化完成，主题: {self.theme}")
+    
+    def _setup_theme(self):
+        """设置 Plotly 主题"""
+        pio.templates.default = self.theme
+        
+        template = pio.templates[self.theme] if self.theme in pio.templates else pio.templates["plotly_white"]
+        template.layout.font = ChartTheme.CHINESE_FONT
+        template.layout.title.font = ChartTheme.CHINESE_FONT
+        template.layout.xaxis.title.font = ChartTheme.CHINESE_FONT
+        template.layout.yaxis.title.font = ChartTheme.CHINESE_FONT
+    
+    def _get_colors(self, n: int) -> List[str]:
+        """获取颜色列表"""
+        palette = ChartTheme.COLOR_PALETTES.get(self.color_scale.lower(), ChartTheme.COLOR_PALETTES["default"])
+        if len(palette) >= n:
+            return palette[:n]
+        return [palette[i % len(palette)] for i in range(n)]
+    
+    def _apply_common_layout(self, fig: go.Figure, title: str) -> go.Figure:
+        """应用通用布局设置"""
+        fig.update_layout(
+            title=dict(text=title, font=ChartTheme.CHINESE_FONT, x=0.5),
+            width=self.width,
+            height=self.height,
+            hovermode="closest",
+            dragmode="zoom",
+        )
+        return fig
+    
+    def create_histogram(self,
+                         df: pd.DataFrame,
+                         col: str,
+                         color_col: Optional[str] = None,
+                         bins: int = 20,
+                         title: Optional[str] = None) -> go.Figure:
+        """
+        创建交互式直方图
+        
+        Args:
+            df: 数据框
+            col: 数值列名
+            color_col: 分组列名（可选）
+            bins: 分箱数量
+            title: 图表标题
+        
+        Returns:
+            Plotly Figure 对象
+        """
+        try:
+            if color_col and color_col in df.columns:
+                categories = df[color_col].dropna().unique()[:10]
+                colors = self._get_colors(len(categories))
+                
+                fig = go.Figure()
+                for i, cat in enumerate(categories):
+                    data = df[df[color_col] == cat][col].dropna()
+                    fig.add_trace(go.Histogram(
+                        x=data,
+                        name=str(cat),
+                        marker_color=colors[i],
+                        opacity=0.7,
+                        nbinsx=bins,
+                    ))
+                
+                fig.update_layout(barmode='overlay')
+                title = title or f"{col} 分布直方图 (按 {color_col} 分组)"
+            else:
+                fig = go.Figure()
+                fig.add_trace(go.Histogram(
+                    x=df[col].dropna(),
+                    name=col,
+                    marker_color=self._get_colors(1)[0],
+                    nbinsx=bins,
+                ))
+                title = title or f"{col} 分布直方图"
+            
+            fig.update_layout(
+                xaxis_title=col,
+                yaxis_title="频数",
+                bargap=0.05,
+            )
+            
+            self._apply_common_layout(fig, title)
+            logger.info(f"创建直方图: {col}")
+            return fig
+        
+        except Exception as e:
+            logger.error(f"创建直方图失败: {str(e)}")
+            raise
+    
+    def create_scatter(self,
+                       df: pd.DataFrame,
+                       x_col: str,
+                       y_col: str,
+                       color_col: Optional[str] = None,
+                       size_col: Optional[str] = None,
+                       title: Optional[str] = None) -> go.Figure:
+        """
+        创建交互式散点图
+        
+        Args:
+            df: 数据框
+            x_col: X 轴列名
+            y_col: Y 轴列名
+            color_col: 颜色分组列名
+            size_col: 大小映射列名
+            title: 图表标题
+        
+        Returns:
+            Plotly Figure 对象
+        """
+        try:
+            plot_df = df[[x_col, y_col] + ([color_col] if color_col else []) + ([size_col] if size_col else [])].dropna()
+            
+            if color_col:
+                title = title or f"{x_col} vs {y_col} (按 {color_col} 着色)"
+            else:
+                title = title or f"{x_col} vs {y_col}"
+            
+            fig = px.scatter(
+                plot_df,
+                x=x_col,
+                y=y_col,
+                color=color_col,
+                size=size_col,
+                color_discrete_sequence=self._get_colors(10),
+                hover_data=[x_col, y_col] + ([color_col] if color_col else []),
+            )
+            
+            fig.update_traces(
+                marker=dict(line=dict(width=0.5, color='white')),
+                selector=dict(mode='markers')
+            )
+            
+            fig.update_layout(
+                xaxis_title=x_col,
+                yaxis_title=y_col,
+            )
+            
+            self._apply_common_layout(fig, title)
+            logger.info(f"创建散点图: {x_col} vs {y_col}")
+            return fig
+        
+        except Exception as e:
+            logger.error(f"创建散点图失败: {str(e)}")
+            raise
+    
+    def create_line(self,
+                    df: pd.DataFrame,
+                    x_col: Optional[str] = None,
+                    y_cols: Optional[List[str]] = None,
+                    color_col: Optional[str] = None,
+                    title: Optional[str] = None) -> go.Figure:
+        """
+        创建交互式折线图
+        
+        Args:
+            df: 数据框
+            x_col: X 轴列名（可选，默认使用索引）
+            y_cols: Y 轴列名列表
+            color_col: 分组列名
+            title: 图表标题
+        
+        Returns:
+            Plotly Figure 对象
+        """
+        try:
+            if y_cols is None:
+                y_cols = df.select_dtypes(include=['number']).columns.tolist()[:3]
+            
+            fig = go.Figure()
+            colors = self._get_colors(len(y_cols))
+            
+            x_data = df[x_col] if x_col and x_col in df.columns else df.index
+            
+            for i, col in enumerate(y_cols):
+                fig.add_trace(go.Scatter(
+                    x=x_data,
+                    y=df[col],
+                    mode='lines+markers',
+                    name=col,
+                    line=dict(color=colors[i], width=2),
+                    marker=dict(size=6),
+                    hovertemplate=f'{col}: %{{y}}<br>索引: %{{x}}<extra></extra>',
+                ))
+            
+            title = title or "趋势折线图"
+            fig.update_layout(
+                xaxis_title=x_col if x_col else "索引",
+                yaxis_title="数值",
+                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+            )
+            
+            self._apply_common_layout(fig, title)
+            logger.info(f"创建折线图: {y_cols}")
+            return fig
+        
+        except Exception as e:
+            logger.error(f"创建折线图失败: {str(e)}")
+            raise
+    
+    def create_bar(self,
+                   df: pd.DataFrame,
+                   x_col: str,
+                   y_col: str,
+                   orientation: str = "v",
+                   agg_func: str = "mean",
+                   title: Optional[str] = None) -> go.Figure:
+        """
+        创建交互式条形图
+        
+        Args:
+            df: 数据框
+            x_col: X 轴列名（分类）
+            y_col: Y 轴列名（数值）
+            orientation: 方向 (v=垂直, h=水平)
+            agg_func: 聚合函数 (mean/sum/count)
+            title: 图表标题
+        
+        Returns:
+            Plotly Figure 对象
+        """
+        try:
+            agg_funcs = {
+                "mean": "mean",
+                "sum": "sum",
+                "count": "count",
+            }
+            
+            grouped = df.groupby(x_col)[y_col].agg(agg_funcs.get(agg_func, "mean")).reset_index()
+            grouped.columns = [x_col, y_col]
+            grouped = grouped.sort_values(y_col, ascending=(orientation == "h"))
+            
+            colors = self._get_colors(len(grouped))
+            
+            if orientation == "h":
+                fig = go.Figure(go.Bar(
+                    y=grouped[x_col],
+                    x=grouped[y_col],
+                    orientation='h',
+                    marker_color=colors,
+                    text=grouped[y_col].round(2),
+                    textposition='auto',
+                ))
+                fig.update_layout(yaxis_title=x_col, xaxis_title=y_col)
+            else:
+                fig = go.Figure(go.Bar(
+                    x=grouped[x_col],
+                    y=grouped[y_col],
+                    marker_color=colors,
+                    text=grouped[y_col].round(2),
+                    textposition='auto',
+                ))
+                fig.update_layout(xaxis_title=x_col, yaxis_title=y_col)
+            
+            title = title or f"{x_col} vs {y_col} ({agg_func})"
+            
+            self._apply_common_layout(fig, title)
+            logger.info(f"创建条形图: {x_col} vs {y_col}")
+            return fig
+        
+        except Exception as e:
+            logger.error(f"创建条形图失败: {str(e)}")
+            raise
+    
+    def create_pie(self,
+                   df: pd.DataFrame,
+                   names_col: str,
+                   values_col: str,
+                   title: Optional[str] = None) -> go.Figure:
+        """
+        创建交互式饼图
+        
+        Args:
+            df: 数据框
+            names_col: 分类列名
+            values_col: 数值列名
+            title: 图表标题
+        
+        Returns:
+            Plotly Figure 对象
+        """
+        try:
+            grouped = df.groupby(names_col)[values_col].sum().reset_index()
+            
+            colors = self._get_colors(len(grouped))
+            
+            fig = go.Figure(go.Pie(
+                labels=grouped[names_col],
+                values=grouped[values_col],
+                marker_colors=colors,
+                textinfo='label+percent',
+                hoverinfo='label+value+percent',
+                hole=0.0,
+            ))
+            
+            title = title or f"{names_col} 占比分布"
+            
+            fig.update_layout(
+                showlegend=True,
+                legend=dict(orientation="h", yanchor="bottom", y=-0.2),
+            )
+            
+            self._apply_common_layout(fig, title)
+            logger.info(f"创建饼图: {names_col}")
+            return fig
+        
+        except Exception as e:
+            logger.error(f"创建饼图失败: {str(e)}")
+            raise
+    
+    def create_boxplot(self,
+                       df: pd.DataFrame,
+                       y_col: str,
+                       x_col: Optional[str] = None,
+                       title: Optional[str] = None) -> go.Figure:
+        """
+        创建交互式箱线图
+        
+        Args:
+            df: 数据框
+            y_col: Y 轴列名（数值）
+            x_col: X 轴列名（分组，可选）
+            title: 图表标题
+        
+        Returns:
+            Plotly Figure 对象
+        """
+        try:
+            if x_col and x_col in df.columns:
+                categories = df[x_col].dropna().unique()[:10]
+                colors = self._get_colors(len(categories))
+                
+                fig = go.Figure()
+                for i, cat in enumerate(categories):
+                    data = df[df[x_col] == cat][y_col].dropna()
+                    fig.add_trace(go.Box(
+                        y=data,
+                        name=str(cat),
+                        marker_color=colors[i],
+                        boxmean='sd',
+                    ))
+                
+                title = title or f"{y_col} 箱线图 (按 {x_col} 分组)"
+                fig.update_layout(xaxis_title=x_col)
+            else:
+                fig = go.Figure(go.Box(
+                    y=df[y_col].dropna(),
+                    name=y_col,
+                    marker_color=self._get_colors(1)[0],
+                    boxmean='sd',
+                ))
+                title = title or f"{y_col} 箱线图"
+            
+            fig.update_layout(yaxis_title=y_col)
+            
+            self._apply_common_layout(fig, title)
+            logger.info(f"创建箱线图: {y_col}")
+            return fig
+        
+        except Exception as e:
+            logger.error(f"创建箱线图失败: {str(e)}")
+            raise
+    
+    def create_heatmap(self,
+                       df: pd.DataFrame,
+                       numeric_cols: Optional[List[str]] = None,
+                       title: Optional[str] = None) -> go.Figure:
+        """
+        创建交互式热力图
+        
+        Args:
+            df: 数据框
+            numeric_cols: 数值列列表（可选，默认所有数值列）
+            title: 图表标题
+        
+        Returns:
+            Plotly Figure 对象
+        """
+        try:
+            if numeric_cols is None:
+                numeric_cols = df.select_dtypes(include=['number']).columns.tolist()
+            
+            corr_matrix = df[numeric_cols].corr()
+            
+            fig = go.Figure(go.Heatmap(
+                z=corr_matrix.values,
+                x=corr_matrix.columns,
+                y=corr_matrix.index,
+                colorscale=self.color_scale,
+                zmid=0,
+                text=[[f'{v:.2f}' for v in row] for row in corr_matrix.values],
+                texttemplate='%{text}',
+                textfont={"size": 10},
+                hoverongaps=False,
+            ))
+            
+            title = title or "相关性热力图"
+            
+            fig.update_layout(
+                xaxis=dict(tickangle=45),
+                yaxis=dict(tickangle=0),
+            )
+            
+            self._apply_common_layout(fig, title)
+            logger.info(f"创建热力图: {len(numeric_cols)} 列")
+            return fig
+        
+        except Exception as e:
+            logger.error(f"创建热力图失败: {str(e)}")
+            raise
+    
+    def create_violin(self,
+                      df: pd.DataFrame,
+                      y_col: str,
+                      x_col: Optional[str] = None,
+                      title: Optional[str] = None) -> go.Figure:
+        """
+        创建交互式小提琴图
+        
+        Args:
+            df: 数据框
+            y_col: Y 轴列名（数值）
+            x_col: X 轴列名（分组，可选）
+            title: 图表标题
+        
+        Returns:
+            Plotly Figure 对象
+        """
+        try:
+            if x_col and x_col in df.columns:
+                plot_df = df[[x_col, y_col]].dropna()
+                title = title or f"{y_col} 小提琴图 (按 {x_col} 分组)"
+            else:
+                plot_df = df[[y_col]].copy()
+                plot_df['_group'] = y_col
+                x_col = '_group'
+                title = title or f"{y_col} 小提琴图"
+            
+            fig = px.violin(
+                plot_df,
+                x=x_col if x_col in plot_df.columns else None,
+                y=y_col,
+                box=True,
+                points="all",
+                color=x_col if x_col in plot_df.columns and x_col != '_group' else None,
+                color_discrete_sequence=self._get_colors(10),
+            )
+            
+            fig.update_layout(
+                yaxis_title=y_col,
+                xaxis_title=x_col if x_col != '_group' else "",
+            )
+            
+            self._apply_common_layout(fig, title)
+            logger.info(f"创建小提琴图: {y_col}")
+            return fig
+        
+        except Exception as e:
+            logger.error(f"创建小提琴图失败: {str(e)}")
+            raise
+    
+    def create_kde(self,
+                   df: pd.DataFrame,
+                   cols: Optional[List[str]] = None,
+                   title: Optional[str] = None) -> go.Figure:
+        """
+        创建交互式核密度图
+        
+        Args:
+            df: 数据框
+            cols: 数值列列表
+            title: 图表标题
+        
+        Returns:
+            Plotly Figure 对象
+        """
+        try:
+            from scipy import stats
+            
+            if cols is None:
+                cols = df.select_dtypes(include=['number']).columns.tolist()[:3]
+            
+            fig = go.Figure()
+            colors = self._get_colors(len(cols))
+            
+            for i, col in enumerate(cols):
+                data = df[col].dropna()
+                if len(data) > 1:
+                    kde = stats.gaussian_kde(data)
+                    x_range = np.linspace(data.min(), data.max(), 200)
+                    y_kde = kde(x_range)
+                    
+                    fig.add_trace(go.Scatter(
+                        x=x_range,
+                        y=y_kde,
+                        mode='lines',
+                        name=col,
+                        line=dict(color=colors[i], width=2),
+                        fill='tozeroy',
+                        opacity=0.5,
+                    ))
+            
+            title = title or "核密度估计图"
+            
+            fig.update_layout(
+                xaxis_title="数值",
+                yaxis_title="密度",
+                legend=dict(orientation="h", yanchor="bottom", y=1.02),
+            )
+            
+            self._apply_common_layout(fig, title)
+            logger.info(f"创建核密度图: {cols}")
+            return fig
+        
+        except Exception as e:
+            logger.error(f"创建核密度图失败: {str(e)}")
+            raise
+    
+    def create_stacked_bar(self,
+                           df: pd.DataFrame,
+                           x_col: str,
+                            y_col: str,
+                           color_col: str,
+                           agg_func: str = "sum",
+                           title: Optional[str] = None) -> go.Figure:
+        """
+        创建交互式堆叠条形图
+        
+        Args:
+            df: 数据框
+            x_col: X 轴列名
+            y_col: Y 轴列名（数值）
+            color_col: 颜色分组列名
+            agg_func: 聚合函数
+            title: 图表标题
+        
+        Returns:
+            Plotly Figure 对象
+        """
+        try:
+            agg_funcs = {"mean": "mean", "sum": "sum", "count": "count"}
+            grouped = df.groupby([x_col, color_col])[y_col].agg(agg_funcs.get(agg_func, "sum")).reset_index()
+            
+            categories = grouped[color_col].unique()
+            colors = self._get_colors(len(categories))
+            
+            fig = go.Figure()
+            
+            for i, cat in enumerate(categories):
+                cat_data = grouped[grouped[color_col] == cat]
+                fig.add_trace(go.Bar(
+                    x=cat_data[x_col],
+                    y=cat_data[y_col],
+                    name=str(cat),
+                    marker_color=colors[i],
+                ))
+            
+            fig.update_layout(
+                barmode='stack',
+                xaxis_title=x_col,
+                yaxis_title=y_col,
+            )
+            
+            title = title or f"{x_col} vs {y_col} 堆叠条形图"
+            
+            self._apply_common_layout(fig, title)
+            logger.info(f"创建堆叠条形图: {x_col}, {color_col}")
+            return fig
+        
+        except Exception as e:
+            logger.error(f"创建堆叠条形图失败: {str(e)}")
+            raise
+    
+    def create_grouped_bar(self,
+                           df: pd.DataFrame,
+                           x_col: str,
+                           y_col: str,
+                           color_col: str,
+                           agg_func: str = "mean",
+                           title: Optional[str] = None) -> go.Figure:
+        """
+        创建交互式分组条形图
+        
+        Args:
+            df: 数据框
+            x_col: X 轴列名
+            y_col: Y 轴列名（数值）
+            color_col: 颜色分组列名
+            agg_func: 聚合函数
+            title: 图表标题
+        
+        Returns:
+            Plotly Figure 对象
+        """
+        try:
+            agg_funcs = {"mean": "mean", "sum": "sum", "count": "count"}
+            grouped = df.groupby([x_col, color_col])[y_col].agg(agg_funcs.get(agg_func, "mean")).reset_index()
+            
+            categories = grouped[color_col].unique()
+            colors = self._get_colors(len(categories))
+            
+            fig = go.Figure()
+            
+            for i, cat in enumerate(categories):
+                cat_data = grouped[grouped[color_col] == cat]
+                fig.add_trace(go.Bar(
+                    x=cat_data[x_col],
+                    y=cat_data[y_col],
+                    name=str(cat),
+                    marker_color=colors[i],
+                ))
+            
+            fig.update_layout(
+                barmode='group',
+                xaxis_title=x_col,
+                yaxis_title=y_col,
+            )
+            
+            title = title or f"{x_col} vs {y_col} 分组条形图"
+            
+            self._apply_common_layout(fig, title)
+            logger.info(f"创建分组条形图: {x_col}, {color_col}")
+            return fig
+        
+        except Exception as e:
+            logger.error(f"创建分组条形图失败: {str(e)}")
+            raise
+    
+    def create_area(self,
+                    df: pd.DataFrame,
+                    x_col: Optional[str] = None,
+                    y_cols: Optional[List[str]] = None,
+                    title: Optional[str] = None) -> go.Figure:
+        """
+        创建交互式面积图
+        
+        Args:
+            df: 数据框
+            x_col: X 轴列名
+            y_cols: Y 轴列名列表
+            title: 图表标题
+        
+        Returns:
+            Plotly Figure 对象
+        """
+        try:
+            if y_cols is None:
+                y_cols = df.select_dtypes(include=['number']).columns.tolist()[:3]
+            
+            fig = go.Figure()
+            colors = self._get_colors(len(y_cols))
+            
+            x_data = df[x_col] if x_col and x_col in df.columns else df.index
+            
+            for i, col in enumerate(y_cols):
+                fig.add_trace(go.Scatter(
+                    x=x_data,
+                    y=df[col],
+                    mode='lines',
+                    name=col,
+                    line=dict(color=colors[i], width=2),
+                    fill='tozeroy',
+                    opacity=0.6,
+                ))
+            
+            title = title or "面积图"
+            
+            fig.update_layout(
+                xaxis_title=x_col if x_col else "索引",
+                yaxis_title="数值",
+                legend=dict(orientation="h", yanchor="bottom", y=1.02),
+            )
+            
+            self._apply_common_layout(fig, title)
+            logger.info(f"创建面积图: {y_cols}")
+            return fig
+        
+        except Exception as e:
+            logger.error(f"创建面积图失败: {str(e)}")
+            raise
+    
+    def create_stacked_area(self,
+                            df: pd.DataFrame,
+                            x_col: Optional[str] = None,
+                            y_cols: Optional[List[str]] = None,
+                            title: Optional[str] = None) -> go.Figure:
+        """
+        创建交互式堆叠面积图
+        
+        Args:
+            df: 数据框
+            x_col: X 轴列名
+            y_cols: Y 轴列名列表
+            title: 图表标题
+        
+        Returns:
+            Plotly Figure 对象
+        """
+        try:
+            if y_cols is None:
+                y_cols = df.select_dtypes(include=['number']).columns.tolist()[:4]
+            
+            fig = go.Figure()
+            colors = self._get_colors(len(y_cols))
+            
+            x_data = df[x_col] if x_col and x_col in df.columns else df.index
+            
+            for i, col in enumerate(y_cols):
+                fig.add_trace(go.Scatter(
+                    x=x_data,
+                    y=df[col],
+                    mode='lines',
+                    name=col,
+                    line=dict(color=colors[i], width=2),
+                    stackgroup='one',
+                ))
+            
+            title = title or "堆叠面积图"
+            
+            fig.update_layout(
+                xaxis_title=x_col if x_col else "索引",
+                yaxis_title="累积数值",
+                legend=dict(orientation="h", yanchor="bottom", y=1.02),
+            )
+            
+            self._apply_common_layout(fig, title)
+            logger.info(f"创建堆叠面积图: {y_cols}")
+            return fig
+        
+        except Exception as e:
+            logger.error(f"创建堆叠面积图失败: {str(e)}")
+            raise
+    
+    def create_radar(self,
+                     df: pd.DataFrame,
+                     numeric_cols: Optional[List[str]] = None,
+                     group_col: Optional[str] = None,
+                     title: Optional[str] = None) -> go.Figure:
+        """
+        创建交互式雷达图
+        
+        Args:
+            df: 数据框
+            numeric_cols: 数值列列表
+            group_col: 分组列名（可选）
+            title: 图表标题
+        
+        Returns:
+            Plotly Figure 对象
+        """
+        try:
+            if numeric_cols is None:
+                numeric_cols = df.select_dtypes(include=['number']).columns.tolist()[:6]
+            
+            df_normalized = df[numeric_cols].copy()
+            for col in numeric_cols:
+                col_min, col_max = df[col].min(), df[col].max()
+                if col_max != col_min:
+                    df_normalized[col] = (df[col] - col_min) / (col_max - col_min)
+                else:
+                    df_normalized[col] = 1
+            
+            fig = go.Figure()
+            
+            if group_col and group_col in df.columns:
+                groups = df[group_col].dropna().unique()[:5]
+                colors = self._get_colors(len(groups))
+                
+                for i, grp in enumerate(groups):
+                    grp_data = df_normalized[df[group_col] == grp].mean()
+                    fig.add_trace(go.Scatterpolar(
+                        r=grp_data.values.tolist() + [grp_data.values[0]],
+                        theta=numeric_cols + [numeric_cols[0]],
+                        fill='toself',
+                        name=str(grp),
+                        line=dict(color=colors[i]),
+                        opacity=0.6,
+                    ))
+            else:
+                for idx in range(min(5, len(df))):
+                    row_data = df_normalized.iloc[idx]
+                    fig.add_trace(go.Scatterpolar(
+                        r=row_data.values.tolist() + [row_data.values[0]],
+                        theta=numeric_cols + [numeric_cols[0]],
+                        fill='toself',
+                        name=f'行 {idx+1}',
+                        opacity=0.6,
+                    ))
+            
+            title = title or "雷达图"
+            
+            fig.update_layout(
+                polar=dict(
+                    radialaxis=dict(visible=True, range=[0, 1])
+                ),
+                showlegend=True,
+            )
+            
+            self._apply_common_layout(fig, title)
+            logger.info(f"创建雷达图: {numeric_cols}")
+            return fig
+        
+        except Exception as e:
+            logger.error(f"创建雷达图失败: {str(e)}")
+            raise
+    
+    def create_pairplot(self,
+                        df: pd.DataFrame,
+                        numeric_cols: Optional[List[str]] = None,
+                        color_col: Optional[str] = None,
+                        title: Optional[str] = None) -> go.Figure:
+        """
+        创建交互式配对图（散点矩阵）
+        
+        Args:
+            df: 数据框
+            numeric_cols: 数值列列表
+            color_col: 颜色分组列名
+            title: 图表标题
+        
+        Returns:
+            Plotly Figure 对象
+        """
+        try:
+            if numeric_cols is None:
+                numeric_cols = df.select_dtypes(include=['number']).columns.tolist()[:4]
+            
+            n_cols = len(numeric_cols)
+            
+            fig = make_subplots(
+                rows=n_cols,
+                cols=n_cols,
+                subplot_titles=[f"{numeric_cols[i]} vs {numeric_cols[j]}" for i in range(n_cols) for j in range(n_cols)],
+                horizontal_spacing=0.05,
+                vertical_spacing=0.05,
+            )
+            
+            colors = self._get_colors(10)
+            
+            for i in range(n_cols):
+                for j in range(n_cols):
+                    if i == j:
+                        fig.add_trace(go.Histogram(
+                            x=df[numeric_cols[i]].dropna(),
+                            marker_color=colors[0],
+                            showlegend=False,
+                        ), row=i+1, col=j+1)
+                    else:
+                        if color_col and color_col in df.columns:
+                            for k, cat in enumerate(df[color_col].dropna().unique()[:5]):
+                                cat_df = df[df[color_col] == cat]
+                                fig.add_trace(go.Scatter(
+                                    x=cat_df[numeric_cols[j]],
+                                    y=cat_df[numeric_cols[i]],
+                                    mode='markers',
+                                    marker=dict(color=colors[k], size=4),
+                                    name=str(cat),
+                                    showlegend=(i == 0 and j == 1),
+                                    legendgroup=str(cat),
+                                ), row=i+1, col=j+1)
+                        else:
+                            fig.add_trace(go.Scatter(
+                                x=df[numeric_cols[j]],
+                                y=df[numeric_cols[i]],
+                                mode='markers',
+                                marker=dict(color=colors[0], size=4),
+                                showlegend=False,
+                            ), row=i+1, col=j+1)
+            
+            title = title or "配对图矩阵"
+            
+            fig.update_layout(
+                height=self.height * n_cols // 2,
+                width=self.width * n_cols // 2,
+            )
+            
+            self._apply_common_layout(fig, title)
+            logger.info(f"创建配对图: {numeric_cols}")
+            return fig
+        
+        except Exception as e:
+            logger.error(f"创建配对图失败: {str(e)}")
+            raise
+    
+    def create_population_pyramid(self,
+                                  df: pd.DataFrame,
+                                  category_col: str,
+                                  left_col: Optional[str] = None,
+                                  right_col: Optional[str] = None,
+                                  left_label: Optional[str] = None,
+                                  right_label: Optional[str] = None,
+                                  title: Optional[str] = None,
+                                  group_col: Optional[str] = None,
+                                  value_col: Optional[str] = None) -> go.Figure:
+        """
+        创建专业交互式人口金字塔图（Back-to-back Horizontal Bar Chart）
+
+        核心逻辑：将左侧分组（通常男性）的数值取负使条形向左延伸，右侧保持正值向右延伸。
+        X 轴使用占总人口的百分比，左右对称；负数标签格式化为正数显示。
+
+        支持两种数据格式：
+        - 宽表（Wide format）：每个分组独立一列
+          - category_col: 年龄段列（Y 轴）
+          - left_col:     左侧分组数值列（如男性人数）
+          - right_col:    右侧分组数值列（如女性人数）
+        - 长表（Long format）：分组值在同一列
+          - category_col: 年龄段列（Y 轴）
+          - group_col:    分组列（如"性别"，恰好含 2 个值）
+          - value_col:    人口/数量列
+
+        Hover 显示：百分比 + 原始数值
+
+        Args:
+            df: 数据框
+            category_col: Y 轴类别列（如年龄段）
+            left_col:     【宽表】左侧数值列（如男性人数）
+            right_col:    【宽表】右侧数值列（如女性人数）
+            left_label:   左侧标签（可选，默认使用列名/分组值）
+            right_label:  右侧标签（可选，默认使用列名/分组值）
+            title:        图表标题
+            group_col:    【长表】分组列（如"性别"，含恰好2个值）
+            value_col:    【长表】数量列
+
+        Returns:
+            Plotly Figure 对象
+        """
+        try:
+            # ── 长表转宽表 ─────────────────────────────────────────────────────
+            if group_col and value_col and group_col in df.columns and value_col in df.columns:
+                unique_groups = df[group_col].dropna().unique()
+                if len(unique_groups) < 2:
+                    raise ValueError(f"group_col '{group_col}' 需要恰好 2 个唯一值，实际: {unique_groups}")
+
+                # 智能识别左侧（男性）分组：按惯例男性在左
+                male_kws = {'男', '男性', 'male', 'm', 'man', 'men', '男生', 'boy', 'boys'}
+                left_group, right_group = None, None
+                for g in unique_groups[:2]:
+                    if str(g).strip().lower() in male_kws:
+                        left_group = g
+                    else:
+                        right_group = g
+                # 若未识别到男性关键词，默认第一个在左
+                if left_group is None:
+                    left_group, right_group = unique_groups[0], unique_groups[1]
+                elif right_group is None:
+                    right_group = next(g for g in unique_groups[:2] if g != left_group)
+
+                # pivot：以 category_col 为行，group_col 各值为列
+                pivot = (
+                    df.groupby([category_col, group_col])[value_col]
+                    .sum()
+                    .unstack(fill_value=0)
+                    .reset_index()
+                )
+                # 保证列名是字符串（unstack 后列名继承 group_col 的值类型）
+                pivot.columns = [str(c) for c in pivot.columns]
+
+                df = pivot
+                left_col  = str(left_group)
+                right_col = str(right_group)
+                left_label  = left_label  or str(left_group)
+                right_label = right_label or str(right_group)
+
+            # ── 宽表格式校验 ───────────────────────────────────────────────────
+            if not left_col or not right_col:
+                raise ValueError(
+                    "population_pyramid 需要提供：\n"
+                    "  宽表：left_col + right_col\n"
+                    "  长表：group_col + value_col"
+                )
+            if left_col not in df.columns or right_col not in df.columns:
+                raise ValueError(f"列不存在于数据中: left_col='{left_col}', right_col='{right_col}'")
+
+            left_label  = left_label  or left_col
+            right_label = right_label or right_col
+
+            # ── 聚合并排序（年龄段从小到大，图表底部最年轻）────────────────────
+            grouped = df.groupby(category_col)[[left_col, right_col]].sum().reset_index()
+            try:
+                grouped = grouped.sort_values(category_col).reset_index(drop=True)
+            except TypeError:
+                pass  # 无法排序（如混合类型）时保留原序
+
+            # 计算占总人口百分比（总人口 = 左侧合计 + 右侧合计）
+            total_pop = grouped[left_col].sum() + grouped[right_col].sum()
+            if total_pop == 0:
+                total_pop = 1  # 防除零
+            left_pct = grouped[left_col] / total_pop * 100
+            right_pct = grouped[right_col] / total_pop * 100
+
+            max_pct = max(left_pct.max(), right_pct.max())
+            x_range = max_pct * 1.2  # 两侧对称留白
+
+            # 固定颜色：左侧蓝色（男性惯例），右侧粉红（女性惯例）
+            left_color = '#4C72B0'
+            right_color = '#DD8452'
+
+            fig = go.Figure()
+
+            # 左侧条形（取负值向左延伸）
+            fig.add_trace(go.Bar(
+                y=grouped[category_col],
+                x=-left_pct,
+                name=left_label,
+                orientation='h',
+                marker_color=left_color,
+                marker_line=dict(width=0),
+                customdata=np.column_stack([left_pct, grouped[left_col]]),
+                hovertemplate=(
+                    f'<b>{left_label}</b><br>'
+                    f'{category_col}: %{{y}}<br>'
+                    '占比: %{customdata[0]:.2f}%<br>'
+                    '人数: %{customdata[1]:,.0f}<extra></extra>'
+                ),
+            ))
+
+            # 右侧条形（正值向右延伸）
+            fig.add_trace(go.Bar(
+                y=grouped[category_col],
+                x=right_pct,
+                name=right_label,
+                orientation='h',
+                marker_color=right_color,
+                marker_line=dict(width=0),
+                customdata=np.column_stack([right_pct, grouped[right_col]]),
+                hovertemplate=(
+                    f'<b>{right_label}</b><br>'
+                    f'{category_col}: %{{y}}<br>'
+                    '占比: %{customdata[0]:.2f}%<br>'
+                    '人数: %{customdata[1]:,.0f}<extra></extra>'
+                ),
+            ))
+
+            # 生成对称的 X 轴刻度（显示绝对百分比，不显示负号）
+            n_ticks = 5
+            tick_step = x_range / n_ticks
+            tick_vals = []
+            tick_texts = []
+            
+            # 添加负方向刻度
+            for i in range(n_ticks, 0, -1):
+                val = -tick_step * i
+                tick_vals.append(val)
+                tick_texts.append(f'{abs(val):.1f}%')
+            
+            # 添加0刻度
+            tick_vals.append(0)
+            tick_texts.append('0%')
+            
+            # 添加正方向刻度
+            for i in range(1, n_ticks + 1):
+                val = tick_step * i
+                tick_vals.append(val)
+                tick_texts.append(f'{val:.1f}%')
+
+            # 先应用通用布局
+            title = title or f'{left_label} / {right_label} 人口金字塔'
+            self._apply_common_layout(fig, title)
+            
+            # 再应用人口金字塔特定布局（会覆盖通用布局中的冲突设置）
+            fig.update_layout(
+                barmode='overlay',
+                xaxis=dict(
+                    title='占总人口百分比 (%)',
+                    tickvals=tick_vals,
+                    ticktext=tick_texts,
+                    range=[-x_range, x_range],
+                    zeroline=True,
+                    zerolinecolor='#333333',
+                    zerolinewidth=2,
+                    gridcolor='rgba(200,200,200,0.4)',
+                ),
+                yaxis=dict(
+                    title=category_col,
+                    tickfont=dict(size=12),
+                ),
+                legend=dict(
+                    orientation='h',
+                    yanchor='bottom',
+                    y=1.02,
+                    xanchor='center',
+                    x=0.5,
+                ),
+                bargap=0.15,
+                plot_bgcolor='rgba(248,248,248,1)',
+            )
+            
+            logger.info(f'创建人口金字塔图: {category_col}, {left_col} vs {right_col}')
+            return fig
+
+        except Exception as e:
+            logger.error(f'创建人口金字塔图失败: {str(e)}')
+            raise
+
+    def create_percent_stacked_bar(self,
+                                   df: pd.DataFrame,
+                                   x_col: str,
+                                   y_col: str,
+                                   color_col: str,
+                                   agg_func: str = "sum",
+                                   title: Optional[str] = None) -> go.Figure:
+        """
+        创建百分比堆叠柱状图
+
+        Args:
+            df: 数据框
+            x_col: X 轴分类列
+            y_col: 数值列
+            color_col: 颜色分组列
+            agg_func: 聚合函数 (sum/mean/count)
+            title: 图表标题
+
+        Returns:
+            Plotly Figure 对象
+        """
+        try:
+            agg_funcs = {"mean": "mean", "sum": "sum", "count": "count"}
+            grouped = df.groupby([x_col, color_col])[y_col].agg(
+                agg_funcs.get(agg_func, "sum")
+            ).reset_index()
+
+            pivot = grouped.pivot(index=x_col, columns=color_col, values=y_col).fillna(0)
+            row_totals = pivot.sum(axis=1)
+            percent = pivot.div(row_totals, axis=0) * 100
+
+            categories = pivot.columns.tolist()
+            colors = self._get_colors(len(categories))
+
+            fig = go.Figure()
+
+            for i, cat in enumerate(categories):
+                raw_vals = pivot[cat].values
+                pct_vals = percent[cat].values
+                fig.add_trace(go.Bar(
+                    x=pivot.index,
+                    y=pct_vals,
+                    name=str(cat),
+                    marker_color=colors[i],
+                    customdata=raw_vals,
+                    texttemplate='%{y:.1f}%',
+                    textposition='inside',
+                    hovertemplate=(
+                        f'{color_col}: {cat}<br>'
+                        f'{x_col}: %{{x}}<br>'
+                        '百分比: %{y:.1f}%<br>'
+                        f'原始值: %{{customdata:,.2f}}<extra></extra>'
+                    ),
+                ))
+
+            fig.update_layout(
+                barmode='stack',
+                xaxis_title=x_col,
+                yaxis=dict(title='百分比 (%)', range=[0, 100]),
+                legend=dict(orientation='h', yanchor='bottom', y=1.02),
+            )
+
+            title = title or f'{x_col} vs {y_col} 百分比堆叠图'
+            self._apply_common_layout(fig, title)
+            logger.info(f'创建百分比堆叠柱状图: {x_col}, {color_col}')
+            return fig
+
+        except Exception as e:
+            logger.error(f'创建百分比堆叠柱状图失败: {str(e)}')
+            raise
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # ACHIEVING — 进度与达成
+    # ══════════════════════════════════════════════════════════════════════════
+
+    def create_bullet(
+        self,
+        df: pd.DataFrame,
+        category_col: str,
+        actual_col: str,
+        target_col: str,
+        ranges: Optional[List[float]] = None,
+        range_labels: Optional[List[str]] = None,
+        title: Optional[str] = None,
+    ) -> go.Figure:
+        """
+        子弹图 (Bullet Graph) — 实际值 vs 目标值 + 背景预警区间
+
+        Args:
+            df: 数据框
+            category_col: 类别列（Y 轴，每行一个指标/部门）
+            actual_col:   实际值列
+            target_col:   目标值列
+            ranges:       背景区间右边界列表（升序），例如 [60, 80, 100]
+                          若为 None，自动按目标值的 60%/80%/100% 生成
+            range_labels: 区间标签，长度 = len(ranges)，默认 ["差","中","好"]
+            title:        图表标题
+        """
+        try:
+            OP = ChartTheme.OPSMIND
+            cats      = df[category_col].tolist()
+            actuals   = pd.to_numeric(df[actual_col], errors='coerce').tolist()
+            targets   = pd.to_numeric(df[target_col], errors='coerce').tolist()
+
+            fig = go.Figure()
+            zone_colors = [OP["danger"], OP["warning"], OP["gauge_high"]]
+            zone_labels = range_labels or ["差", "中", "好"]
+
+            for i, (cat, actual, target) in enumerate(zip(cats, actuals, targets)):
+                if actual is None or np.isnan(actual):
+                    continue
+                if target is None or np.isnan(target):
+                    target = actual * 1.2
+
+                # 自动生成区间边界（以目标值为基准）
+                auto_ranges = ranges or [
+                    round(target * 0.60, 2),
+                    round(target * 0.80, 2),
+                    round(target * 1.00, 2),
+                ]
+                # 区间背景（左→右叠加）
+                prev = 0.0
+                for j, boundary in enumerate(auto_ranges):
+                    color = zone_colors[j % len(zone_colors)]
+                    lbl   = zone_labels[j] if j < len(zone_labels) else ""
+                    fig.add_trace(go.Bar(
+                        y=[cat], x=[boundary - prev], base=prev,
+                        orientation='h',
+                        marker=dict(color=color, opacity=0.25),
+                        name=lbl,
+                        legendgroup=lbl,
+                        showlegend=(i == 0),
+                        hovertemplate=f"{lbl}: {prev:.1f}–{boundary:.1f}<extra></extra>",
+                    ))
+                    prev = boundary
+
+                # 实际值条（窄条，覆盖在区间上）
+                fig.add_trace(go.Bar(
+                    y=[cat], x=[actual],
+                    orientation='h',
+                    marker=dict(color=OP["primary"], opacity=0.9),
+                    width=0.35,
+                    name="实际值",
+                    legendgroup="实际值",
+                    showlegend=(i == 0),
+                    hovertemplate=f"实际值: {actual:,.2f}<extra></extra>",
+                ))
+
+                # 目标值竖线标记
+                fig.add_trace(go.Scatter(
+                    y=[cat], x=[target],
+                    mode="markers",
+                    marker=dict(
+                        symbol="line-ns", size=22,
+                        line=dict(width=3, color="#111111"),
+                    ),
+                    name="目标值",
+                    legendgroup="目标值",
+                    showlegend=(i == 0),
+                    hovertemplate=f"目标值: {target:,.2f}<extra></extra>",
+                ))
+
+            fig.update_layout(
+                barmode="overlay",
+                xaxis_title=actual_col,
+                yaxis=dict(autorange="reversed"),
+                legend=dict(orientation="h", yanchor="bottom", y=1.02),
+                bargap=0.3,
+            )
+            title = title or f"{actual_col} vs {target_col} 达成情况"
+            self._apply_common_layout(fig, title)
+            logger.info(f"创建子弹图: {category_col}")
+            return fig
+
+        except Exception as e:
+            logger.error(f"创建子弹图失败: {e}")
+            raise
+
+    def create_gauge(
+        self,
+        df: pd.DataFrame,
+        value_col: str,
+        target_col: Optional[str] = None,
+        category_col: Optional[str] = None,
+        agg_func: str = "mean",
+        title: Optional[str] = None,
+    ) -> go.Figure:
+        """
+        仪表盘 (Gauge) — 进度/完成率展示
+
+        若 category_col 提供，则每个类别一个子仪表盘（最多 6 个）。
+        否则，对 value_col 取 agg_func 聚合后展示单个仪表盘。
+
+        Args:
+            df:           数据框
+            value_col:    数值列（实际值）
+            target_col:   目标值列（可选；若无则 max 为满量程）
+            category_col: 分组列（可选；若有则分面展示）
+            agg_func:     聚合函数 sum/mean/max（无 category_col 时生效）
+            title:        图表标题
+        """
+        try:
+            OP = ChartTheme.OPSMIND
+            agg_map = {"sum": "sum", "mean": "mean", "max": "max", "min": "min"}
+            agg = agg_map.get(agg_func, "mean")
+
+            def _make_indicator(value: float, target: float, name: str, row: int, col: int):
+                max_val = max(target * 1.1, value * 1.1, 1)
+                pct     = value / target * 100 if target else 0
+                bar_color = (OP["success"] if pct >= 80
+                             else OP["warning"] if pct >= 60
+                             else OP["danger"])
+                return go.Indicator(
+                    mode="gauge+number+delta",
+                    value=value,
+                    title=dict(text=name, font=dict(size=13)),
+                    delta=dict(
+                        reference=target,
+                        valueformat=".1f",
+                        increasing=dict(color=OP["success"]),
+                        decreasing=dict(color=OP["danger"]),
+                    ),
+                    gauge=dict(
+                        axis=dict(range=[0, max_val], tickformat=".0f"),
+                        bar=dict(color=bar_color),
+                        steps=[
+                            dict(range=[0, target * 0.60], color=OP["gauge_low"]),
+                            dict(range=[target * 0.60, target * 0.80], color=OP["gauge_mid"]),
+                            dict(range=[target * 0.80, max_val], color=OP["gauge_high"]),
+                        ],
+                        threshold=dict(
+                            line=dict(color=OP["neutral"], width=4),
+                            thickness=0.75,
+                            value=target,
+                        ),
+                    ),
+                    domain=dict(row=row, column=col),
+                )
+
+            if category_col and category_col in df.columns:
+                categories = df[category_col].dropna().unique()[:6]
+                n = len(categories)
+                cols_n = min(n, 3)
+                rows_n = (n + cols_n - 1) // cols_n
+                specs = [[{"type": "indicator"}] * cols_n for _ in range(rows_n)]
+                fig = make_subplots(rows=rows_n, cols=cols_n, specs=specs)
+
+                for idx, cat in enumerate(categories):
+                    sub = df[df[category_col] == cat]
+                    val = float(getattr(sub[value_col].dropna(), agg)())
+                    tgt = float(getattr(sub[target_col].dropna(), agg)()) if target_col and target_col in df.columns else val * 1.2
+                    r, c = divmod(idx, cols_n)
+                    ind = _make_indicator(val, tgt, str(cat), r, c)
+                    fig.add_trace(ind, row=r + 1, col=c + 1)
+            else:
+                val = float(getattr(df[value_col].dropna(), agg)())
+                tgt = float(getattr(df[target_col].dropna(), agg)()) if target_col and target_col in df.columns else val * 1.2
+                fig = go.Figure()
+                fig.add_trace(_make_indicator(val, tgt, value_col, 0, 0))
+
+            title = title or f"{value_col} 完成情况仪表盘"
+            self._apply_common_layout(fig, title)
+            logger.info(f"创建仪表盘: {value_col}")
+            return fig
+
+        except Exception as e:
+            logger.error(f"创建仪表盘失败: {e}")
+            raise
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # COMPOSITION — 结构与演变
+    # ══════════════════════════════════════════════════════════════════════════
+
+    def create_waterfall(
+        self,
+        df: pd.DataFrame,
+        category_col: str,
+        value_col: str,
+        measure_col: Optional[str] = None,
+        title: Optional[str] = None,
+    ) -> go.Figure:
+        """
+        瀑布图 (Waterfall Chart) — 展示从起点到终点的增减演变
+
+        Args:
+            category_col: 类别列（X 轴）
+            value_col:    数值列（正值=增加，负值=减少）
+            measure_col:  类型列（"relative"=增减 | "total"=汇总节点 | "absolute"=绝对值）
+                          若为 None，首尾自动设为 "absolute"，中间为 "relative"
+            title:        图表标题
+        """
+        try:
+            OP = ChartTheme.OPSMIND
+            cats   = df[category_col].astype(str).tolist()
+            values = pd.to_numeric(df[value_col], errors='coerce').fillna(0).tolist()
+
+            if measure_col and measure_col in df.columns:
+                measures = df[measure_col].fillna("relative").tolist()
+            else:
+                measures = ["absolute"] + ["relative"] * (len(cats) - 2) + ["total"]
+                measures = measures[:len(cats)]
+
+            texts = []
+            for m, v in zip(measures, values):
+                if m == "total":
+                    texts.append(f"{v:,.0f}")
+                else:
+                    texts.append(f"{v:+,.0f}" if m == "relative" else f"{v:,.0f}")
+
+            fig = go.Figure(go.Waterfall(
+                orientation="v",
+                measure=measures,
+                x=cats,
+                y=values,
+                text=texts,
+                textposition="outside",
+                connector=dict(line=dict(color="#CCCCCC", dash="dot")),
+                increasing=dict(marker=dict(color=OP["success"])),
+                decreasing=dict(marker=dict(color=OP["danger"])),
+                totals=dict(marker=dict(color=OP["primary"])),
+                hovertemplate="%{x}: %{y:,.2f}<extra></extra>",
+            ))
+            fig.update_layout(
+                xaxis_title=category_col,
+                yaxis_title=value_col,
+                showlegend=False,
+            )
+            title = title or f"{value_col} 增减演变瀑布图"
+            self._apply_common_layout(fig, title)
+            logger.info(f"创建瀑布图: {category_col}, {value_col}")
+            return fig
+
+        except Exception as e:
+            logger.error(f"创建瀑布图失败: {e}")
+            raise
+
+    def create_sunburst(
+        self,
+        df: pd.DataFrame,
+        path_cols: List[str],
+        value_col: str,
+        title: Optional[str] = None,
+    ) -> go.Figure:
+        """
+        旭日图 (Sunburst Chart) — 多级层级结构展示
+
+        Args:
+            path_cols: 层级列列表（从外到内），例如 ["大类", "中类", "小类"]
+            value_col: 数值列（决定扇区大小）
+            title:     图表标题
+        """
+        try:
+            OP = ChartTheme.OPSMIND
+            # 过滤掉 path_cols 或 value_col 中存在 NaN 的行
+            cols = path_cols + [value_col]
+            sub  = df[cols].dropna()
+
+            fig = px.sunburst(
+                sub,
+                path=path_cols,
+                values=value_col,
+                color_discrete_sequence=OP["qualitative"],
+            )
+            fig.update_traces(
+                textinfo="label+percent parent",
+                hovertemplate="%{label}<br>值: %{value:,.2f}<br>占父级: %{percentParent:.1%}<extra></extra>",
+                insidetextorientation="auto",
+            )
+            fig.update_layout(margin=dict(t=60, l=0, r=0, b=0))
+            title = title or " > ".join(path_cols) + f" {value_col} 层级结构旭日图"
+            self._apply_common_layout(fig, title)
+            logger.info(f"创建旭日图: {path_cols}")
+            return fig
+
+        except Exception as e:
+            logger.error(f"创建旭日图失败: {e}")
+            raise
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # FLOW — 流转与损耗
+    # ══════════════════════════════════════════════════════════════════════════
+
+    def create_sankey(
+        self,
+        df: pd.DataFrame,
+        source_col: str,
+        target_col: str,
+        value_col: str,
+        title: Optional[str] = None,
+    ) -> go.Figure:
+        """
+        桑基图 (Sankey Diagram) — 复杂流向与流量大小
+
+        Args:
+            source_col: 来源节点列
+            target_col: 目标节点列
+            value_col:  流量/数量列
+            title:      图表标题
+        """
+        try:
+            OP = ChartTheme.OPSMIND
+            sub = df[[source_col, target_col, value_col]].dropna()
+
+            # 构建节点索引
+            all_nodes = list(
+                dict.fromkeys(
+                    sub[source_col].astype(str).tolist()
+                    + sub[target_col].astype(str).tolist()
+                )
+            )
+            node_idx = {n: i for i, n in enumerate(all_nodes)}
+            colors   = self._get_colors(len(all_nodes))
+
+            # 链接颜色（半透明）
+            link_colors = [
+                f"rgba(37,99,235,0.3)" for _ in range(len(sub))
+            ]
+
+            fig = go.Figure(go.Sankey(
+                arrangement="snap",
+                node=dict(
+                    label=all_nodes,
+                    color=colors,
+                    pad=18,
+                    thickness=22,
+                    line=dict(color="#ffffff", width=0.5),
+                    hovertemplate="%{label}<br>总流量: %{value:,.0f}<extra></extra>",
+                ),
+                link=dict(
+                    source=[node_idx[str(s)] for s in sub[source_col]],
+                    target=[node_idx[str(t)] for t in sub[target_col]],
+                    value=pd.to_numeric(sub[value_col], errors='coerce').fillna(0).tolist(),
+                    color=link_colors,
+                    hovertemplate="%{source.label} → %{target.label}<br>流量: %{value:,.0f}<extra></extra>",
+                ),
+            ))
+            title = title or f"{source_col} → {target_col} 流向桑基图"
+            self._apply_common_layout(fig, title)
+            logger.info(f"创建桑基图: {source_col} → {target_col}")
+            return fig
+
+        except Exception as e:
+            logger.error(f"创建桑基图失败: {e}")
+            raise
+
+    def create_funnel(
+        self,
+        df: pd.DataFrame,
+        stage_col: str,
+        value_col: str,
+        group_col: Optional[str] = None,
+        title: Optional[str] = None,
+    ) -> go.Figure:
+        """
+        漏斗图 (Funnel Chart) — 多阶段转化率分析
+
+        Args:
+            stage_col: 阶段列（Y 轴，保持数据原始顺序）
+            value_col: 数量列
+            group_col: 分组列（可选，多系列漏斗）
+            title:     图表标题
+        """
+        try:
+            OP = ChartTheme.OPSMIND
+            sub = df[[stage_col, value_col]
+                      + ([group_col] if group_col and group_col in df.columns else [])
+                      ].dropna()
+
+            if group_col and group_col in df.columns:
+                fig = go.Figure()
+                groups  = sub[group_col].unique()
+                colors  = self._get_colors(len(groups))
+                for gidx, grp in enumerate(groups):
+                    gdf = sub[sub[group_col] == grp]
+                    fig.add_trace(go.Funnel(
+                        name=str(grp),
+                        y=gdf[stage_col].astype(str).tolist(),
+                        x=pd.to_numeric(gdf[value_col], errors='coerce').fillna(0).tolist(),
+                        textinfo="value+percent initial+percent previous",
+                        marker=dict(color=colors[gidx]),
+                        connector=dict(fillcolor="rgba(200,200,200,0.3)"),
+                        hovertemplate="%{label}<br>数量: %{value:,.0f}<br>初始占比: %{percentInitial:.1%}<extra></extra>",
+                    ))
+                fig.update_layout(funnelmode="overlay")
+            else:
+                stages = sub[stage_col].astype(str).tolist()
+                values = pd.to_numeric(sub[value_col], errors='coerce').fillna(0).tolist()
+                colors_n = self._get_colors(len(stages))
+                fig = go.Figure(go.Funnel(
+                    y=stages,
+                    x=values,
+                    textinfo="value+percent initial+percent previous",
+                    marker=dict(color=colors_n),
+                    connector=dict(fillcolor="rgba(200,200,200,0.3)"),
+                    hovertemplate="%{label}<br>数量: %{value:,.0f}<br>初始占比: %{percentInitial:.1%}<extra></extra>",
+                ))
+
+            title = title or f"{stage_col} 转化漏斗图"
+            self._apply_common_layout(fig, title)
+            logger.info(f"创建漏斗图: {stage_col}")
+            return fig
+
+        except Exception as e:
+            logger.error(f"创建漏斗图失败: {e}")
+            raise
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # DISTRIBUTION — 分布与集中
+    # ══════════════════════════════════════════════════════════════════════════
+
+    # ── 中国省级行政区标准名称映射 ────────────────────────────────────────────
+    _PROVINCE_NAME_MAP: Dict[str, str] = {
+        # 直辖市
+        "北京": "北京市", "天津": "天津市", "上海": "上海市", "重庆": "重庆市",
+        # 省
+        "河北": "河北省", "山西": "山西省", "辽宁": "辽宁省", "吉林": "吉林省",
+        "黑龙江": "黑龙江省", "江苏": "江苏省", "浙江": "浙江省", "安徽": "安徽省",
+        "福建": "福建省", "江西": "江西省", "山东": "山东省", "河南": "河南省",
+        "湖北": "湖北省", "湖南": "湖南省", "广东": "广东省", "海南": "海南省",
+        "四川": "四川省", "贵州": "贵州省", "云南": "云南省", "陕西": "陕西省",
+        "甘肃": "甘肃省", "青海": "青海省",
+        # 自治区
+        "内蒙古": "内蒙古自治区", "广西": "广西壮族自治区", "西藏": "西藏自治区",
+        "宁夏": "宁夏回族自治区", "新疆": "新疆维吾尔自治区",
+        # 特别行政区
+        "香港": "香港特别行政区", "澳门": "澳门特别行政区",
+    }
+
+    def create_choropleth(
+        self,
+        df: pd.DataFrame,
+        province_col: str,
+        value_col: str,
+        geojson_path: Optional[str] = None,
+        title: Optional[str] = None,
+    ) -> go.Figure:
+        """
+        中国省级地理地图 (Choropleth Map)
+
+        GeoJSON 准备：
+            需要中国省级 GeoJSON 文件，推荐从以下地址获取并保存到
+            ``data/china_provinces.geojson``::
+
+                https://geo.datav.aliyun.com/areas_v3/bound/100000_full.json
+
+            字段 ``properties.name`` 需与省份名称对应。
+
+        若 GeoJSON 不可用，自动降级为横向条形图。
+
+        Args:
+            province_col:  省份名称列（支持简称，如"北京"、"广东"）
+            value_col:     数值列
+            geojson_path:  GeoJSON 文件路径（可选）
+            title:         图表标题
+        """
+        try:
+            import json as json_mod
+            OP  = ChartTheme.OPSMIND
+            sub = df[[province_col, value_col]].dropna().copy()
+
+            # 省份名称标准化
+            def _normalize(name: str) -> str:
+                name = str(name).strip()
+                # 直接匹配简称
+                if name in self._PROVINCE_NAME_MAP:
+                    return self._PROVINCE_NAME_MAP[name]
+                # 已是全称则直接返回
+                for full in self._PROVINCE_NAME_MAP.values():
+                    if name == full:
+                        return name
+                return name
+
+            sub[province_col] = sub[province_col].apply(_normalize)
+
+            # 尝试定位 GeoJSON
+            candidate_paths = [
+                geojson_path,
+                "data/china_provinces.geojson",
+                "data/geojson/china_provinces.geojson",
+            ]
+            geojson_data = None
+            for path in candidate_paths:
+                if path and os.path.exists(path):
+                    with open(path, encoding="utf-8") as f:
+                        geojson_data = json_mod.load(f)
+                    break
+
+            if geojson_data is not None:
+                # Plotly Choropleth 模式
+                agg_df = (
+                    sub.groupby(province_col)[value_col]
+                    .sum()
+                    .reset_index()
+                )
+                fig = px.choropleth(
+                    agg_df,
+                    geojson=geojson_data,
+                    locations=province_col,
+                    featureidkey="properties.name",
+                    color=value_col,
+                    color_continuous_scale=OP["choropleth_scale"],
+                    fitbounds="locations",
+                    basemap_visible=False,
+                )
+                fig.update_geos(
+                    visible=False,
+                    showcountries=False,
+                    showsubunits=True,
+                )
+            else:
+                # 降级：横向条形图（按值排序）
+                logger.warning(
+                    "[Choropleth] 未找到 GeoJSON，降级为条形图。"
+                    "请将 china_provinces.geojson 放置到 data/ 目录。"
+                )
+                agg_df = (
+                    sub.groupby(province_col)[value_col]
+                    .sum()
+                    .reset_index()
+                    .sort_values(value_col, ascending=True)
+                )
+                colors_list = self._get_colors(len(agg_df))
+                fig = go.Figure(go.Bar(
+                    x=agg_df[value_col].tolist(),
+                    y=agg_df[province_col].tolist(),
+                    orientation="h",
+                    marker_color=colors_list,
+                    hovertemplate="%{y}: %{x:,.2f}<extra></extra>",
+                    text=agg_df[value_col].apply(lambda v: f"{v:,.0f}").tolist(),
+                    textposition="outside",
+                ))
+                fig.update_layout(
+                    xaxis_title=value_col,
+                    yaxis_title=province_col,
+                    annotations=[dict(
+                        text="⚠ GeoJSON 未配置，显示为条形图替代。参见函数文档。",
+                        showarrow=False, xref="paper", yref="paper",
+                        x=0.5, y=-0.12, font=dict(color="gray", size=10),
+                    )],
+                )
+
+            title = title or f"{province_col} {value_col} 地理分布"
+            self._apply_common_layout(fig, title)
+            logger.info(f"创建地理地图: {province_col}")
+            return fig
+
+        except Exception as e:
+            logger.error(f"创建地理地图失败: {e}")
+            raise
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # CORRELATION — 关联与对比
+    # ══════════════════════════════════════════════════════════════════════════
+
+    def create_correlation_heatmap(
+        self,
+        df: pd.DataFrame,
+        numeric_cols: Optional[List[str]] = None,
+        method: str = "pearson",
+        title: Optional[str] = None,
+    ) -> go.Figure:
+        """
+        相关性热力矩阵 (Correlation Heatmap) — 多变量相关系数可视化
+
+        Args:
+            numeric_cols: 参与计算的数值列列表（默认取所有数值列，最多 20 列）
+            method:       相关系数计算方法 pearson | spearman | kendall
+            title:        图表标题
+        """
+        try:
+            OP   = ChartTheme.OPSMIND
+            cols = numeric_cols or df.select_dtypes(include="number").columns.tolist()
+            cols = [c for c in cols if c in df.columns][:20]
+            if len(cols) < 2:
+                raise ValueError("至少需要 2 个数值列才能计算相关性")
+
+            corr = df[cols].corr(method=method)
+
+            # 构建注解文本
+            text_mat = [[f"{v:.2f}" for v in row] for row in corr.values]
+
+            fig = go.Figure(go.Heatmap(
+                z=corr.values,
+                x=corr.columns.tolist(),
+                y=corr.index.tolist(),
+                zmin=-1, zmax=1, zmid=0,
+                colorscale=[
+                    [0.0,  OP["danger"]],
+                    [0.25, "#F87171"],
+                    [0.5,  "#F9FAFB"],
+                    [0.75, "#60A5FA"],
+                    [1.0,  OP["primary"]],
+                ],
+                text=text_mat,
+                texttemplate="%{text}",
+                textfont=dict(size=11),
+                hovertemplate="%{x} vs %{y}<br>相关系数: %{z:.3f}<extra></extra>",
+                colorbar=dict(
+                    title=dict(text="相关系数", side="right"),
+                    tickvals=[-1, -0.5, 0, 0.5, 1],
+                    ticktext=["-1.0", "-0.5", "0.0", "+0.5", "+1.0"],
+                ),
+            ))
+            fig.update_layout(
+                xaxis=dict(tickangle=-45),
+                margin=dict(l=100, b=120),
+            )
+            title = title or f"变量相关性热力矩阵 ({method})"
+            self._apply_common_layout(fig, title)
+            logger.info(f"创建相关性热力矩阵: {len(cols)} 列, method={method}")
+            return fig
+
+        except Exception as e:
+            logger.error(f"创建相关性热力矩阵失败: {e}")
+            raise
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # 中枢调度 — recommend_and_draw
+    # ══════════════════════════════════════════════════════════════════════════
+
+    #: LogicPattern → 默认图表类型列表（按优先级排序）
+    LOGIC_DEFAULT_CHARTS: Dict[str, List[str]] = {
+        "ACHIEVING":    ["bullet", "gauge"],
+        "COMPOSITION":  ["waterfall", "sunburst", "percent_stacked_bar"],
+        "FLOW":         ["sankey", "funnel"],
+        "DISTRIBUTION": ["boxplot", "histogram", "choropleth"],
+        "TREND":        ["line", "area", "stacked_area"],
+        "CORRELATION":  ["correlation_heatmap", "scatter", "radar"],
+    }
+
+    def recommend_and_draw(
+        self,
+        df: pd.DataFrame,
+        intent: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """
+        中枢调度函数：根据路由意图选择并绘制最合适的图表。
+
+        Args:
+            df:     数据框（已经预处理）
+            intent: 来自 ``router.classify_query()`` 的意图字典，格式::
+
+                {
+                    "primary": "DATA",
+                    "domain":  "HR",              # 可选
+                    "logic":   "DISTRIBUTION",    # 可选
+                    "chart_types": ["boxplot"],   # 可选，显式指定覆盖 logic 推导
+                    "column_mappings": {          # 可选，每种图表的列映射
+                        "boxplot": {"y_col": "薪资", "x_col": "部门"},
+                        "bullet":  {"category_col": "部门", "actual_col": "实际销售额",
+                                    "target_col": "目标销售额"},
+                    }
+                }
+
+        Returns::
+
+            {
+                "figures": {chart_type: go.Figure},
+                "errors":  [str],
+                "logic":   str,
+                "charts_drawn": [str],
+            }
+        """
+        results: Dict[str, Any] = {"figures": {}, "errors": [], "charts_drawn": []}
+
+        logic          = intent.get("logic") or ""
+        column_mappings: Dict[str, Dict] = intent.get("column_mappings") or {}
+
+        # 1. 确定需要绘制哪些图表
+        explicit = intent.get("chart_types") or []
+        if explicit:
+            chart_types = explicit
+        elif logic and logic.upper() in self.LOGIC_DEFAULT_CHARTS:
+            chart_types = self.LOGIC_DEFAULT_CHARTS[logic.upper()]
+        else:
+            chart_types = ["bar", "line"]   # 兜底
+
+        results["logic"] = logic
+
+        # 2. 数据列信息（供 fallback 使用）
+        num_cols = df.select_dtypes(include="number").columns.tolist()
+        cat_cols = df.select_dtypes(include=["object", "category"]).columns.tolist()
+
+        def _col(m: dict, key: str, pool: list, idx: int = 0) -> Optional[str]:
+            v = m.get(key)
+            if v and v in df.columns:
+                return v
+            return pool[idx] if len(pool) > idx else None
+
+        # 3. 逐一调度绘图函数
+        for ct in chart_types:
+            m = column_mappings.get(ct, {})
+            try:
+                fig = None
+
+                # ── ACHIEVING ──────────────────────────────────────────────
+                if ct == "bullet":
+                    cat    = _col(m, "category_col", cat_cols, 0)
+                    actual = _col(m, "actual_col", num_cols, 0)
+                    target = _col(m, "target_col", num_cols, 1)
+                    if cat and actual and target:
+                        fig = self.create_bullet(df, cat, actual, target)
+
+                elif ct == "gauge":
+                    val    = _col(m, "value_col", num_cols, 0)
+                    target = _col(m, "target_col", num_cols, 1)
+                    cat    = _col(m, "category_col", cat_cols, 0)
+                    if val:
+                        fig = self.create_gauge(df, val, target, cat)
+
+                # ── COMPOSITION ────────────────────────────────────────────
+                elif ct == "waterfall":
+                    cat = _col(m, "category_col", cat_cols, 0)
+                    val = _col(m, "value_col", num_cols, 0)
+                    msr = m.get("measure_col")
+                    if cat and val:
+                        fig = self.create_waterfall(df, cat, val, msr)
+
+                elif ct == "sunburst":
+                    path = m.get("path_cols") or cat_cols[:3]
+                    val  = _col(m, "value_col", num_cols, 0)
+                    if path and val:
+                        fig = self.create_sunburst(df, path, val)
+
+                # ── FLOW ───────────────────────────────────────────────────
+                elif ct == "sankey":
+                    src = _col(m, "source_col", cat_cols, 0)
+                    tgt = _col(m, "target_col", cat_cols, 1)
+                    val = _col(m, "value_col", num_cols, 0)
+                    if src and tgt and val and src != tgt:
+                        fig = self.create_sankey(df, src, tgt, val)
+
+                elif ct == "funnel":
+                    stage = _col(m, "stage_col", cat_cols, 0)
+                    val   = _col(m, "value_col", num_cols, 0)
+                    grp   = _col(m, "group_col", cat_cols, 1)
+                    if stage and val:
+                        fig = self.create_funnel(df, stage, val, grp if grp != stage else None)
+
+                # ── DISTRIBUTION ───────────────────────────────────────────
+                elif ct == "choropleth":
+                    prov = _col(m, "province_col", cat_cols, 0)
+                    val  = _col(m, "value_col", num_cols, 0)
+                    geo  = m.get("geojson_path")
+                    if prov and val:
+                        fig = self.create_choropleth(df, prov, val, geo)
+
+                # ── CORRELATION ────────────────────────────────────────────
+                elif ct == "correlation_heatmap":
+                    cols   = m.get("numeric_cols") or num_cols
+                    method = m.get("method", "pearson")
+                    if len(cols) >= 2:
+                        fig = self.create_correlation_heatmap(df, cols, method)
+
+                # ── 已有图表类型（复用 generate_all_charts 分发逻辑）─────────
+                else:
+                    batch = self.generate_all_charts(
+                        df, [ct], export=False,
+                        column_mappings={ct: m} if m else {},
+                    )
+                    fig = batch["figures"].get(ct)
+                    results["errors"].extend(batch.get("errors", []))
+
+                if fig is not None:
+                    results["figures"][ct] = fig
+                    results["charts_drawn"].append(ct)
+                else:
+                    results["errors"].append(f"{ct}: 列映射不足，跳过")
+
+            except Exception as e:
+                results["errors"].append(f"{ct}: {e}")
+                logger.error(f"[recommend_and_draw] {ct} 绘制失败: {e}")
+
+        logger.info(
+            f"[recommend_and_draw] 完成: {len(results['charts_drawn'])} 张图, "
+            f"{len(results['errors'])} 个错误"
+        )
+        return results
+
+    def export_chart(self,
+                     fig: go.Figure,
+                     filename: str,
+                     format: Optional[str] = None) -> str:
+        """
+        导出图表到文件
+        
+        Args:
+            fig: Plotly Figure 对象
+            filename: 文件名（不含扩展名）
+            format: 导出格式 (png/svg/html)
+        
+        Returns:
+            导出文件路径
+        """
+        try:
+            format = format or self.export_format
+            filepath = os.path.join(self.export_path, f"{filename}.{format}")
+            
+            if format == "html":
+                fig.write_html(filepath, include_plotlyjs=True)
+            elif format == "svg":
+                fig.write_image(filepath, engine="kaleido")
+            else:
+                fig.write_image(filepath, engine="kaleido", scale=2)
+            
+            logger.info(f"导出图表: {filepath}")
+            return filepath
+        
+        except Exception as e:
+            logger.error(f"导出图表失败: {str(e)}")
+            raise
+    
+    def generate_all_charts(self,
+                            df: pd.DataFrame,
+                            chart_types: List[str],
+                            export: bool = True,
+                            column_mappings: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """
+        批量生成图表
+
+        Args:
+            df: 数据框
+            chart_types: 图表类型列表
+            export: 是否导出文件
+            column_mappings: 各图表类型的列映射字典（由 LLM 推断），格式与 _determine_chart_types 返回一致
+
+        Returns:
+            包含图表对象和文件路径的字典
+        """
+        results = {
+            "figures": {},
+            "files": [],
+            "errors": [],
+        }
+
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+
+        if column_mappings is None:
+            column_mappings = {}
+
+        # ── 通用分发：LLM 输出的 JSON 字段名与 create_*() kwargs 完全对齐，直接解包 ──
+        def _make_chart(chart_type: str) -> Optional[go.Figure]:
+            m = column_mappings.get(chart_type, {})
+            if m.get("status") != "ok":
+                logger.info(f"跳过 {chart_type}: {m.get('reason', '无有效配置')}")
+                return None
+            # 过滤元数据字段，其余直接作为 kwargs 传入 create_*()
+            kwargs = {k: v for k, v in m.items()
+                      if k not in ("status", "reason") and v is not None}
+            create_fn = getattr(self, f"create_{chart_type}", None)
+            if create_fn is None:
+                return None
+            return create_fn(df, **kwargs)
+
+        for chart_type in chart_types:
+            if not hasattr(self, f"create_{chart_type}"):
+                results["errors"].append(f"未知图表类型: {chart_type}")
+                continue
+
+            try:
+                fig = _make_chart(chart_type)
+                if fig is not None:
+                    results["figures"][chart_type] = fig
+
+                    if export:
+                        filepath = self.export_chart(fig, f"chart_{timestamp}_{chart_type}")
+                        results["files"].append(filepath)
+            except Exception as e:
+                results["errors"].append(f"{chart_type}: {str(e)}")
+        
+        logger.info(f"批量生成图表完成: {len(results['figures'])} 个成功, {len(results['errors'])} 个错误")
+        return results
+    
+    def figure_to_json(self, fig: go.Figure) -> str:
+        """
+        将 Figure 对象转换为 JSON 字符串（用于前端渲染）
+        
+        Args:
+            fig: Plotly Figure 对象
+        
+        Returns:
+            JSON 字符串
+        """
+        return fig.to_json()
+    
+    def json_to_figure(self, json_str: str) -> go.Figure:
+        """
+        从 JSON 字符串恢复 Figure 对象
+        
+        Args:
+            json_str: JSON 字符串
+        
+        Returns:
+            Plotly Figure 对象
+        """
+        return pio.from_json(json_str)
+
+
+def create_chart_generator(**kwargs) -> InteractiveChartGenerator:
+    """
+    创建图表生成器的便捷函数
+    
+    Args:
+        **kwargs: 传递给 InteractiveChartGenerator 的参数
+    
+    Returns:
+        InteractiveChartGenerator 实例
+    """
+    return InteractiveChartGenerator(**kwargs)
+
+
+if __name__ == "__main__":
+    print("=" * 60)
+    print("交互式图表生成器 - 演示")
+    print("=" * 60)
+    
+    sample_data = {
+        '日期': pd.date_range('2024-01-01', periods=30, freq='D'),
+        '销售额': np.random.randint(1000, 5000, 30),
+        '访问量': np.random.randint(500, 2000, 30),
+        '转化率': np.random.uniform(0.1, 0.3, 30),
+        '渠道': np.random.choice(['直接', '搜索', '广告', '社交'], 30),
+    }
+    df = pd.DataFrame(sample_data)
+    
+    generator = InteractiveChartGenerator()
+    
+    print("\n1. 创建直方图...")
+    fig = generator.create_histogram(df, '销售额')
+    print(f"   ✓ 直方图创建成功")
+    
+    print("\n2. 创建散点图...")
+    fig = generator.create_scatter(df, '访问量', '销售额', color_col='渠道')
+    print(f"   ✓ 散点图创建成功")
+    
+    print("\n3. 创建热力图...")
+    fig = generator.create_heatmap(df, ['销售额', '访问量', '转化率'])
+    print(f"   ✓ 热力图创建成功")
+    
+    print("\n" + "=" * 60)
+    print("演示完成！")
+    print("=" * 60)

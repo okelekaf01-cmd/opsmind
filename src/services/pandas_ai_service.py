@@ -1,0 +1,2525 @@
+"""
+数据分析引擎 - 使用 PandasAI + DeepSeek
+用于处理 Excel 数据分析、统计、图表生成等任务
+"""
+
+import os
+import logging
+import json
+from pathlib import Path
+from typing import Union, Any, Dict, Optional, List
+from datetime import datetime
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+from openai import OpenAI
+from dotenv import load_dotenv
+
+from .chart_recommender import ChartRecommender
+from .interactive_charts import InteractiveChartGenerator
+from .data_preprocessor import DataPreprocessor
+
+# 加载环境变量
+load_dotenv()
+
+# 配置日志
+logger = logging.getLogger(__name__)
+
+# 设置中文字体支持
+plt.rcParams['font.sans-serif'] = ['SimHei', 'DejaVu Sans']
+plt.rcParams['axes.unicode_minus'] = False
+
+
+class DataAnalysisEngine:
+    """
+    数据分析引擎类
+    
+    功能：
+    - 读取和解析 Excel/CSV 文件
+    - 使用 PandasAI + DeepSeek 进行智能数据分析
+    - 自动生成图表
+    - 错误处理和日志记录
+    """
+    
+    def __init__(self, 
+                 save_charts: bool = True,
+                 charts_path: str = "./data/exports/charts",
+                 log_level: str = "INFO"):
+        """
+        初始化数据分析引擎
+        
+        Args:
+            save_charts: 是否保存生成的图表
+            charts_path: 图表保存路径
+            log_level: 日志级别
+        """
+        self.save_charts = save_charts
+        self.charts_path = charts_path
+        self.log_level = log_level
+        
+        # 配置日志
+        logging.basicConfig(level=log_level)
+        logger.setLevel(log_level)
+        
+        # 初始化 DeepSeek LLM
+        self.client = self._initialize_client()
+
+        # 初始化数据预处理器
+        self.preprocessor = DataPreprocessor(client=self.client)
+
+        # 初始化图表推荐器
+        self.chart_recommender = ChartRecommender(use_llm=False)
+        
+        # 初始化交互式图表生成器
+        self.interactive_chart_generator = InteractiveChartGenerator(export_path=charts_path)
+        
+        # 创建图表保存目录
+        if self.save_charts:
+            Path(self.charts_path).mkdir(parents=True, exist_ok=True)
+            logger.info(f"图表保存路径: {self.charts_path}")
+    
+    def _initialize_client(self) -> OpenAI:
+        """初始化 DeepSeek OpenAI 兼容客户端"""
+        try:
+            api_key = os.getenv("DEEPSEEK_API_KEY")
+            api_base = os.getenv("DEEPSEEK_API_BASE")
+            
+            if not api_key or not api_base:
+                raise ValueError("DEEPSEEK_API_KEY 或 DEEPSEEK_API_BASE 未设置")
+            
+            # 创建兼容 OpenAI 的客户端
+            client = OpenAI(
+                api_key=api_key,
+                base_url=api_base
+            )
+            
+            logger.info("DeepSeek OpenAI 客户端初始化成功")
+            return client
+        
+        except Exception as e:
+            logger.error(f"客户端初始化失败: {str(e)}")
+            raise
+    
+    def load_data(self, file_path: str) -> pd.DataFrame:
+        """
+        加载 Excel 或 CSV 文件
+        
+        Args:
+            file_path: 文件路径
+        
+        Returns:
+            DataFrame 对象
+        
+        Raises:
+            FileNotFoundError: 文件不存在
+            ValueError: 不支持的文件格式
+        """
+        try:
+            file_path = str(file_path)
+            
+            if not os.path.exists(file_path):
+                raise FileNotFoundError(f"文件不存在: {file_path}")
+            
+            file_ext = os.path.splitext(file_path)[1].lower()
+            
+            if file_ext in ['.xlsx', '.xls']:
+                df = pd.read_excel(file_path)
+                logger.info(f"成功加载 Excel 文件: {file_path}, 行数: {len(df)}, 列数: {len(df.columns)}")
+            
+            elif file_ext == '.csv':
+                df = pd.read_csv(file_path)
+                logger.info(f"成功加载 CSV 文件: {file_path}, 行数: {len(df)}, 列数: {len(df.columns)}")
+            
+            else:
+                raise ValueError(f"不支持的文件格式: {file_ext}，仅支持 .xlsx, .xls, .csv")
+            
+            return df
+        
+        except Exception as e:
+            logger.error(f"加载数据文件失败: {str(e)}")
+            raise
+    
+    
+    def create_smart_dataframe(self, df: pd.DataFrame) -> Dict[str, Any]:
+        """
+        将 DataFrame 转换为分析摘要（用于传递给 LLM）
+        
+        Args:
+            df: pandas DataFrame
+        
+        Returns:
+            数据摘要字典
+        """
+        try:
+            summary = {
+                "rows": len(df),
+                "columns": len(df.columns),
+                "column_names": list(df.columns),
+                "dtypes": {col: str(dtype) for col, dtype in zip(df.columns, df.dtypes)},
+                "preview": df.head(10).to_string(),
+                "basic_stats": df.describe().to_string()
+            }
+            logger.info("数据摘要创建成功")
+            return summary
+        
+        except Exception as e:
+            logger.error(f"创建数据摘要失败: {str(e)}")
+            raise
+    
+    def _determine_chart_types(self, query: str, df: pd.DataFrame,
+                               domain: Optional[str] = None,
+                               logic: Optional[str] = None) -> List[str]:
+        """
+        使用 LLM 智能判断需要生成什么类型的图表
+
+        Args:
+            query: 用户查询
+            df: 数据 DataFrame
+            domain: 业务领域（来自路由器，可为 None）
+            logic: 分析逻辑模式（来自路由器，可为 None）
+
+        Returns:
+            包含 chart_types / binned_columns / column_mappings 的字典
+        """
+        try:
+            numeric_cols = df.select_dtypes(include=['number']).columns.tolist()
+            categorical_cols = df.select_dtypes(include=['object', 'category']).columns.tolist()
+
+            chart_types = {
+                # ── 通用基础图表 ──────────────────────────────────────────
+                "histogram":        "直方图 - 查看数值分布",
+                "boxplot":          "箱线图 - 查看数值分布和异常值",
+                "heatmap":          "热力图 - 查看特征相关性（基础版）",
+                "line":             "折线图 - 查看趋势变化",
+                "bar":              "条形图 - 对比分类数据",
+                "scatter":          "散点图 - 查看变量关系",
+                "pie":              "饼图 - 显示占比（需要分类列）",
+                "binned_pie":       "分箱饼图 - 将数值列分箱后显示占比（如年龄结构、收入分布）",
+                "stacked_bar":      "堆叠条形图 - 多分类对比",
+                "grouped_bar":      "分组条形图 - 分组对比",
+                "violin":           "小提琴图 - 查看分布",
+                "kde":              "核密度图 - 查看概率密度",
+                "area":             "面积图 - 显示累积",
+                "stacked_area":     "堆叠面积图 - 多变量累积",
+                "radar":            "雷达图 - 多维对比",
+                "pairplot":         "配对图 - 多变量关系",
+                "population_pyramid":    "人口金字塔图 - 对比两组数据在各类别的分布",
+                "percent_stacked_bar":   "百分比堆叠柱状图 - 展示各类别中各分组的百分比构成（总和100%）",
+                # ── ACHIEVING（进度与达成） ────────────────────────────────
+                "bullet":   "子弹图 - 对比实际值与目标值，并显示背景预警区间（差/中/好）",
+                "gauge":    "仪表盘 - 展示单指标或多类别的完成进度，含颜色区间",
+                # ── COMPOSITION（结构与演变） ─────────────────────────────
+                "waterfall":  "瀑布图 - 展示数值从起点到终点的逐步增减演变",
+                "sunburst":   "旭日图 - 展示多级层级结构的占比（如大类→中类→小类）",
+                # ── FLOW（流转与损耗） ────────────────────────────────────
+                "sankey":  "桑基图 - 展示复杂流向及流量大小（source→target）",
+                "funnel":  "漏斗图 - 展示多阶段转化率分析",
+                # ── DISTRIBUTION（分布与集中） ────────────────────────────
+                "choropleth":        "地理地图 - 展示各省份/地区的数值分布（需 GeoJSON）",
+                # ── CORRELATION（关联与对比） ─────────────────────────────
+                "correlation_heatmap": "相关性热力矩阵 - 展示多变量间相关系数（pearson/spearman）",
+            }
+            
+            # 构建领域/逻辑上下文注入块（有则显示，无则省略）
+            from src.router import DOMAIN_CONTEXT, LOGIC_CONTEXT
+            domain_hint = f"\n【业务领域背景】\n{DOMAIN_CONTEXT[domain]}" if domain and domain in DOMAIN_CONTEXT else ""
+            logic_hint  = f"\n【分析逻辑导向】\n{LOGIC_CONTEXT[logic]}" if logic and logic in LOGIC_CONTEXT else ""
+
+            prompt = f"""你是一个数据可视化专家。根据用户的问题和数据特征，判断需要生成哪些图表类型（列映射配置由独立的配置步骤完成）。{domain_hint}{logic_hint}
+
+【用户问题】
+{query}
+
+【数据特征】
+- 数值列: {', '.join(numeric_cols) if numeric_cols else '无'}
+- 分类列: {', '.join(categorical_cols) if categorical_cols else '无'}
+- 数据行数: {len(df)}
+
+【可选图表类型】
+{json.dumps(chart_types, ensure_ascii=False, indent=2)}
+
+请根据用户问题，选择合适的图表类型。注意：
+1. **用户明确要求的图表类型必须选择**，例如用户说"饼图"、"柱状图"、"折线图"等，必须包含对应类型
+2. 数据分析应默认包含可视化，请主动推荐 2-4 个相关图表
+3. 如果用户询问"年龄结构"、"年龄段分布"、"收入分布"等需要将数值分组的占比问题，选择 binned_pie
+4. 如果用户要求饼图但没有分类列，但有合适的数值列（如年龄、收入），选择 binned_pie 或 pie
+5. 即使数据特征不完全匹配，只要用户要求，也要尝试生成
+
+请以 JSON 格式返回（只返回 JSON，不要其他内容）：
+{{
+  "chart_types": ["bar", "pie"],
+  "binned_columns": [],
+  "reason": "用户询问各城市销售占比，需要条形图和饼图"
+}}
+
+如果需要分箱饼图，请在 binned_columns 中指定需要分箱的数值列名称。"""
+            
+            response = self.client.chat.completions.create(
+                model="deepseek-chat",
+                messages=[
+                    {
+                        "role": "system",
+                        "content": "你是一个数据可视化专家，能够准确判断需要什么类型的图表。"
+                    },
+                    {
+                        "role": "user",
+                        "content": prompt
+                    }
+                ],
+                temperature=0.3,
+                max_tokens=300
+            )
+            
+            result_text = response.choices[0].message.content.strip()
+            
+            try:
+                # 清理可能的 markdown 代码块标记
+                clean_text = result_text.strip()
+                if clean_text.startswith("```"):
+                    clean_text = clean_text.split("```")[1]
+                    if clean_text.startswith("json"):
+                        clean_text = clean_text[4:]
+                    clean_text = clean_text.strip()
+
+                result = json.loads(clean_text)
+                chart_types_needed = result.get("chart_types", [])
+                binned_columns = result.get("binned_columns", [])
+                reason = result.get("reason", "")
+
+                if not chart_types_needed:
+                    logger.warning("LLM 返回空的图表类型列表，使用默认图表")
+                    if numeric_cols:
+                        chart_types_needed = ["histogram"]
+                        if len(numeric_cols) >= 2:
+                            chart_types_needed.append("scatter")
+                        if categorical_cols:
+                            chart_types_needed.append("bar")
+                    logger.info(f"使用默认图表: {chart_types_needed}")
+
+                logger.info(f"LLM 判断需要生成图表: {chart_types_needed}, 分箱列: {binned_columns}, 原因: {reason}")
+                return {"chart_types": chart_types_needed, "binned_columns": binned_columns}
+
+            except json.JSONDecodeError:
+                logger.warning(f"无法解析 LLM 返回的 JSON: {result_text}，使用默认图表")
+                default_charts = []
+                if numeric_cols:
+                    default_charts = ["histogram"]
+                    if len(numeric_cols) >= 2:
+                        default_charts.append("scatter")
+                    if categorical_cols:
+                        default_charts.append("bar")
+                return {"chart_types": default_charts, "binned_columns": []}
+
+        except Exception as e:
+            logger.error(f"判断图表类型失败: {str(e)}")
+            default_charts = ["histogram", "bar"] if numeric_cols else []
+            return {"chart_types": default_charts, "binned_columns": []}
+
+    def _generate_chart_config(self, query: str, df: pd.DataFrame,
+                                chart_types: List[str],
+                                binned_columns: Optional[List[str]] = None,
+                                domain: Optional[str] = None,
+                                logic: Optional[str] = None) -> Dict[str, Any]:
+        """
+        使用 LLM 为已确定的图表类型生成精确的列映射配置，并保存为 JSON 配置文件。
+
+        这是图表生成前的独立配置环节，专注于为每种图表类型精确指定列角色映射。
+
+        Args:
+            query: 用户查询
+            df: 数据 DataFrame
+            chart_types: 已确定需要生成的图表类型列表
+            binned_columns: 分箱列列表
+            domain: 业务领域（可选）
+            logic: 分析逻辑模式（可选）
+
+        Returns:
+            {
+              "column_mappings": {图表类型 -> 列角色映射字典},
+              "config_file": 保存的 JSON 配置文件绝对路径（或 None）
+            }
+        """
+        if binned_columns is None:
+            binned_columns = []
+
+        numeric_cols     = df.select_dtypes(include=['number']).columns.tolist()
+        categorical_cols = df.select_dtypes(include=['object', 'category']).columns.tolist()
+        datetime_cols    = df.select_dtypes(include=['datetime64']).columns.tolist()
+        all_cols         = set(df.columns.tolist())
+
+        if not chart_types:
+            return {"column_mappings": {}, "config_file": None}
+
+        # ── 1. 引用渲染规范（字段名与 create_*() 方法签名完全对齐）─────────────
+        CHART_RENDER_SPEC = InteractiveChartGenerator.CHART_RENDER_SPEC
+
+        # ── 2. 构建丰富的数据上下文供 LLM 决策 ──────────────────────────────
+        numeric_ctx = []
+        for col in numeric_cols:
+            try:
+                s = df[col].describe()
+                numeric_ctx.append(
+                    f"  {col}: min={s['min']:.4g}, max={s['max']:.4g}, "
+                    f"mean={s['mean']:.4g}, std={s['std']:.4g}"
+                )
+            except Exception:
+                numeric_ctx.append(f"  {col}: (统计失败)")
+
+        cat_ctx = []
+        for col in categorical_cols:
+            unique_vals = df[col].dropna().unique()
+            n = len(unique_vals)
+            sample = list(unique_vals[:20])
+            suffix = " …（已截断）" if n > 20 else ""
+            cat_ctx.append(f"  {col}: {n}个唯一值 → {sample}{suffix}")
+
+        data_context = (
+            f"数值列（共 {len(numeric_cols)} 列）:\n"
+            + ("\n".join(numeric_ctx) or "  (无)") + "\n\n"
+            + f"分类列（共 {len(categorical_cols)} 列）:\n"
+            + ("\n".join(cat_ctx) or "  (无)") + "\n\n"
+            + f"日期时间列: " + (", ".join(datetime_cols) if datetime_cols else "(无)")
+        )
+
+        # ── 3. 构建各图表的字段规范文本（从 CHART_RENDER_SPEC 生成）───────────
+        config_targets = [ct for ct in chart_types if ct != "binned_pie" and ct in CHART_RENDER_SPEC]
+        schema_lines = []
+        for ct in config_targets:
+            s = CHART_RENDER_SPEC[ct]
+            lines = [f"─── {ct} " + "─" * max(0, 44 - len(ct))]
+            lines.append(f"  绘图条件: {s.get('cond', '')}")
+            # 固定必填字段（所有图表）
+            if s.get("required"):
+                lines.append("  必填字段:")
+                for field, desc in s["required"].items():
+                    lines.append(f"    {field}: {desc}")
+            # population_pyramid 的二选一格式组
+            if "one_of" in s:
+                lines.append("  二选一格式组（优先第一种）:")
+                for variant in s["one_of"]:
+                    lines.append(f"    {variant.get('note', '')}")
+                    for k, v in variant.items():
+                        if k == "note":
+                            continue
+                        lines.append(f"      {k}: {v}")
+            # 可选字段
+            if s.get("optional"):
+                lines.append("  可选字段:")
+                for field, desc in s["optional"].items():
+                    lines.append(f"    {field}: {desc}")
+            schema_lines.append("\n".join(lines))
+        schema_text = "\n\n".join(schema_lines) if schema_lines else "(无需配置图表)"
+
+        # ── 4. domain/logic 上下文 ────────────────────────────────────────────
+        domain_hint = logic_hint = ""
+        try:
+            from src.router import DOMAIN_CONTEXT, LOGIC_CONTEXT
+            if domain and domain in DOMAIN_CONTEXT:
+                domain_hint = f"\n【业务领域背景】\n{DOMAIN_CONTEXT[domain]}"
+            if logic and logic in LOGIC_CONTEXT:
+                logic_hint = f"\n【分析逻辑导向】\n{LOGIC_CONTEXT[logic]}"
+        except Exception:
+            pass
+
+        # ── 5. 构建 Prompt ────────────────────────────────────────────────────
+        prompt = f"""你是数据可视化配置专家。根据下方数据详情与各图表字段规范，为每个图表生成精确的列映射配置。{domain_hint}{logic_hint}
+
+【用户问题】
+{query}
+
+【数据列详情】
+{data_context}
+
+【数据前10行】
+{df.head(10).to_string()}
+
+【各图表字段规范（仅为下列图表生成配置）】
+{schema_text}
+
+【配置规则】
+1. 所有列名须来自"数据列详情"中真实存在的列，禁止虚构列名
+2. 根据用户问题语义选取最相关的列（勿默认第一列）
+3. 若数据不满足绘图条件，设 "status":"skip" 并简述原因
+4. 列表字段（y_cols, numeric_cols, path_cols 等）使用 JSON 数组
+5. population_pyramid 优先选长表格式
+
+【输出格式】仅返回 JSON，不包含任何其他内容：
+{{
+  "<chart_type>": {{"status":"ok", "<field>":"<value>", ...}},
+  "<chart_type2>": {{"status":"skip", "reason":"<原因>"}}
+}}"""
+
+        # ── 6. LLM 调用 ───────────────────────────────────────────────────────
+        raw_output: Dict[str, Any] = {}
+        try:
+            response = self.client.chat.completions.create(
+                model="deepseek-chat",
+                messages=[
+                    {"role": "system",
+                     "content": "你是数据可视化配置专家，根据数据详情和字段规范输出精确的列映射 JSON，不输出其他内容。"},
+                    {"role": "user", "content": prompt}
+                ],
+                temperature=0.05,
+                max_tokens=2000,
+            )
+            result_text = response.choices[0].message.content.strip()
+            clean_text = result_text
+            if "```" in clean_text:
+                parts = clean_text.split("```")
+                clean_text = parts[1] if len(parts) > 1 else clean_text
+                if clean_text.startswith("json"):
+                    clean_text = clean_text[4:]
+                clean_text = clean_text.strip()
+            raw_output = json.loads(clean_text)
+            logger.info(f"[chart_config] LLM 返回 keys: {list(raw_output.keys())}")
+        except Exception as e:
+            logger.warning(f"[chart_config] LLM 调用/解析失败: {e}，全部图表设为 skip")
+            raw_output = {ct: {"status": "skip", "reason": f"LLM 配置生成失败: {e}"}
+                          for ct in config_targets}
+
+        # ── 7. Schema 验证：必填字段存在 + 列名有效 → 决定 status ─────────────
+        # 非列名字段（值不是列名，跳过列名校验）
+        NON_COL_FIELDS = {"agg_func", "method", "left_label", "right_label"}
+        validated_mappings: Dict[str, Any] = {}
+
+        for ct in chart_types:
+            if ct == "binned_pie":
+                continue
+
+            raw_m = raw_output.get(ct, {})
+
+            if raw_m.get("status") == "skip":
+                validated_mappings[ct] = raw_m
+                logger.info(f"[chart_config] {ct} → skip: {raw_m.get('reason', '')}")
+                continue
+
+            spec = CHART_RENDER_SPEC.get(ct)
+            if not spec:
+                # 未知图表类型：透传，不验证
+                validated_mappings[ct] = {"status": "ok", **raw_m}
+                continue
+
+            # 确定必填字段列表
+            # 基础必填（所有图表统一的 required 部分）
+            base_required = list(spec.get("required", {}).keys())
+
+            # one_of 格式组：检测 LLM 选择了哪种变体（以实际提供的字段判断）
+            one_of_required: List[str] = []
+            if "one_of" in spec:
+                for variant in spec["one_of"]:
+                    group_fields = [k for k in variant if k != "note"]
+                    if all(raw_m.get(f) for f in group_fields):
+                        one_of_required = group_fields
+                        break
+                if not one_of_required:
+                    # 两种格式都不满足
+                    validated_mappings[ct] = {
+                        "status": "skip",
+                        "reason": "population_pyramid 需要提供长表(group_col+value_col)或宽表(left_col+right_col)字段"
+                    }
+                    logger.warning(f"[chart_config] {ct} → skip: one_of 格式均不满足")
+                    continue
+
+            req_fields = base_required + one_of_required
+
+            # 检验必填字段
+            errors: List[str] = []
+            for field in req_fields:
+                val = raw_m.get(field)
+                if val is None or val == "":
+                    errors.append(f"缺少必填字段 '{field}'")
+                elif isinstance(val, str) and field not in NON_COL_FIELDS and val not in all_cols:
+                    errors.append(f"'{field}'='{val}' 不是有效列名")
+                elif isinstance(val, list):
+                    invalid = [c for c in val if c not in all_cols]
+                    if invalid:
+                        errors.append(f"'{field}' 含无效列名 {invalid}")
+                    if not val:
+                        errors.append(f"'{field}' 数组为空")
+
+            if errors:
+                reason = "; ".join(errors)
+                validated_mappings[ct] = {"status": "skip", "reason": f"字段验证失败: {reason}"}
+                logger.warning(f"[chart_config] {ct} → skip (验证): {reason}")
+                continue
+
+            # 验证通过：清洗可选字段中的无效列名
+            clean_m: Dict[str, Any] = {"status": "ok"}
+            for k, v in raw_m.items():
+                if k in ("status", "reason"):
+                    continue
+                if v is None:
+                    clean_m[k] = None
+                elif isinstance(v, list):
+                    clean_m[k] = [c for c in v if c in all_cols]
+                elif isinstance(v, str) and k not in NON_COL_FIELDS:
+                    clean_m[k] = v if v in all_cols else None
+                else:
+                    clean_m[k] = v
+            validated_mappings[ct] = clean_m
+            logger.info(f"[chart_config] {ct} → ok")
+
+        # ── 8. 保存配置文件 ───────────────────────────────────────────────────
+        config_file = None
+        try:
+            if self.save_charts:
+                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                config_data = {
+                    "timestamp": timestamp,
+                    "query": query,
+                    "data_columns": {
+                        "numeric": numeric_cols,
+                        "categorical": categorical_cols,
+                        "datetime": datetime_cols,
+                    },
+                    "chart_types": chart_types,
+                    "binned_columns": binned_columns,
+                    "column_mappings": validated_mappings,
+                }
+                config_path = os.path.join(self.charts_path, f"chart_config_{timestamp}.json")
+                with open(config_path, "w", encoding="utf-8") as f:
+                    json.dump(config_data, f, ensure_ascii=False, indent=2)
+                config_file = config_path
+                logger.info(f"[chart_config] 配置文件已保存: {config_path}")
+        except Exception as e:
+            logger.warning(f"[chart_config] 配置文件保存失败: {e}")
+
+        ok_n   = sum(1 for m in validated_mappings.values() if isinstance(m, dict) and m.get("status") == "ok")
+        skip_n = sum(1 for m in validated_mappings.values() if isinstance(m, dict) and m.get("status") == "skip")
+        logger.info(f"[chart_config] 完成: {ok_n} ok, {skip_n} skip")
+        return {"column_mappings": validated_mappings, "config_file": config_file}
+
+    # ── 表格渲染规范（字段名与 create_table_*() 方法签名完全对齐）─────────────────
+    TABLE_RENDER_SPEC: Dict[str, Any] = {
+        "basic_stats": {
+            "cond": "≥1 数值列",
+            "required": {"value_cols": "List[str] : 需要计算统计量的数值列名列表"},
+            "optional": {},
+        },
+        "crosstab": {
+            "cond": "≥2 分类列",
+            "required": {
+                "row_col": "str : 行索引的分类列名",
+                "col_col": "str : 列索引的分类列名（须与 row_col 不同）",
+            },
+            "optional": {"value_col": "str|null : 聚合的数值列名（不填则按计数）"},
+        },
+        "pivot": {
+            "cond": "≥1 分类列 + ≥1 数值列",
+            "required": {
+                "index_col":  "str : 透视表行索引的分类列名",
+                "value_cols": "List[str] : 聚合的数值列名列表",
+            },
+            "optional": {
+                "columns_col": "str|null : 透视表列索引的分类列名",
+                "agg_func":    "str : 聚合函数 mean/sum/count/min/max，默认 mean",
+            },
+        },
+        "groupby": {
+            "cond": "≥1 分类列 + ≥1 数值列",
+            "required": {
+                "group_col":  "str : 分组的分类列名",
+                "value_cols": "List[str] : 聚合的数值列名列表",
+            },
+            "optional": {
+                "agg_funcs": "List[str] : 聚合函数列表 sum/mean/count/min/max，默认 [sum, mean, count]",
+            },
+        },
+        "sorted": {
+            "cond": "≥1 列（数值或分类均可）",
+            "required": {"sort_col": "str : 排序依据的列名"},
+            "optional": {
+                "ascending": "bool : 是否升序，默认 false（降序）",
+                "top_n":     "int : 取前 N 行，默认 20",
+            },
+        },
+        "correlation": {
+            "cond": "≥2 数值列",
+            "required": {"value_cols": "List[str] : 计算相关系数的数值列名列表（至少2列）"},
+            "optional": {"method": "str : pearson/spearman/kendall，默认 pearson"},
+        },
+        "comparison": {
+            "cond": "≥2 数值列",
+            "required": {"value_cols": "List[str] : 对比的数值列名列表（至少2列）"},
+            "optional": {},
+        },
+        "trend": {
+            "cond": "≥1 数值列（推荐含时间列）",
+            "required": {"value_cols": "List[str] : 趋势分析的数值列名列表"},
+            "optional": {
+                "time_col": "str|null : 时间/序号列名（若有则按该列排序）",
+                "top_n":    "int : 取前 N 行，默认 20",
+            },
+        },
+    }
+
+    def _determine_table_types(self, query: str, df: pd.DataFrame) -> List[str]:
+        """
+        使用 LLM 智能判断需要生成什么类型的表格
+        
+        Args:
+            query: 用户查询
+            df: 数据 DataFrame
+        
+        Returns:
+            需要生成的表格类型列表
+        """
+        try:
+            numeric_cols = df.select_dtypes(include=['number']).columns.tolist()
+            categorical_cols = df.select_dtypes(include=['object', 'category']).columns.tolist()
+            
+            table_types = {
+                "basic_stats": "基础统计表 - 显示基本统计信息",
+                "crosstab": "交叉表 - 两个分类变量的交叉统计",
+                "pivot": "透视表 - 数据透视分析",
+                "groupby": "分组汇总表 - 按分组统计",
+                "sorted": "排序表 - 按某个指标排序",
+                "correlation": "相关性表 - 显示相关系数",
+                "comparison": "对比表 - 多个指标的对比",
+                "trend": "趋势表 - 时间序列数据"
+            }
+            
+            prompt = f"""你是一个数据分析专家。根据用户的问题和数据特征，判断需要生成哪些表格。
+
+【用户问题】
+{query}
+
+【数据特征】
+- 数值列: {', '.join(numeric_cols) if numeric_cols else '无'}
+- 分类列: {', '.join(categorical_cols) if categorical_cols else '无'}
+- 数据行数: {len(df)}
+
+【可选表格类型】
+{json.dumps(table_types, ensure_ascii=False, indent=2)}
+
+请根据用户问题，只选择真正需要的表格类型。注意：
+1. 如果用户没有明确要求表格，不要生成任何表格
+2. 只选择与问题相关的表格
+3. 最多选择 2-3 个表格
+4. 如果数据不适合某种表格，不要选择
+
+请以 JSON 格式返回，格式示例：
+{{
+  "table_types": ["basic_stats", "groupby"],
+  "reason": "用户询问统计信息和分组汇总"
+}}
+
+只返回 JSON，不要其他内容。"""
+            
+            response = self.client.chat.completions.create(
+                model="deepseek-chat",
+                messages=[
+                    {
+                        "role": "system",
+                        "content": "你是一个数据分析专家，能够准确判断需要什么类型的表格。"
+                    },
+                    {
+                        "role": "user",
+                        "content": prompt
+                    }
+                ],
+                temperature=0.3,
+                max_tokens=500
+            )
+            
+            result_text = response.choices[0].message.content.strip()
+            
+            try:
+                result = json.loads(result_text)
+                table_types_needed = result.get("table_types", [])
+                reason = result.get("reason", "")
+                
+                logger.info(f"LLM 判断需要生成表格: {table_types_needed}, 原因: {reason}")
+                return table_types_needed
+            
+            except json.JSONDecodeError:
+                logger.warning(f"无法解析 LLM 返回的 JSON: {result_text}")
+                return []
+        
+        except Exception as e:
+            logger.error(f"判断表格类型失败: {str(e)}")
+            return []
+
+    def _generate_table_config(self, query: str, df: pd.DataFrame,
+                                table_types: List[str]) -> Dict[str, Any]:
+        """
+        使用 LLM 为已确定的表格类型生成精确的列映射配置，并保存为 JSON 配置文件。
+
+        Args:
+            query: 用户查询
+            df: 数据 DataFrame
+            table_types: 已确定需要生成的表格类型列表
+
+        Returns:
+            {
+              "column_mappings": {表格类型 -> 列角色映射字典},
+              "config_file": 保存的 JSON 配置文件绝对路径（或 None）
+            }
+        """
+        if not table_types:
+            return {"column_mappings": {}, "config_file": None}
+
+        numeric_cols     = df.select_dtypes(include=['number']).columns.tolist()
+        categorical_cols = df.select_dtypes(include=['object', 'category']).columns.tolist()
+        datetime_cols    = df.select_dtypes(include=['datetime64']).columns.tolist()
+        all_cols         = set(df.columns.tolist())
+
+        TABLE_RENDER_SPEC = DataAnalysisEngine.TABLE_RENDER_SPEC
+
+        # ── 1. 构建数据上下文 ─────────────────────────────────────────────────
+        numeric_ctx = []
+        for col in numeric_cols:
+            try:
+                s = df[col].describe()
+                numeric_ctx.append(
+                    f"  {col}: min={s['min']:.4g}, max={s['max']:.4g}, "
+                    f"mean={s['mean']:.4g}, std={s['std']:.4g}"
+                )
+            except Exception:
+                numeric_ctx.append(f"  {col}: (统计失败)")
+
+        cat_ctx = []
+        for col in categorical_cols:
+            unique_vals = df[col].dropna().unique()
+            n = len(unique_vals)
+            sample = list(unique_vals[:20])
+            suffix = " …（已截断）" if n > 20 else ""
+            cat_ctx.append(f"  {col}: {n}个唯一值 → {sample}{suffix}")
+
+        data_context = (
+            f"数值列（共 {len(numeric_cols)} 列）:\n"
+            + ("\n".join(numeric_ctx) or "  (无)") + "\n\n"
+            + f"分类列（共 {len(categorical_cols)} 列）:\n"
+            + ("\n".join(cat_ctx) or "  (无)") + "\n\n"
+            + f"日期时间列: " + (", ".join(datetime_cols) if datetime_cols else "(无)")
+        )
+
+        # ── 2. 构建字段规范文本 ───────────────────────────────────────────────
+        config_targets = [tt for tt in table_types if tt in TABLE_RENDER_SPEC]
+        schema_lines = []
+        for tt in config_targets:
+            s = TABLE_RENDER_SPEC[tt]
+            lines = [f"─── {tt} " + "─" * max(0, 44 - len(tt))]
+            lines.append(f"  生成条件: {s.get('cond', '')}")
+            if s.get("required"):
+                lines.append("  必填字段:")
+                for field, desc in s["required"].items():
+                    lines.append(f"    {field}: {desc}")
+            if s.get("optional"):
+                lines.append("  可选字段:")
+                for field, desc in s["optional"].items():
+                    lines.append(f"    {field}: {desc}")
+            schema_lines.append("\n".join(lines))
+        schema_text = "\n\n".join(schema_lines) if schema_lines else "(无需配置表格)"
+
+        # ── 3. 构建 Prompt ────────────────────────────────────────────────────
+        prompt = f"""你是数据分析配置专家。根据下方数据详情与各表格字段规范，为每个表格生成精确的列映射配置。
+
+【用户问题】
+{query}
+
+【数据列详情】
+{data_context}
+
+【数据前10行】
+{df.head(10).to_string()}
+
+【各表格字段规范（仅为下列表格生成配置）】
+{schema_text}
+
+【配置规则】
+1. 所有列名须来自"数据列详情"中真实存在的列，禁止虚构列名
+2. 根据用户问题语义选取最相关的列（勿默认第一列）
+3. 若数据不满足生成条件，设 "status":"skip" 并简述原因
+4. 列表字段（value_cols, agg_funcs 等）使用 JSON 数组
+5. bool/int 类型字段（ascending, top_n）输出对应 JSON 类型（非字符串）
+
+【输出格式】仅返回 JSON，不包含任何其他内容：
+{{
+  "<table_type>": {{"status":"ok", "<field>":"<value>", ...}},
+  "<table_type2>": {{"status":"skip", "reason":"<原因>"}}
+}}"""
+
+        # ── 4. LLM 调用 ───────────────────────────────────────────────────────
+        raw_output: Dict[str, Any] = {}
+        try:
+            response = self.client.chat.completions.create(
+                model="deepseek-chat",
+                messages=[
+                    {"role": "system",
+                     "content": "你是数据分析配置专家，根据数据详情和字段规范输出精确的列映射 JSON，不输出其他内容。"},
+                    {"role": "user", "content": prompt}
+                ],
+                temperature=0.05,
+                max_tokens=2000,
+            )
+            result_text = response.choices[0].message.content.strip()
+            clean_text = result_text
+            if "```" in clean_text:
+                parts = clean_text.split("```")
+                clean_text = parts[1] if len(parts) > 1 else clean_text
+                if clean_text.startswith("json"):
+                    clean_text = clean_text[4:]
+                clean_text = clean_text.strip()
+            raw_output = json.loads(clean_text)
+            logger.info(f"[table_config] LLM 返回 keys: {list(raw_output.keys())}")
+        except Exception as e:
+            logger.warning(f"[table_config] LLM 调用/解析失败: {e}，全部表格设为 skip")
+            raw_output = {tt: {"status": "skip", "reason": f"LLM 配置生成失败: {e}"}
+                          for tt in config_targets}
+
+        # ── 5. Schema 验证 ─────────────────────────────────────────────────────
+        # 非列名字段，跳过列名校验
+        NON_COL_FIELDS = {"agg_func", "agg_funcs", "method", "ascending", "top_n"}
+        validated_mappings: Dict[str, Any] = {}
+
+        for tt in table_types:
+            raw_m = raw_output.get(tt, {})
+
+            if raw_m.get("status") == "skip":
+                validated_mappings[tt] = raw_m
+                logger.info(f"[table_config] {tt} → skip: {raw_m.get('reason', '')}")
+                continue
+
+            spec = TABLE_RENDER_SPEC.get(tt)
+            if not spec:
+                validated_mappings[tt] = {"status": "ok", **raw_m}
+                continue
+
+            req_fields = list(spec.get("required", {}).keys())
+            errors: List[str] = []
+            for field in req_fields:
+                val = raw_m.get(field)
+                if val is None or val == "":
+                    errors.append(f"缺少必填字段 '{field}'")
+                elif isinstance(val, str) and field not in NON_COL_FIELDS and val not in all_cols:
+                    errors.append(f"'{field}'='{val}' 不是有效列名")
+                elif isinstance(val, list):
+                    invalid = [c for c in val if isinstance(c, str) and c not in all_cols]
+                    if invalid:
+                        errors.append(f"'{field}' 含无效列名 {invalid}")
+                    if not val:
+                        errors.append(f"'{field}' 数组为空")
+
+            if errors:
+                reason = "; ".join(errors)
+                validated_mappings[tt] = {"status": "skip", "reason": f"字段验证失败: {reason}"}
+                logger.warning(f"[table_config] {tt} → skip (验证): {reason}")
+                continue
+
+            # 验证通过：清洗可选字段中的无效列名
+            clean_m: Dict[str, Any] = {"status": "ok"}
+            for k, v in raw_m.items():
+                if k in ("status", "reason"):
+                    continue
+                if v is None:
+                    clean_m[k] = None
+                elif isinstance(v, list):
+                    if k in NON_COL_FIELDS:
+                        clean_m[k] = v
+                    else:
+                        clean_m[k] = [c for c in v if isinstance(c, str) and c in all_cols]
+                elif isinstance(v, str) and k not in NON_COL_FIELDS:
+                    clean_m[k] = v if v in all_cols else None
+                else:
+                    clean_m[k] = v
+            validated_mappings[tt] = clean_m
+            logger.info(f"[table_config] {tt} → ok")
+
+        # ── 6. 保存配置文件 ───────────────────────────────────────────────────
+        config_file = None
+        try:
+            if self.save_charts:
+                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                config_data = {
+                    "timestamp": timestamp,
+                    "query": query,
+                    "data_columns": {
+                        "numeric": numeric_cols,
+                        "categorical": categorical_cols,
+                        "datetime": datetime_cols,
+                    },
+                    "table_types": table_types,
+                    "column_mappings": validated_mappings,
+                }
+                config_path = os.path.join(self.charts_path, f"table_config_{timestamp}.json")
+                with open(config_path, "w", encoding="utf-8") as f:
+                    json.dump(config_data, f, ensure_ascii=False, indent=2)
+                config_file = config_path
+                logger.info(f"[table_config] 配置文件已保存: {config_path}")
+        except Exception as e:
+            logger.warning(f"[table_config] 配置文件保存失败: {e}")
+
+        ok_n   = sum(1 for m in validated_mappings.values() if isinstance(m, dict) and m.get("status") == "ok")
+        skip_n = sum(1 for m in validated_mappings.values() if isinstance(m, dict) and m.get("status") == "skip")
+        logger.info(f"[table_config] 完成: {ok_n} ok, {skip_n} skip")
+        return {"column_mappings": validated_mappings, "config_file": config_file}
+
+    def generate_charts(self, df: pd.DataFrame, chart_types: Optional[List[str]] = None, binned_columns: Optional[List[str]] = None, column_mappings: Optional[Dict[str, Any]] = None) -> List[str]:
+        """
+        根据数据自动生成常见图表
+
+        Args:
+            df: pandas DataFrame
+            chart_types: 需要生成的图表类型列表，如果为 None 则生成所有图表
+            binned_columns: 需要分箱的数值列名称列表
+            column_mappings: 各图表类型的列映射字典，由 LLM 推断的最优列分配
+
+        Returns:
+            生成的图表文件列表
+        """
+        chart_files = []
+
+        if not self.save_charts:
+            return chart_files
+
+        try:
+            if chart_types is None:
+                chart_types = ["histogram", "boxplot", "heatmap", "line", "bar", "scatter"]
+
+            if binned_columns is None:
+                binned_columns = []
+
+            if column_mappings is None:
+                column_mappings = {}
+
+            if not chart_types:
+                logger.info("没有需要生成的图表")
+                return chart_files
+
+            # 生成时间戳
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+
+            def _skip(ct: str, m: dict) -> bool:
+                """status 不为 ok 时记录日志并返回 True（跳过绘制）"""
+                if m.get("status") != "ok":
+                    logger.info(f"跳过 {ct}: {m.get('reason', '无有效配置')}")
+                    return True
+                return False
+
+            # 1. 直方图
+            if "histogram" in chart_types:
+                m = column_mappings.get("histogram", {})
+                if not _skip("histogram", m):
+                    try:
+                        col       = m["col"]
+                        color_col = m.get("color_col")
+                        hist_cols = [col] if col and col in df.columns else []
+                        if hist_cols:
+                            if color_col and color_col in df.columns and len(hist_cols) == 1:
+                                categories = df[color_col].dropna().unique()[:5]
+                                fig, ax = plt.subplots(figsize=(10, 5))
+                                for cat in categories:
+                                    data = df[df[color_col] == cat][hist_cols[0]].dropna()
+                                    ax.hist(data, bins=20, alpha=0.6, label=str(cat), edgecolor='black')
+                                ax.set_title(f'{hist_cols[0]} 分布直方图 (按 {color_col} 分组)')
+                                ax.set_xlabel(hist_cols[0])
+                                ax.set_ylabel('频数')
+                                ax.legend()
+                                ax.grid(axis='y', alpha=0.3)
+                            else:
+                                fig, axes = plt.subplots(1, min(3, len(hist_cols)), figsize=(15, 4))
+                                if len(hist_cols) == 1:
+                                    axes = [axes]
+                                for idx, col in enumerate(hist_cols):
+                                    axes[idx].hist(df[col].dropna(), bins=20, color='steelblue', edgecolor='black', alpha=0.7)
+                                    axes[idx].set_title(f'{col} - 直方图')
+                                    axes[idx].set_xlabel(col)
+                                    axes[idx].set_ylabel('频数')
+                                    axes[idx].grid(axis='y', alpha=0.3)
+                            plt.tight_layout()
+                            chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_histogram.png')
+                            plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                            plt.close()
+                            chart_files.append(f'chart_{timestamp}_histogram.png')
+                            logger.info(f"生成直方图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成直方图失败: {str(e)}")
+
+            # 1.5 箱线图
+            if "boxplot" in chart_types:
+                m = column_mappings.get("boxplot", {})
+                if not _skip("boxplot", m):
+                    try:
+                        y_col = m["y_col"]
+                        x_col = m.get("x_col")
+                        fig, ax = plt.subplots(figsize=(10, 6))
+                        if x_col and x_col in df.columns:
+                            categories   = df[x_col].dropna().unique()[:8]
+                            data_groups  = [df[df[x_col] == cat][y_col].dropna().values for cat in categories]
+                            ax.boxplot(data_groups, labels=[str(c) for c in categories])
+                            ax.set_title(f'{y_col} 箱线图 (按 {x_col} 分组)')
+                            ax.set_xlabel(x_col)
+                        else:
+                            ax.boxplot(df[y_col].dropna().values)
+                            ax.set_title(f'{y_col} 箱线图')
+                        ax.set_ylabel(y_col)
+                        ax.grid(axis='y', alpha=0.3)
+                        plt.tight_layout()
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_boxplot.png')
+                        plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                        plt.close()
+                        chart_files.append(f'chart_{timestamp}_boxplot.png')
+                        logger.info(f"生成箱线图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成箱线图失败: {str(e)}")
+
+            # 1.6 热力图
+            if "heatmap" in chart_types:
+                m = column_mappings.get("heatmap", {})
+                if not _skip("heatmap", m):
+                    try:
+                        heatmap_cols = m["numeric_cols"]
+                        if len(heatmap_cols) >= 2:
+                            fig, ax = plt.subplots(figsize=(10, 8))
+                            corr_matrix = df[heatmap_cols].corr()
+                            sns.heatmap(corr_matrix, annot=True, fmt='.2f', cmap='coolwarm',
+                                        center=0, square=True, ax=ax, cbar_kws={'label': '相关系数'})
+                            ax.set_title('相关性热力图')
+                            plt.tight_layout()
+                            chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_heatmap.png')
+                            plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                            plt.close()
+                            chart_files.append(f'chart_{timestamp}_heatmap.png')
+                            logger.info(f"生成热力图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成热力图失败: {str(e)}")
+
+            # 1.7 折线图
+            if "line" in chart_types:
+                m = column_mappings.get("line", {})
+                if not _skip("line", m):
+                    try:
+                        y_cols = m["y_cols"]
+                        x_col  = m.get("x_col")
+                        fig, ax = plt.subplots(figsize=(12, 6))
+                        x_data = df[x_col] if x_col and x_col in df.columns else range(len(df))
+                        for col in y_cols:
+                            if col in df.columns:
+                                ax.plot(x_data, df[col], marker='o', label=col, linewidth=2, alpha=0.7)
+                        ax.set_title('趋势图')
+                        ax.set_xlabel(x_col if x_col else '行索引')
+                        ax.set_ylabel('数值')
+                        ax.legend()
+                        ax.grid(True, alpha=0.3)
+                        plt.tight_layout()
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_line.png')
+                        plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                        plt.close()
+                        chart_files.append(f'chart_{timestamp}_line.png')
+                        logger.info(f"生成趋势图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成趋势图失败: {str(e)}")
+
+            # 2. 条形图
+            if "bar" in chart_types:
+                m = column_mappings.get("bar", {})
+                if not _skip("bar", m):
+                    try:
+                        x_col    = m["x_col"]
+                        y_col    = m["y_col"]
+                        agg_func = m.get("agg_func", "mean")
+                        if agg_func not in ("mean", "sum", "count"):
+                            agg_func = "mean"
+                        group_data = df.groupby(x_col)[y_col].agg(agg_func).sort_values(ascending=False)
+                        fig, ax = plt.subplots(figsize=(12, 5))
+                        ax.bar(range(len(group_data)), group_data.values, color='coral', alpha=0.7, edgecolor='black')
+                        ax.set_title(f'{x_col} vs {y_col} ({agg_func})')
+                        ax.set_xlabel(x_col)
+                        ax.set_ylabel(y_col)
+                        ax.set_xticks(range(len(group_data)))
+                        ax.set_xticklabels(group_data.index, rotation=45, ha='right')
+                        ax.grid(axis='y', alpha=0.3)
+                        plt.tight_layout()
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_bar.png')
+                        plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                        plt.close()
+                        chart_files.append(f'chart_{timestamp}_bar.png')
+                        logger.info(f"生成条形图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成条形图失败: {str(e)}")
+
+            # 3. 散点图
+            if "scatter" in chart_types:
+                m = column_mappings.get("scatter", {})
+                if not _skip("scatter", m):
+                    try:
+                        x_col     = m["x_col"]
+                        y_col     = m["y_col"]
+                        color_col = m.get("color_col")
+                        fig, ax = plt.subplots(figsize=(10, 6))
+                        if color_col and color_col in df.columns:
+                            for cat in df[color_col].dropna().unique()[:8]:
+                                mask = df[color_col] == cat
+                                ax.scatter(df.loc[mask, x_col], df.loc[mask, y_col], alpha=0.6, s=50, label=str(cat))
+                            ax.legend(title=color_col)
+                        else:
+                            ax.scatter(df[x_col], df[y_col], alpha=0.6, s=50, color='green', edgecolors='black')
+                        ax.set_title(f'{x_col} vs {y_col}')
+                        ax.set_xlabel(x_col)
+                        ax.set_ylabel(y_col)
+                        ax.grid(True, alpha=0.3)
+                        plt.tight_layout()
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_scatter.png')
+                        plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                        plt.close()
+                        chart_files.append(f'chart_{timestamp}_scatter.png')
+                        logger.info(f"生成散点图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成散点图失败: {str(e)}")
+
+            # 4. 饼图
+            if "pie" in chart_types:
+                m = column_mappings.get("pie", {})
+                if not _skip("pie", m):
+                    try:
+                        cat_col = m["names_col"]
+                        num_col = m["values_col"]
+                        unique_cats = df[cat_col].nunique()
+                        pie_data    = df.groupby(cat_col)[num_col].sum()
+                        if unique_cats > 10:
+                            pie_data  = pie_data.nlargest(8)
+                            other_sum = df.groupby(cat_col)[num_col].sum().sum() - pie_data.sum()
+                            if other_sum > 0:
+                                pie_data['其他'] = other_sum
+                            logger.info(f"饼图分类值过多({unique_cats}个)，取Top 8 + 其他")
+                        fig, ax = plt.subplots(figsize=(10, 8))
+                        colors = plt.cm.Set3.colors[:len(pie_data)]
+                        ax.pie(pie_data.values, labels=pie_data.index, autopct='%1.1f%%',
+                               startangle=90, colors=colors)
+                        ax.set_title(f'{cat_col} - {num_col} 占比')
+                        plt.tight_layout()
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_pie.png')
+                        plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                        plt.close()
+                        chart_files.append(f'chart_{timestamp}_pie.png')
+                        logger.info(f"生成饼图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成饼图失败: {str(e)}")
+            
+            # 5. 堆叠条形图
+            if "stacked_bar" in chart_types:
+                m = column_mappings.get("stacked_bar", {})
+                if not _skip("stacked_bar", m):
+                    try:
+                        x_col     = m["x_col"]
+                        y_col     = m["y_col"]
+                        color_col = m["color_col"]
+                        fig, ax = plt.subplots(figsize=(12, 6))
+                        pivot_data = df.pivot_table(index=x_col, columns=color_col, values=y_col, aggfunc='sum')
+                        pivot_data.plot(kind='bar', stacked=True, ax=ax, colormap='viridis')
+                        ax.set_title(f'{x_col} vs {color_col} - 堆叠条形图')
+                        ax.set_xlabel(x_col)
+                        ax.set_ylabel(y_col)
+                        ax.legend(title=color_col)
+                        plt.tight_layout()
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_stacked_bar.png')
+                        plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                        plt.close()
+                        chart_files.append(f'chart_{timestamp}_stacked_bar.png')
+                        logger.info(f"生成堆叠条形图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成堆叠条形图失败: {str(e)}")
+
+            # 6. 分组条形图
+            if "grouped_bar" in chart_types:
+                m = column_mappings.get("grouped_bar", {})
+                if not _skip("grouped_bar", m):
+                    try:
+                        x_col     = m["x_col"]
+                        y_col     = m["y_col"]
+                        color_col = m["color_col"]
+                        fig, ax = plt.subplots(figsize=(12, 6))
+                        pivot_data = df.pivot_table(index=x_col, columns=color_col, values=y_col, aggfunc='mean')
+                        pivot_data.plot(kind='bar', ax=ax, colormap='plasma')
+                        ax.set_title(f'{x_col} vs {color_col} - 分组条形图')
+                        ax.set_xlabel(x_col)
+                        ax.set_ylabel(y_col)
+                        ax.legend(title=color_col)
+                        plt.tight_layout()
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_grouped_bar.png')
+                        plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                        plt.close()
+                        chart_files.append(f'chart_{timestamp}_grouped_bar.png')
+                        logger.info(f"生成分组条形图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成分组条形图失败: {str(e)}")
+
+            # 7. 小提琴图
+            if "violin" in chart_types:
+                m = column_mappings.get("violin", {})
+                if not _skip("violin", m):
+                    try:
+                        y_col = m["y_col"]
+                        x_col = m["x_col"]
+                        fig, ax = plt.subplots(figsize=(10, 6))
+                        categories   = df[x_col].dropna().unique()[:5]
+                        data_to_plot = [df[df[x_col] == cat][y_col].dropna().values for cat in categories]
+                        ax.violinplot(data_to_plot, positions=range(len(categories)), showmeans=True)
+                        ax.set_xticks(range(len(categories)))
+                        ax.set_xticklabels(categories, rotation=45, ha='right')
+                        ax.set_title(f'{x_col} - {y_col} 小提琴图')
+                        ax.set_ylabel(y_col)
+                        ax.grid(True, alpha=0.3)
+                        plt.tight_layout()
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_violin.png')
+                        plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                        plt.close()
+                        chart_files.append(f'chart_{timestamp}_violin.png')
+                        logger.info(f"生成小提琴图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成小提琴图失败: {str(e)}")
+
+            # 8. 核密度图
+            if "kde" in chart_types:
+                m = column_mappings.get("kde", {})
+                if not _skip("kde", m):
+                    try:
+                        kde_cols = m["cols"]
+                        fig, ax = plt.subplots(figsize=(12, 6))
+                        for col in kde_cols:
+                            if col in df.columns:
+                                df[col].plot(kind='kde', ax=ax, label=col, linewidth=2)
+                        ax.set_title('核密度图')
+                        ax.set_xlabel('数值')
+                        ax.set_ylabel('密度')
+                        ax.legend()
+                        ax.grid(True, alpha=0.3)
+                        plt.tight_layout()
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_kde.png')
+                        plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                        plt.close()
+                        chart_files.append(f'chart_{timestamp}_kde.png')
+                        logger.info(f"生成核密度图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成核密度图失败: {str(e)}")
+
+            # 9. 面积图
+            if "area" in chart_types:
+                m = column_mappings.get("area", {})
+                if not _skip("area", m):
+                    try:
+                        y_cols = m["y_cols"]
+                        x_col  = m.get("x_col")
+                        fig, ax = plt.subplots(figsize=(12, 6))
+                        for col in y_cols:
+                            if col in df.columns:
+                                ax.fill_between(range(len(df)), df[col], alpha=0.5, label=col)
+                                ax.plot(range(len(df)), df[col], linewidth=1)
+                        ax.set_title('面积图')
+                        ax.set_xlabel(x_col if x_col else '索引')
+                        ax.set_ylabel('数值')
+                        ax.legend()
+                        ax.grid(True, alpha=0.3)
+                        plt.tight_layout()
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_area.png')
+                        plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                        plt.close()
+                        chart_files.append(f'chart_{timestamp}_area.png')
+                        logger.info(f"生成面积图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成面积图失败: {str(e)}")
+
+            # 10. 堆叠面积图
+            if "stacked_area" in chart_types:
+                m = column_mappings.get("stacked_area", {})
+                if not _skip("stacked_area", m):
+                    try:
+                        sa_y_cols = m["y_cols"]
+                        x_col     = m.get("x_col")
+                        if len(sa_y_cols) >= 2:
+                            fig, ax = plt.subplots(figsize=(12, 6))
+                            df[sa_y_cols].plot(kind='area', stacked=True, ax=ax, colormap='coolwarm', alpha=0.7)
+                            ax.set_title('堆叠面积图')
+                            ax.set_xlabel(x_col if x_col else '索引')
+                            ax.set_ylabel('累积数值')
+                            ax.legend(title='系列')
+                            plt.tight_layout()
+                            chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_stacked_area.png')
+                            plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                            plt.close()
+                            chart_files.append(f'chart_{timestamp}_stacked_area.png')
+                            logger.info(f"生成堆叠面积图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成堆叠面积图失败: {str(e)}")
+
+            # 11. 雷达图
+            if "radar" in chart_types:
+                m = column_mappings.get("radar", {})
+                if not _skip("radar", m):
+                    try:
+                        from math import pi
+                        radar_cols = m["numeric_cols"]
+                        group_col  = m.get("group_col")
+                        if len(radar_cols) >= 3:
+                            fig, ax = plt.subplots(figsize=(10, 10), subplot_kw=dict(projection='polar'))
+                            N      = len(radar_cols)
+                            angles = [n / float(N) * 2 * pi for n in range(N)]
+                            angles += angles[:1]
+                            if group_col and group_col in df.columns:
+                                groups = df[group_col].dropna().unique()[:5]
+                                for grp in groups:
+                                    grp_df = df[df[group_col] == grp][radar_cols]
+                                    values = grp_df.mean().values.tolist()
+                                    values += values[:1]
+                                    ax.plot(angles, values, 'o-', linewidth=2, label=str(grp))
+                                    ax.fill(angles, values, alpha=0.1)
+                            else:
+                                for idx in range(min(5, len(df))):
+                                    values = df[radar_cols].iloc[idx].values.tolist()
+                                    values += values[:1]
+                                    ax.plot(angles, values, 'o-', linewidth=2, label=f'行 {idx+1}')
+                                    ax.fill(angles, values, alpha=0.1)
+                            ax.set_xticks(angles[:-1])
+                            ax.set_xticklabels(radar_cols)
+                            ax.set_title('雷达图')
+                            ax.legend(loc='upper right', bbox_to_anchor=(1.3, 1.0))
+                            plt.tight_layout()
+                            chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_radar.png')
+                            plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                            plt.close()
+                            chart_files.append(f'chart_{timestamp}_radar.png')
+                            logger.info(f"生成雷达图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成雷达图失败: {str(e)}")
+
+            # 12. 配对图
+            if "pairplot" in chart_types:
+                m = column_mappings.get("pairplot", {})
+                if not _skip("pairplot", m):
+                    try:
+                        pair_cols = m["numeric_cols"]
+                        color_col = m.get("color_col")
+                        if len(pair_cols) >= 2:
+                            plot_df = df[pair_cols + ([color_col] if color_col and color_col in df.columns else [])].dropna()
+                            hue     = color_col if color_col and color_col in plot_df.columns else None
+                            fig = sns.pairplot(plot_df, hue=hue, diag_kind='hist', plot_kws={'alpha': 0.6})
+                            fig.suptitle('配对图', y=1.02)
+                            plt.tight_layout()
+                            chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_pairplot.png')
+                            plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                            plt.close()
+                            chart_files.append(f'chart_{timestamp}_pairplot.png')
+                            logger.info(f"生成配对图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成配对图失败: {str(e)}")
+
+            # 13. 人口金字塔图（Back-to-back 水平条形图，支持宽表/长表两种格式）
+            if "population_pyramid" in chart_types:
+                m = column_mappings.get("population_pyramid", {})
+                if not _skip("population_pyramid", m):
+                    try:
+                        cat_col      = m.get("category_col")
+                        group_col_pp = m.get("group_col")   # 长表：分组列
+                        value_col_pp = m.get("value_col")   # 长表：数量列
+                        left_col_pp  = m.get("left_col")    # 宽表：左侧
+                        right_col_pp = m.get("right_col")   # 宽表：右侧
+
+                        plot_df = df.copy()
+                        left_label_pp = right_label_pp = None
+
+                        # ── 长表：自动 pivot 转宽表 ────────────────────────────────
+                        if group_col_pp and value_col_pp and cat_col:
+                            unique_groups = plot_df[group_col_pp].dropna().unique()
+                            if len(unique_groups) >= 2:
+                                male_kws = {'男', '男性', 'male', 'm', 'man', 'men', '男生', 'boy', 'boys'}
+                                left_group, right_group = None, None
+                                for g in unique_groups[:2]:
+                                    if str(g).strip().lower() in male_kws:
+                                        left_group = g
+                                    else:
+                                        right_group = g
+                                if left_group is None:
+                                    left_group, right_group = unique_groups[0], unique_groups[1]
+                                elif right_group is None:
+                                    right_group = next(g for g in unique_groups[:2] if g != left_group)
+
+                                pivot = (
+                                    plot_df.groupby([cat_col, group_col_pp])[value_col_pp]
+                                    .sum().unstack(fill_value=0).reset_index()
+                                )
+                                pivot.columns = [str(c) for c in pivot.columns]
+                                plot_df       = pivot
+                                left_col_pp   = str(left_group)
+                                right_col_pp  = str(right_group)
+                                left_label_pp  = str(left_group)
+                                right_label_pp = str(right_group)
+
+                        if cat_col and left_col_pp and right_col_pp and left_col_pp != right_col_pp:
+                            if left_col_pp not in plot_df.columns or right_col_pp not in plot_df.columns:
+                                raise ValueError(f"列不存在: left='{left_col_pp}', right='{right_col_pp}'")
+
+                            left_label_pp  = left_label_pp  or left_col_pp
+                            right_label_pp = right_label_pp or right_col_pp
+
+                            grouped = plot_df.groupby(cat_col)[[left_col_pp, right_col_pp]].sum().reset_index()
+                            try:
+                                grouped = grouped.sort_values(cat_col).reset_index(drop=True)
+                            except TypeError:
+                                pass
+
+                            total_pop = grouped[left_col_pp].sum() + grouped[right_col_pp].sum()
+                            if total_pop == 0:
+                                total_pop = 1
+                            left_pct  = grouped[left_col_pp]  / total_pop * 100
+                            right_pct = grouped[right_col_pp] / total_pop * 100
+                            max_pct   = max(left_pct.max(), right_pct.max())
+                            x_range   = max_pct * 1.2
+
+                            fig, ax = plt.subplots(figsize=(10, max(6, len(grouped) * 0.5 + 2)))
+                            y_pos = range(len(grouped))
+
+                            ax.barh(y_pos, -left_pct,  color='#4C72B0', alpha=0.85,
+                                    label=left_label_pp, height=0.7)
+                            ax.barh(y_pos,  right_pct, color='#DD8452', alpha=0.85,
+                                    label=right_label_pp, height=0.7)
+                            ax.axvline(0, color='#333333', linewidth=1.5)
+                            ax.set_xlim(-x_range, x_range)
+                            ax.xaxis.set_major_formatter(
+                                plt.FuncFormatter(lambda x, _: f'{abs(x):.1f}%')
+                            )
+                            ax.set_yticks(list(y_pos))
+                            ax.set_yticklabels(grouped[cat_col], fontsize=10)
+                            y_max = len(grouped) - 0.5
+                            ax.text(-x_range * 0.95, y_max, left_label_pp,
+                                    ha='left', va='top', fontsize=11,
+                                    color='#4C72B0', fontweight='bold')
+                            ax.text( x_range * 0.95, y_max, right_label_pp,
+                                    ha='right', va='top', fontsize=11,
+                                    color='#DD8452', fontweight='bold')
+                            ax.set_title(f'{left_label_pp} / {right_label_pp} 人口金字塔', fontsize=14, pad=15)
+                            ax.set_xlabel('占总人口百分比 (%)', fontsize=11)
+                            ax.set_ylabel(cat_col, fontsize=11)
+                            ax.legend(loc='lower center', bbox_to_anchor=(0.5, -0.12),
+                                      ncol=2, framealpha=0.8)
+                            ax.grid(axis='x', alpha=0.3, linestyle='--')
+                            ax.set_facecolor('#f8f8f8')
+                            plt.tight_layout()
+                            chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_population_pyramid.png')
+                            plt.savefig(chart_path, dpi=120, bbox_inches='tight')
+                            plt.close()
+                            chart_files.append(f'chart_{timestamp}_population_pyramid.png')
+                            logger.info(f"生成人口金字塔图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成人口金字塔图失败: {str(e)}")
+
+            # 14. 百分比堆叠柱状图
+            if "percent_stacked_bar" in chart_types:
+                m = column_mappings.get("percent_stacked_bar", {})
+                if not _skip("percent_stacked_bar", m):
+                    try:
+                        x_col     = m["x_col"]
+                        y_col     = m["y_col"]
+                        color_col = m["color_col"]
+                        pivot   = df.pivot_table(index=x_col, columns=color_col, values=y_col, aggfunc='sum', fill_value=0)
+                        percent = pivot.div(pivot.sum(axis=1), axis=0) * 100
+                        fig, ax = plt.subplots(figsize=(12, 6))
+                        percent.plot(kind='bar', stacked=True, ax=ax, colormap='Set2')
+                        ax.set_ylabel('百分比 (%)')
+                        ax.set_ylim(0, 100)
+                        ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda y, _: f'{y:.0f}%'))
+                        ax.set_title(f'{x_col} vs {color_col} 百分比堆叠柱状图')
+                        ax.set_xlabel(x_col)
+                        ax.legend(title=color_col)
+                        ax.tick_params(axis='x', rotation=45)
+                        plt.tight_layout()
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_percent_stacked_bar.png')
+                        plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                        plt.close()
+                        chart_files.append(f'chart_{timestamp}_percent_stacked_bar.png')
+                        logger.info(f"生成百分比堆叠柱状图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成百分比堆叠柱状图失败: {str(e)}")
+
+            # 15. 相关性矩阵热力图（支持 pearson/spearman/kendall）
+            if "correlation_heatmap" in chart_types:
+                m = column_mappings.get("correlation_heatmap", {})
+                if not _skip("correlation_heatmap", m):
+                    try:
+                        corr_cols = m["numeric_cols"]
+                        method    = m.get("method", "pearson")
+                        if method not in ("pearson", "spearman", "kendall"):
+                            method = "pearson"
+                        if len(corr_cols) >= 2:
+                            n = len(corr_cols)
+                            corr_matrix = df[corr_cols].corr(method=method)
+                            fig, ax = plt.subplots(figsize=(max(8, n), max(6, n - 2)))
+                            sns.heatmap(corr_matrix, annot=True, fmt='.2f', cmap='coolwarm',
+                                        center=0, square=True, ax=ax,
+                                        cbar_kws={'label': f'{method} 相关系数'})
+                            ax.set_title(f'相关性矩阵 ({method})')
+                            plt.tight_layout()
+                            chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_correlation_heatmap.png')
+                            plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                            plt.close()
+                            chart_files.append(f'chart_{timestamp}_correlation_heatmap.png')
+                            logger.info(f"生成相关性矩阵热力图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成相关性矩阵热力图失败: {str(e)}")
+
+            # 16. 漏斗图
+            if "funnel" in chart_types:
+                m = column_mappings.get("funnel", {})
+                if not _skip("funnel", m):
+                    try:
+                        stage_col = m["stage_col"]
+                        val_col   = m["value_col"]
+                        funnel_df = df.groupby(stage_col)[val_col].sum().reset_index()
+                        funnel_df = funnel_df.sort_values(val_col, ascending=False).reset_index(drop=True)
+                        max_val   = funnel_df[val_col].max()
+                        n_stages  = len(funnel_df)
+                        fig, ax   = plt.subplots(figsize=(12, max(5, n_stages * 0.8)))
+                        cmap_f    = plt.cm.Blues_r
+                        for i, row in funnel_df.iterrows():
+                            pct   = row[val_col] / max_val
+                            left  = (1 - pct) / 2 * 100
+                            w     = pct * 100
+                            color = cmap_f(0.3 + 0.5 * i / max(n_stages - 1, 1))
+                            ax.barh(n_stages - 1 - i, w, left=left, height=0.6,
+                                    color=color, edgecolor='white', linewidth=1.5)
+                            ax.text(50, n_stages - 1 - i,
+                                    f"{row[stage_col]}  {row[val_col]:,.0f}",
+                                    ha='center', va='center', fontsize=10,
+                                    fontweight='bold', color='white')
+                        ax.set_xlim(0, 100)
+                        ax.set_yticks([])
+                        ax.set_xlabel('相对比例 (%)')
+                        ax.set_title(f'{stage_col} 漏斗图')
+                        ax.grid(axis='x', alpha=0.3)
+                        plt.tight_layout()
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_funnel.png')
+                        plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                        plt.close()
+                        chart_files.append(f'chart_{timestamp}_funnel.png')
+                        logger.info(f"生成漏斗图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成漏斗图失败: {str(e)}")
+
+            # 17. 瀑布图
+            if "waterfall" in chart_types:
+                m = column_mappings.get("waterfall", {})
+                if not _skip("waterfall", m):
+                    try:
+                        cat_col = m["category_col"]
+                        val_col = m["value_col"]
+                        wf_df   = df.groupby(cat_col)[val_col].sum().reset_index()
+                        running = 0.0
+                        bottoms: List[float] = []
+                        heights: List[float] = []
+                        colors_wf: List[str] = []
+                        for val in wf_df[val_col]:
+                            if val >= 0:
+                                bottoms.append(running)
+                                colors_wf.append('#2ecc71')
+                            else:
+                                bottoms.append(running + val)
+                                colors_wf.append('#e74c3c')
+                            heights.append(abs(val))
+                            running += val
+                        x = range(len(wf_df))
+                        fig, ax = plt.subplots(figsize=(max(10, len(wf_df)), 6))
+                        ax.bar(x, heights, bottom=bottoms, color=colors_wf,
+                               edgecolor='white', linewidth=1.5, width=0.6)
+                        for i in range(len(wf_df) - 1):
+                            y_top = bottoms[i] + heights[i]
+                            ax.plot([i + 0.3, i + 0.7], [y_top, y_top],
+                                    color='#555555', linewidth=1, linestyle='--')
+                        ax.set_xticks(list(x))
+                        ax.set_xticklabels(wf_df[cat_col], rotation=45, ha='right')
+                        ax.set_ylabel(val_col)
+                        ax.set_title(f'{val_col} 瀑布图')
+                        ax.axhline(0, color='black', linewidth=0.8)
+                        ax.grid(axis='y', alpha=0.3)
+                        plt.tight_layout()
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_waterfall.png')
+                        plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                        plt.close()
+                        chart_files.append(f'chart_{timestamp}_waterfall.png')
+                        logger.info(f"生成瀑布图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成瀑布图失败: {str(e)}")
+
+            # 18. 子弹图
+            if "bullet" in chart_types:
+                m = column_mappings.get("bullet", {})
+                if not _skip("bullet", m):
+                    try:
+                        cat_col    = m["category_col"]
+                        actual_col = m["actual_col"]
+                        target_col = m["target_col"]
+                        bullet_df  = df.groupby(cat_col)[[actual_col, target_col]].mean().reset_index()
+                        n          = len(bullet_df)
+                        max_val    = max(bullet_df[actual_col].max(), bullet_df[target_col].max()) * 1.2
+                        y_pos      = list(range(n))
+                        fig, ax    = plt.subplots(figsize=(12, max(4, n * 0.8)))
+                        ax.barh(y_pos, [max_val] * n, color='#e8e8e8', height=0.6, zorder=1)
+                        ax.barh(y_pos, bullet_df[actual_col].tolist(), color='#4C72B0',
+                                height=0.35, zorder=2)
+                        for i, row in bullet_df.iterrows():
+                            ax.vlines(row[target_col], i - 0.35, i + 0.35,
+                                      colors='#e74c3c', linewidth=3, zorder=3)
+                        ax.set_yticks(y_pos)
+                        ax.set_yticklabels(bullet_df[cat_col].tolist())
+                        ax.set_xlim(0, max_val)
+                        ax.set_xlabel(actual_col)
+                        ax.set_title(f'{actual_col} vs 目标值 ({target_col}) 子弹图')
+                        ax.grid(axis='x', alpha=0.3, zorder=0)
+                        from matplotlib.lines import Line2D
+                        legend_elements = [
+                            plt.Rectangle((0, 0), 1, 1, color='#4C72B0', label=actual_col),
+                            Line2D([0], [0], color='#e74c3c', linewidth=3, label=target_col),
+                        ]
+                        ax.legend(handles=legend_elements, loc='lower right')
+                        plt.tight_layout()
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_bullet.png')
+                        plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                        plt.close()
+                        chart_files.append(f'chart_{timestamp}_bullet.png')
+                        logger.info(f"生成子弹图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成子弹图失败: {str(e)}")
+
+            # 19. 仪表盘图（半圆甜甜圈）
+            if "gauge" in chart_types:
+                m = column_mappings.get("gauge", {})
+                if not _skip("gauge", m):
+                    try:
+                        val_col = m["value_col"]
+                        tgt_col = m.get("target_col")
+                        cat_col = m.get("category_col")
+
+                        def _draw_gauge(gax, value, target, title, vmin, vmax):
+                            pct = max(0.0, min(1.0, (value - vmin) / max(vmax - vmin, 1e-9)))
+                            sizes  = [pct, 1.0 - pct, 1.0]
+                            colors_g = ['#4C72B0', '#e0e0e0', '#FFFFFF']
+                            wedges, _ = gax.pie(sizes, colors=colors_g, startangle=180,
+                                                counterclock=False,
+                                                wedgeprops=dict(width=0.35, edgecolor='white'))
+                            wedges[2].set_visible(False)
+                            gax.text(0, -0.05, f"{value:.1f}", ha='center', va='center',
+                                     fontsize=18, fontweight='bold', color='#333333')
+                            if target is not None:
+                                gax.text(0, -0.28, f"目标: {target:.1f}",
+                                         ha='center', va='center', fontsize=9, color='#e74c3c')
+                            gax.text(0, 0.55, title, ha='center', va='center', fontsize=10)
+                            gax.set_xlim(-1.2, 1.2)
+                            gax.set_ylim(-0.6, 1.1)
+
+                        vmin_g = df[val_col].min()
+                        vmax_g = df[val_col].max() * 1.1
+                        if cat_col and cat_col in df.columns:
+                            cats  = df[cat_col].dropna().unique()[:6]
+                            ncols = min(3, len(cats))
+                            nrows = (len(cats) + ncols - 1) // ncols
+                            fig, axes = plt.subplots(nrows, ncols,
+                                                     figsize=(5 * ncols, 4 * nrows))
+                            axes_flat = np.array(axes).flatten() if len(cats) > 1 else [axes]
+                            for i, cat in enumerate(cats):
+                                sub = df[df[cat_col] == cat]
+                                val = sub[val_col].mean()
+                                tgt = sub[tgt_col].mean() if tgt_col and tgt_col in df.columns else None
+                                _draw_gauge(axes_flat[i], val, tgt, str(cat), vmin_g, vmax_g)
+                            for j in range(len(cats), len(axes_flat)):
+                                axes_flat[j].set_visible(False)
+                        else:
+                            val = df[val_col].mean()
+                            tgt = df[tgt_col].mean() if tgt_col and tgt_col in df.columns else None
+                            fig, ax = plt.subplots(figsize=(6, 5))
+                            _draw_gauge(ax, val, tgt, val_col, vmin_g, vmax_g)
+                        plt.suptitle(f'{val_col} 仪表盘', y=1.02)
+                        plt.tight_layout()
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_gauge.png')
+                        plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                        plt.close()
+                        chart_files.append(f'chart_{timestamp}_gauge.png')
+                        logger.info(f"生成仪表盘图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成仪表盘图失败: {str(e)}")
+
+            # 20. 旭日图（两级嵌套环形图）
+            if "sunburst" in chart_types:
+                m = column_mappings.get("sunburst", {})
+                if not _skip("sunburst", m):
+                    try:
+                        path_cols = m["path_cols"]
+                        val_col   = m["value_col"]
+                        if len(path_cols) >= 2:
+                            outer_col, inner_col = path_cols[0], path_cols[1]
+                            inner_data   = df.groupby(outer_col)[val_col].sum()
+                            outer_data   = df.groupby([outer_col, inner_col])[val_col].sum()
+                            n_inner      = len(inner_data)
+                            inner_colors = plt.cm.tab10(np.linspace(0, 1, n_inner))
+                            outer_colors = []
+                            for i, (cat, _) in enumerate(inner_data.items()):
+                                sub = outer_data.get(cat, pd.Series(dtype=float))
+                                n_sub = len(sub) if hasattr(sub, '__len__') else 1
+                                for j in range(n_sub):
+                                    c = list(inner_colors[i])
+                                    c[3] = 0.5 + 0.4 * j / max(n_sub - 1, 1)
+                                    outer_colors.append(c)
+                            fig, ax = plt.subplots(figsize=(10, 10))
+                            ax.pie(inner_data.values, labels=inner_data.index,
+                                   colors=inner_colors, radius=0.6,
+                                   wedgeprops=dict(width=0.35, edgecolor='white'),
+                                   textprops={'fontsize': 11})
+                            outer_vals   = [v for v in outer_data.values]
+                            outer_labels = [str(k[1]) for k in outer_data.index]
+                            ax.pie(outer_vals, labels=outer_labels,
+                                   colors=outer_colors, radius=1.0,
+                                   wedgeprops=dict(width=0.35, edgecolor='white'),
+                                   textprops={'fontsize': 8}, labeldistance=1.05)
+                            ax.set_title(f'{outer_col} / {inner_col} 旭日图', pad=20)
+                            plt.tight_layout()
+                            chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_sunburst.png')
+                            plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                            plt.close()
+                            chart_files.append(f'chart_{timestamp}_sunburst.png')
+                            logger.info(f"生成旭日图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成旭日图失败: {str(e)}")
+
+            # 21. 桑基图（双列节点 + 流量多边形）
+            if "sankey" in chart_types:
+                m = column_mappings.get("sankey", {})
+                if not _skip("sankey", m):
+                    try:
+                        src_col = m["source_col"]
+                        tgt_col = m["target_col"]
+                        val_col = m["value_col"]
+                        flows   = df.groupby([src_col, tgt_col])[val_col].sum().reset_index()
+                        flows   = flows.nlargest(30, val_col)
+                        sources = flows.groupby(src_col)[val_col].sum().sort_values(ascending=False)
+                        targets = flows.groupby(tgt_col)[val_col].sum().sort_values(ascending=False)
+                        total   = max(sources.sum(), 1e-9)
+
+                        def _node_pos(series):
+                            pos, offset = {}, 0.0
+                            for name, val in series.items():
+                                h = val / total
+                                pos[name] = (offset, h)
+                                offset += h + 0.015
+                            return pos
+
+                        src_pos = _node_pos(sources)
+                        tgt_pos = _node_pos(targets)
+                        cmap_s  = plt.cm.tab20
+                        src_keys = list(src_pos.keys())
+
+                        fig, ax = plt.subplots(figsize=(14, max(8, max(len(sources), len(targets)))))
+                        for i, (src, (y, h)) in enumerate(src_pos.items()):
+                            color = cmap_s(i / max(len(src_pos), 1))
+                            ax.barh(y + h / 2, 0.07, height=h, left=0.0,
+                                    color=color, align='center', zorder=3)
+                            ax.text(-0.01, y + h / 2, str(src), ha='right', va='center', fontsize=9)
+                        for tgt, (y, h) in tgt_pos.items():
+                            ax.barh(y + h / 2, 0.07, height=h, left=0.93,
+                                    color='#aaaaaa', align='center', zorder=3)
+                            ax.text(1.01, y + h / 2, str(tgt), ha='left', va='center', fontsize=9)
+
+                        from matplotlib.patches import Polygon as MplPolygon
+                        src_off = {k: v[0] for k, v in src_pos.items()}
+                        tgt_off = {k: v[0] for k, v in tgt_pos.items()}
+                        for _, row in flows.sort_values(val_col, ascending=False).iterrows():
+                            src, tgt, val = row[src_col], row[tgt_col], row[val_col]
+                            if src not in src_pos or tgt not in tgt_pos:
+                                continue
+                            h    = val / total
+                            y0s  = src_off[src]
+                            y1s  = tgt_off[tgt]
+                            y0e, y1e = y0s + h, y1s + h
+                            src_off[src] += h
+                            tgt_off[tgt] += h
+                            idx   = src_keys.index(src)
+                            c     = list(cmap_s(idx / max(len(src_keys), 1)))
+                            c[3]  = 0.4
+                            poly  = MplPolygon(
+                                [(0.07, y0e), (0.07, y0s), (0.93, y1s), (0.93, y1e)],
+                                closed=True, facecolor=c, edgecolor='none', zorder=1
+                            )
+                            ax.add_patch(poly)
+
+                        last_src = list(src_pos.values())[-1]
+                        last_tgt = list(tgt_pos.values())[-1]
+                        ymax = max(last_src[0] + last_src[1], last_tgt[0] + last_tgt[1]) + 0.05
+                        ax.set_xlim(-0.2, 1.2)
+                        ax.set_ylim(-0.05, ymax)
+                        ax.axis('off')
+                        ax.set_title(f'{src_col} → {tgt_col} 桑基图', pad=15)
+                        plt.tight_layout()
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_sankey.png')
+                        plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                        plt.close()
+                        chart_files.append(f'chart_{timestamp}_sankey.png')
+                        logger.info(f"生成桑基图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成桑基图失败: {str(e)}")
+
+            # 22. 地理分布图（以省份条形图代替，matplotlib 无内置中国地图）
+            if "choropleth" in chart_types:
+                m = column_mappings.get("choropleth", {})
+                if not _skip("choropleth", m):
+                    try:
+                        province_col = m["province_col"]
+                        val_col      = m["value_col"]
+                        geo_df = df.groupby(province_col)[val_col].sum().sort_values(ascending=True)
+                        n      = len(geo_df)
+                        fig, ax = plt.subplots(figsize=(12, max(6, n * 0.4)))
+                        colors_c = plt.cm.YlOrRd(np.linspace(0.3, 0.9, n))
+                        ax.barh(range(n), geo_df.values, color=colors_c,
+                                edgecolor='white', linewidth=0.5)
+                        ax.set_yticks(range(n))
+                        ax.set_yticklabels(geo_df.index)
+                        ax.set_xlabel(val_col)
+                        ax.set_title(f'{province_col} - {val_col} 地区分布')
+                        ax.grid(axis='x', alpha=0.3)
+                        plt.tight_layout()
+                        chart_path = os.path.join(self.charts_path, f'chart_{timestamp}_choropleth.png')
+                        plt.savefig(chart_path, dpi=100, bbox_inches='tight')
+                        plt.close()
+                        chart_files.append(f'chart_{timestamp}_choropleth.png')
+                        logger.info(f"生成地区分布图: {chart_path}")
+                    except Exception as e:
+                        logger.warning(f"生成地区分布图失败: {str(e)}")
+
+            logger.info(f"共生成 {len(chart_files)} 个图表")
+            return chart_files
+
+        except Exception as e:
+            logger.error(f"图表生成失败: {str(e)}")
+            return chart_files
+    
+    # ── create_table_*() 独立渲染方法（与 TABLE_RENDER_SPEC 字段名一一对应）────
+
+    def create_table_basic_stats(self, df: pd.DataFrame,
+                                  value_cols: List[str]) -> pd.DataFrame:
+        return df[value_cols].describe()
+
+    def create_table_crosstab(self, df: pd.DataFrame,
+                               row_col: str, col_col: str,
+                               value_col: Optional[str] = None) -> pd.DataFrame:
+        if value_col:
+            return pd.crosstab(df[row_col], df[col_col],
+                               values=df[value_col], aggfunc='sum')
+        return pd.crosstab(df[row_col], df[col_col])
+
+    def create_table_pivot(self, df: pd.DataFrame,
+                            index_col: str, value_cols: List[str],
+                            columns_col: Optional[str] = None,
+                            agg_func: str = "mean") -> pd.DataFrame:
+        return df.pivot_table(index=index_col, columns=columns_col,
+                              values=value_cols, aggfunc=agg_func)
+
+    def create_table_groupby(self, df: pd.DataFrame,
+                              group_col: str, value_cols: List[str],
+                              agg_funcs: Optional[List[str]] = None) -> pd.DataFrame:
+        funcs = agg_funcs or ["sum", "mean", "count"]
+        return df.groupby(group_col)[value_cols].agg(funcs)
+
+    def create_table_sorted(self, df: pd.DataFrame,
+                             sort_col: str,
+                             ascending: bool = False,
+                             top_n: int = 20) -> pd.DataFrame:
+        return df.sort_values(by=sort_col, ascending=ascending).head(top_n)
+
+    def create_table_correlation(self, df: pd.DataFrame,
+                                  value_cols: List[str],
+                                  method: str = "pearson") -> pd.DataFrame:
+        return df[value_cols].corr(method=method)
+
+    def create_table_comparison(self, df: pd.DataFrame,
+                                 value_cols: List[str]) -> pd.DataFrame:
+        return df[value_cols].agg(["mean", "median", "std", "min", "max"])
+
+    def create_table_trend(self, df: pd.DataFrame,
+                            value_cols: List[str],
+                            time_col: Optional[str] = None,
+                            top_n: int = 20) -> pd.DataFrame:
+        result = df.sort_values(by=time_col) if time_col else df
+        cols = ([time_col] if time_col else []) + value_cols
+        return result[cols].head(top_n)
+
+    def generate_tables(self, df: pd.DataFrame,
+                         table_types: Optional[List[str]] = None,
+                         column_mappings: Optional[Dict[str, Any]] = None) -> List[str]:
+        """
+        根据数据生成表格并保存为 Excel 文件。
+
+        列角色映射由 _generate_table_config() 提前生成，此处直接解包 kwargs
+        调用对应 create_table_*() 方法，无需 if/elif 分支。
+
+        Args:
+            df: pandas DataFrame
+            table_types: 需要生成的表格类型列表
+            column_mappings: 各表格类型的列映射字典（来自 _generate_table_config）
+
+        Returns:
+            生成的表格文件列表（仅文件名）
+        """
+        tables: List[str] = []
+        if not table_types:
+            logger.info("没有需要生成的表格")
+            return tables
+
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        for tt in table_types:
+            create_fn = getattr(self, f"create_table_{tt}", None)
+            if create_fn is None:
+                logger.warning(f"未知表格类型: {tt}")
+                continue
+            m = (column_mappings or {}).get(tt, {})
+            if m.get("status") != "ok":
+                logger.info(f"跳过表格 {tt}: {m.get('reason', '无有效配置')}")
+                continue
+            kwargs = {k: v for k, v in m.items()
+                      if k not in ("status", "reason") and v is not None}
+            try:
+                result_df = create_fn(df, **kwargs)
+                table_path = os.path.join(self.charts_path, f'table_{timestamp}_{tt}.xlsx')
+                result_df.to_excel(table_path, index=True)
+                tables.append(f'table_{timestamp}_{tt}.xlsx')
+                logger.info(f"生成{tt}表: {table_path}")
+            except Exception as e:
+                logger.warning(f"生成{tt}表失败: {str(e)}")
+
+        logger.info(f"共生成 {len(tables)} 个表格")
+        return tables
+    
+    def _generate_chart_analysis(self, query: str, df: pd.DataFrame, 
+                                  chart_files: List[str], tables: List[str],
+                                  data_summary: Dict) -> str:
+        """
+        根据生成的图表和表格，让 LLM 进行最终分析
+        
+        Args:
+            query: 用户原始查询
+            df: 数据 DataFrame
+            chart_files: 生成的图表文件列表
+            tables: 生成的表格文件列表
+            data_summary: 数据摘要
+        
+        Returns:
+            LLM 的分析结果
+        """
+        try:
+            chart_descriptions = {
+                "histogram": "直方图 - 展示数值分布情况",
+                "boxplot": "箱线图 - 展示数值分布和异常值",
+                "heatmap": "相关性热力图 - 展示特征之间的相关性",
+                "line": "折线图 - 展示数据趋势变化",
+                "bar": "条形图 - 展示分类数据对比",
+                "scatter": "散点图 - 展示两个变量之间的关系（已按分类着色）",
+                "pie": "饼图 - 展示各类别占比",
+                "binned_pie": "分箱饼图 - 展示数值分箱后的占比分布",
+                "stacked_bar": "堆叠条形图 - 展示多分类对比",
+                "grouped_bar": "分组条形图 - 展示分组对比",
+                "violin": "小提琴图 - 展示数据分布形态",
+                "kde": "核密度图 - 展示概率密度分布",
+                "area": "面积图 - 展示数据累积变化",
+                "radar": "雷达图 - 展示多维数据对比",
+                "pairplot": "配对图 - 展示多变量两两关系"
+            }
+            
+            generated_charts = []
+            for cf in chart_files:
+                for chart_type, desc in chart_descriptions.items():
+                    if chart_type in cf:
+                        generated_charts.append(f"- {desc} ({cf})")
+                        break
+            
+            generated_tables = []
+            table_descriptions = {
+                "basic_stats": "基础统计表",
+                "crosstab": "交叉表",
+                "pivot": "透视表",
+                "groupby": "分组汇总表",
+                "sorted": "排序表",
+                "correlation": "相关性表",
+                "comparison": "对比表",
+                "trend": "趋势表"
+            }
+            for tf in tables:
+                for table_type, desc in table_descriptions.items():
+                    if table_type in tf:
+                        generated_tables.append(f"- {desc} ({tf})")
+                        break
+            
+            charts_info = "\n".join(generated_charts) if generated_charts else "无"
+            tables_info = "\n".join(generated_tables) if generated_tables else "无"
+            
+            analysis_prompt = f"""你是一个专业的数据分析师。我已经根据用户的问题生成了相应的图表和表格，请结合这些内容进行深入分析。
+
+【用户问题】
+{query}
+
+【数据信息】
+- 行数: {data_summary['rows']}
+- 列数: {data_summary['columns']}
+- 列名: {', '.join(data_summary['column_names'])}
+
+【数据预览】
+{data_summary['preview']}
+
+【基本统计】
+{data_summary['basic_stats']}
+
+【已生成的图表】
+{charts_info}
+
+【已生成的表格】
+{tables_info}
+
+请提供详细的分析结果，要求：
+1. **明确告知用户**：我已经为你生成了图表和表格（具体列出名称）
+2. **数据分析**：基于数据统计信息进行分析
+3. **图表解读**：解释生成的图表能说明什么问题
+4. **关键发现**：从数据中发现的重要洞察
+5. **建议**：基于分析给出的建议
+
+注意：不要说"我无法生成图表"或"我无法创建图像"，因为图表已经生成了！
+"""
+            
+            response = self.client.chat.completions.create(
+                model="deepseek-chat",
+                messages=[
+                    {
+                        "role": "system",
+                        "content": "你是一个专业的数据分析师。图表和表格已经由系统自动生成，你的任务是分析这些内容并给出专业见解。"
+                    },
+                    {
+                        "role": "user",
+                        "content": analysis_prompt
+                    }
+                ],
+                temperature=0.7,
+                max_tokens=2000
+            )
+            
+            return response.choices[0].message.content
+        
+        except Exception as e:
+            logger.error(f"图表分析失败: {str(e)}")
+            return None
+
+    def _generate_chart_suggestions(self, query: str, df: pd.DataFrame,
+                                     chart_files: List[str], tables: List[str]) -> Dict[str, Any]:
+        """
+        生成图表优化建议
+        
+        Args:
+            query: 用户原始查询
+            df: 数据 DataFrame
+            chart_files: 生成的图表文件列表
+            tables: 生成的表格文件列表
+        
+        Returns:
+            图表优化建议
+        """
+        suggestions = {
+            "has_charts": len(chart_files) > 0,
+            "has_tables": len(tables) > 0,
+            "tips": []
+        }
+        
+        numeric_cols = df.select_dtypes(include=['number']).columns.tolist()
+        categorical_cols = df.select_dtypes(include=['object', 'category']).columns.tolist()
+        
+        if not chart_files and not tables:
+            suggestions["tips"].append({
+                "type": "no_output",
+                "message": "本次分析未生成图表或表格",
+                "hint": "可以尝试更明确的指令，如：\n"
+                       "- '生成柱状图展示各区域销售额'\n"
+                       "- '画一个散点图分析收入与支出的关系'\n"
+                       "- '生成饼图展示各产品占比'"
+            })
+        
+        if len(numeric_cols) >= 2 and not any("scatter" in cf for cf in chart_files):
+            suggestions["tips"].append({
+                "type": "scatter_suggestion",
+                "message": f"数据包含多个数值列 ({', '.join(numeric_cols[:3])})，可以尝试生成散点图分析变量关系",
+                "hint": "尝试：'生成散点图分析 X 和 Y 的关系'"
+            })
+        
+        if categorical_cols and numeric_cols and not any("bar" in cf for cf in chart_files):
+            suggestions["tips"].append({
+                "type": "bar_suggestion", 
+                "message": f"数据包含分类列 ({', '.join(categorical_cols[:2])})，可以尝试生成条形图对比各类别",
+                "hint": "尝试：'生成条形图对比各类别的数值'"
+            })
+        
+        if len(numeric_cols) >= 3 and not any("heatmap" in cf for cf in chart_files):
+            suggestions["tips"].append({
+                "type": "heatmap_suggestion",
+                "message": "数据包含多个数值列，可以生成相关性热力图查看变量间关系",
+                "hint": "尝试：'生成热力图分析各变量的相关性'"
+            })
+        
+        return suggestions
+
+    def analyze(self, file_path: str, query: str,
+                domain: Optional[str] = None,
+                logic: Optional[str] = None) -> Dict[str, Any]:
+        """
+        执行数据分析
+
+        Args:
+            file_path: 数据文件路径
+            query: 用户查询/分析需求
+            domain: 业务领域（来自路由器 IntentResult.domain，可为 None）
+            logic: 分析逻辑模式（来自路由器 IntentResult.logic，可为 None）
+
+        Returns:
+            包含分析结果的字典
+        """
+        try:
+            logger.info(f"开始分析，查询: {query}, domain={domain}, logic={logic}")
+            
+            # 1. 加载数据
+            df = self.load_data(file_path)
+
+            # 1.5 数据预处理：清洗 + 衍生属性生成
+            preprocess_report = self.preprocessor.diagnose(df)
+            logger.info(f"[预处理诊断] {preprocess_report['summary']}")
+            df = self.preprocessor.prepare(df, query=query)
+
+            numeric_cols = df.select_dtypes(include=['number']).columns.tolist()
+            categorical_cols = df.select_dtypes(include=['object', 'category']).columns.tolist()
+            logger.info(f"数据特征 - 数值列: {numeric_cols}, 分类列: {categorical_cols}")
+            
+            # 2. 智能判断需要生成什么图表类型
+            chart_result = self._determine_chart_types(query, df, domain=domain, logic=logic)
+            chart_types = chart_result.get("chart_types", [])
+            binned_columns = chart_result.get("binned_columns", [])
+            logger.info(f"确定的图表类型: {chart_types}, 分箱列: {binned_columns}")
+
+            # 2.5 关键词兜底：检测用户是否要求饼图/占比/结构分析
+            pie_keywords = ['饼图', '饼状图', '占比', '结构', '比例', '分布情况', 'pie']
+            query_lower = query.lower()
+            needs_pie = any(kw in query_lower or kw in query for kw in pie_keywords)
+
+            if needs_pie and "pie" not in chart_types and "binned_pie" not in chart_types:
+                chart_types.append("pie")
+                logger.info(f"关键词检测：用户要求饼图/占比分析，自动添加饼图类型。分类列: {categorical_cols}, 数值列: {numeric_cols}")
+
+            # 2.8 生成精确列映射配置并保存为 JSON 配置文件
+            logger.info(f"[chart_config] 开始生成列映射配置，图表类型: {chart_types}")
+            chart_config = self._generate_chart_config(
+                query, df, chart_types, binned_columns, domain=domain, logic=logic
+            )
+            column_mappings = chart_config.get("column_mappings", {})
+            config_file = chart_config.get("config_file", None)
+            logger.info(f"[chart_config] 列映射配置完成，配置文件: {config_file}")
+            
+            # 3. 智能判断需要生成什么表格
+            table_types = self._determine_table_types(query, df)
+
+            # 3.5 生成精确列映射配置（类比图表的 _generate_chart_config）
+            logger.info(f"[table_config] 开始生成列映射配置，表格类型: {table_types}")
+            table_config = self._generate_table_config(query, df, table_types)
+            table_column_mappings = table_config.get("column_mappings", {})
+            table_config_file     = table_config.get("config_file", None)
+            logger.info(f"[table_config] 列映射配置完成，配置文件: {table_config_file}")
+
+            # 4. 生成图表推荐（传入 logic_pattern 偏好加分）
+            chart_recommendations = []
+            try:
+                recommendations = self.chart_recommender.recommend_charts(df, query, logic_pattern=logic)
+                chart_recommendations = [
+                    {
+                        "chart_type": r.chart_type,
+                        "score": r.score,
+                        "reason": r.reason,
+                        "suggested_columns": r.suggested_columns
+                    }
+                    for r in recommendations
+                ]
+                logger.info(f"生成图表推荐: {len(chart_recommendations)} 个")
+            except Exception as e:
+                logger.warning(f"图表推荐生成失败: {str(e)}")
+            
+            # 5. 生成交互式图表（传入 column_mappings 以使用 LLM 推断的列分配）
+            interactive_charts = {}
+            try:
+                if chart_types:
+                    logger.info(f"开始生成交互式图表，类型: {chart_types}")
+                    chart_result_data = self.interactive_chart_generator.generate_all_charts(
+                        df, chart_types, export=False, column_mappings=column_mappings
+                    )
+                    for chart_type, fig in chart_result_data.get("figures", {}).items():
+                        interactive_charts[chart_type] = self.interactive_chart_generator.figure_to_json(fig)
+                    errors = chart_result_data.get("errors", [])
+                    if errors:
+                        logger.warning(f"交互式图表生成错误: {errors}")
+                    logger.info(f"生成交互式图表: {len(interactive_charts)} 个")
+                else:
+                    logger.warning("没有图表类型需要生成")
+            except Exception as e:
+                logger.error(f"交互式图表生成失败: {str(e)}", exc_info=True)
+            
+            # 6. 生成静态图表文件（传入 column_mappings 以使用 LLM 推断的列分配）
+            logger.info(f"开始生成静态图表文件，类型: {chart_types}")
+            chart_files = self.generate_charts(df, chart_types, binned_columns, column_mappings=column_mappings)
+            logger.info(f"生成静态图表文件: {len(chart_files)} 个")
+            
+            # 7. 生成表格（传入 LLM 精确列映射）
+            tables = self.generate_tables(df, table_types, column_mappings=table_column_mappings)
+            
+            # 8. 创建数据摘要
+            data_summary = self.create_smart_dataframe(df)
+            
+            # 9. 基于生成的图表和表格，让 LLM 进行最终分析
+            result_text = self._generate_chart_analysis(query, df, chart_files, tables, data_summary)
+            
+            # 10. 如果图表分析失败，回退到基础分析
+            if not result_text:
+                analysis_prompt = f"""
+你是一个专业的数据分析师。请根据以下数据信息，回答用户的分析问题。
+
+【数据信息】
+- 行数: {data_summary['rows']}
+- 列数: {data_summary['columns']}
+- 列名: {', '.join(data_summary['column_names'])}
+- 数据类型: {json.dumps(data_summary['dtypes'], ensure_ascii=False)}
+
+【数据预览】
+{data_summary['preview']}
+
+【基本统计】
+{data_summary['basic_stats']}
+
+【用户问题】
+{query}
+
+请提供详细的分析结果，包括关键发现和建议。"""
+                
+                response = self.client.chat.completions.create(
+                    model="deepseek-chat",
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": "你是一个专业的数据分析师，能够深入分析数据并提供有价值的见解。"
+                        },
+                        {
+                            "role": "user",
+                            "content": analysis_prompt
+                        }
+                    ],
+                    temperature=0.7,
+                    max_tokens=2000
+                )
+                result_text = response.choices[0].message.content
+            
+            logger.info("分析完成")
+            
+            chart_suggestions = self._generate_chart_suggestions(query, df, chart_files, tables)
+            
+            return {
+                "status": "success",
+                "query": query,
+                "response": result_text,
+                "data_shape": f"{len(df)} 行 × {len(df.columns)} 列",
+                "columns": list(df.columns),
+                "charts_saved": self.save_charts,
+                "chart_files": chart_files,
+                "charts_path": self.charts_path,
+                "chart_config_file": config_file,
+                "table_config_file": table_config_file,
+                "tables": tables,
+                "table_types": table_types,
+                "chart_suggestions": chart_suggestions,
+                "chart_recommendations": chart_recommendations,
+                "interactive_charts": interactive_charts,
+                "preprocess_report": preprocess_report,
+                "domain": domain,
+                "logic": logic,
+            }
+        
+        except Exception as e:
+            logger.error(f"分析失败: {str(e)}")
+            return {
+                "status": "error",
+                "query": query,
+                "error": str(e),
+                "response": None,
+                "chart_files": []
+            }
+    
+    def quick_analyze(self, df: pd.DataFrame, query: str) -> Dict[str, Any]:
+        """
+        快速分析（直接使用 DataFrame，无需加载文件）
+        
+        Args:
+            df: pandas DataFrame
+            query: 用户查询
+        
+        Returns:
+            分析结果
+        """
+        try:
+            logger.info(f"快速分析，查询: {query}")
+            
+            # 创建数据摘要
+            data_summary = self.create_smart_dataframe(df)
+            
+            # 构建分析提示
+            analysis_prompt = f"""
+你是一个专业的数据分析师。请根据以下数据信息，回答用户的分析问题。
+
+【数据信息】
+- 行数: {data_summary['rows']}
+- 列数: {data_summary['columns']}
+- 列名: {', '.join(data_summary['column_names'])}
+
+【数据预览】
+{data_summary['preview']}
+
+【用户问题】
+{query}
+
+请提供清晰的分析结果。"""
+            
+            # 调用 DeepSeek API
+            response = self.client.chat.completions.create(
+                model="deepseek-chat",
+                messages=[
+                    {
+                        "role": "system",
+                        "content": "你是一个专业的数据分析师。"
+                    },
+                    {
+                        "role": "user",
+                        "content": analysis_prompt
+                    }
+                ],
+                temperature=0.7,
+                max_tokens=1000
+            )
+            
+            result_text = response.choices[0].message.content
+            
+            logger.info("快速分析完成")
+            
+            return {
+                "status": "success",
+                "query": query,
+                "response": result_text,
+                "data_shape": f"{len(df)} 行 × {len(df.columns)} 列"
+            }
+        
+        except Exception as e:
+            logger.error(f"快速分析失败: {str(e)}")
+            return {
+                "status": "error",
+                "query": query,
+                "error": str(e),
+                "response": None
+            }
+    
+    def get_data_summary(self, file_path: str) -> Dict[str, Any]:
+        """
+        获取数据摘要信息
+        
+        Args:
+            file_path: 数据文件路径
+        
+        Returns:
+            数据摘要字典
+        """
+        try:
+            df = self.load_data(file_path)
+            
+            summary = {
+                "file": file_path,
+                "rows": len(df),
+                "columns": len(df.columns),
+                "column_names": list(df.columns),
+                "dtypes": dict(df.dtypes.astype(str)),
+                "missing_values": dict(df.isnull().sum()),
+                "head": df.head(3).to_dict(orient='records')
+            }
+            
+            logger.info(f"数据摘要: {len(df)} 行, {len(df.columns)} 列")
+            return summary
+        
+        except Exception as e:
+            logger.error(f"获取数据摘要失败: {str(e)}")
+            return {"status": "error", "error": str(e)}
+
+
+# 简化使用接口
+def analyze_data(file_path: str, 
+                query: str,
+                save_charts: bool = True,
+                charts_path: str = "./data/exports/charts") -> Dict[str, Any]:
+    """
+    快速分析数据的便利函数
+    
+    Args:
+        file_path: Excel/CSV 文件路径
+        query: 分析查询
+        save_charts: 是否保存图表
+        charts_path: 图表保存路径
+    
+    Returns:
+        分析结果字典
+    """
+    engine = DataAnalysisEngine(
+        save_charts=save_charts,
+        charts_path=charts_path
+    )
+    return engine.analyze(file_path, query)
+
+
+if __name__ == "__main__":
+    # 演示和测试
+    print("=" * 60)
+    print("OpsMind 数据分析引擎 - 演示")
+    print("=" * 60)
+    
+    # 初始化引擎
+    engine = DataAnalysisEngine(
+        save_charts=True,
+        charts_path="./data/exports/charts"
+    )
+    
+    # 创建示例数据
+    print("\n1. 创建示例数据...")
+    sample_data = {
+        '日期': ['2024-01-01', '2024-01-02', '2024-01-03', '2024-01-04', '2024-01-05'],
+        '销售额': [1000, 1200, 950, 1300, 1100],
+        '访问量': [500, 620, 480, 650, 550],
+        '转化率': [0.15, 0.18, 0.12, 0.20, 0.16],
+        '渠道': ['直接', '搜索', '广告', '直接', '社交']
+    }
+    df = pd.DataFrame(sample_data)
+    
+    print("示例数据:")
+    print(df)
+    
+    # 测试快速分析
+    print("\n2. 测试快速分析...")
+    print("-" * 60)
+    
+    queries = [
+        "计算平均销售额和最高销售额",
+        "按渠道统计总销售额",
+        "计算转化率的标准差",
+    ]
+    
+    for query in queries:
+        print(f"\n查询: {query}")
+        result = engine.quick_analyze(df, query)
+        if result['status'] == 'success':
+            print(f"结果: {result['response']}")
+        else:
+            print(f"错误: {result['error']}")
+    
+    print("\n" + "=" * 60)
+    print("演示完成！")
+    print("=" * 60)
+    print("\n使用方法:")
+    print("  engine = DataAnalysisEngine()")
+    print("  result = engine.analyze('data.xlsx', '请分析销售数据')")
+    print("\n  或者使用便利函数:")
+    print("  result = analyze_data('data.xlsx', '请分析销售数据')")
