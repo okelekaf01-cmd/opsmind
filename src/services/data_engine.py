@@ -1115,16 +1115,35 @@ class DataAnalysisEngine:
                 m = column_mappings.get("line", {})
                 if not _skip("line", m):
                     try:
-                        y_cols = m["y_cols"]
-                        x_col  = m.get("x_col")
-                        fig, ax = plt.subplots(figsize=(12, 6))
-                        x_data = df[x_col] if x_col and x_col in df.columns else range(len(df))
-                        for col in y_cols:
-                            if col in df.columns:
-                                ax.plot(x_data, df[col], marker='o', label=col, linewidth=2, alpha=0.7)
-                        ax.set_title('趋势图')
-                        ax.set_xlabel(x_col if x_col else '行索引')
-                        ax.set_ylabel('数值')
+                        y_cols     = m["y_cols"]
+                        x_col      = m.get("x_col")
+                        color_col  = m.get("color_col")
+                        fig, ax    = plt.subplots(figsize=(12, 6))
+
+                        if color_col and color_col in df.columns:
+                            # 长表模式：按 color_col 分组，每组一条折线
+                            y_col  = y_cols[0] if y_cols else df.select_dtypes(include="number").columns[0]
+                            groups = df[color_col].unique()
+                            colors_line = plt.cm.tab10.colors
+                            for i, grp in enumerate(groups):
+                                sub = df[df[color_col] == grp]
+                                x_data = sub[x_col] if x_col and x_col in df.columns else range(len(sub))
+                                ax.plot(x_data, sub[y_col],
+                                        marker='o', label=str(grp),
+                                        color=colors_line[i % 10], linewidth=2, alpha=0.85)
+                            ax.set_xlabel(x_col or '索引')
+                            ax.set_ylabel(y_col)
+                            ax.set_title(f'{y_col} 趋势（按 {color_col} 分组）')
+                        else:
+                            # 宽表模式：y_cols 中每列各绘一条线
+                            x_data = df[x_col] if x_col and x_col in df.columns else range(len(df))
+                            for col in y_cols:
+                                if col in df.columns:
+                                    ax.plot(x_data, df[col], marker='o', label=col, linewidth=2, alpha=0.7)
+                            ax.set_xlabel(x_col or '行索引')
+                            ax.set_ylabel('数值')
+                            ax.set_title('趋势图')
+
                         ax.legend()
                         ax.grid(True, alpha=0.3)
                         plt.tight_layout()

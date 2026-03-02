@@ -151,8 +151,11 @@ class InteractiveChartGenerator:
         },
         "line": {
             "cond": "≥1 数值列",
-            "required": {"y_cols": "list[str] : Y轴数值列数组（1-3个）"},
-            "optional": {"x_col": "str|null : 时间/顺序列名，null=用行索引"},
+            "required": {"y_cols": "list[str] : Y轴数值列数组（宽表：1-3个各列分别绘线；长表搭配color_col时只填1个值列）"},
+            "optional": {
+                "x_col":     "str|null : 时间/顺序列名（如年份、日期），null=用行索引",
+                "color_col": "str|null : 分组列名（长表格式）—— 该列的每个唯一值绘一条折线（如省份、产品线）",
+            },
         },
         "bar": {
             "cond": "≥1 分类列 + ≥1 数值列",
@@ -628,48 +631,72 @@ class InteractiveChartGenerator:
                     title: Optional[str] = None) -> go.Figure:
         """
         创建交互式折线图
-        
+
+        支持两种数据格式：
+        - 长表（推荐）：x_col=年份, y_cols=["销售额"], color_col=省份 → 每个省份一条折线
+        - 宽表：y_cols=["省份A", "省份B", ...], x_col=年份 → 每列一条折线
+
         Args:
             df: 数据框
-            x_col: X 轴列名（可选，默认使用索引）
-            y_cols: Y 轴列名列表
-            color_col: 分组列名
+            x_col: X 轴列名（时间/顺序列，如年份、日期）
+            y_cols: Y 轴数值列列表
+            color_col: 分组列名（长表格式，该列每个唯一值绘一条线，如省份）
             title: 图表标题
-        
-        Returns:
-            Plotly Figure 对象
         """
         try:
             if y_cols is None:
-                y_cols = df.select_dtypes(include=['number']).columns.tolist()[:3]
-            
+                y_cols = df.select_dtypes(include=["number"]).columns.tolist()[:3]
+
+            title = title or "趋势折线图"
+
+            # ── 长表模式：color_col 存在时按分组列拆分，每组一条线 ────────────
+            if color_col and color_col in df.columns:
+                y_col  = y_cols[0] if y_cols else df.select_dtypes(include="number").columns[0]
+                x_data = x_col if x_col and x_col in df.columns else None
+                fig = px.line(
+                    df, x=x_data, y=y_col, color=color_col,
+                    markers=True,
+                    color_discrete_sequence=ChartTheme.OPSMIND["qualitative"],
+                )
+                fig.update_traces(line=dict(width=2), marker=dict(size=6))
+                fig.update_layout(
+                    xaxis_title=x_col or "索引",
+                    yaxis_title=y_col,
+                    legend=dict(orientation="h", yanchor="bottom", y=1.02,
+                                xanchor="right", x=1),
+                )
+                self._apply_common_layout(fig, title)
+                logger.info(f"创建折线图（长表模式）: x={x_col}, y={y_col}, color={color_col}")
+                return fig
+
+            # ── 宽表模式：y_cols 中每列各绘一条线 ───────────────────────────
             fig = go.Figure()
             colors = self._get_colors(len(y_cols))
-            
             x_data = df[x_col] if x_col and x_col in df.columns else df.index
-            
+
             for i, col in enumerate(y_cols):
+                if col not in df.columns:
+                    continue
                 fig.add_trace(go.Scatter(
                     x=x_data,
                     y=df[col],
-                    mode='lines+markers',
+                    mode="lines+markers",
                     name=col,
                     line=dict(color=colors[i], width=2),
                     marker=dict(size=6),
-                    hovertemplate=f'{col}: %{{y}}<br>索引: %{{x}}<extra></extra>',
+                    hovertemplate=f"{col}: %{{y}}<br>{x_col or '索引'}: %{{x}}<extra></extra>",
                 ))
-            
-            title = title or "趋势折线图"
+
             fig.update_layout(
-                xaxis_title=x_col if x_col else "索引",
+                xaxis_title=x_col or "索引",
                 yaxis_title="数值",
-                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+                legend=dict(orientation="h", yanchor="bottom", y=1.02,
+                            xanchor="right", x=1),
             )
-            
             self._apply_common_layout(fig, title)
-            logger.info(f"创建折线图: {y_cols}")
+            logger.info(f"创建折线图（宽表模式）: y_cols={y_cols}")
             return fig
-        
+
         except Exception as e:
             logger.error(f"创建折线图失败: {str(e)}")
             raise
@@ -3001,7 +3028,110 @@ class InteractiveChartGenerator:
                     if len(cols) >= 2:
                         fig = self.create_correlation_heatmap(df, cols, method)
 
-                # ── 已有图表类型（复用 generate_all_charts 分发逻辑）─────────
+                elif ct == "bubble":
+                    x   = _col(m, "x_col",    num_cols, 0)
+                    y   = _col(m, "y_col",    num_cols, 1)
+                    sz  = _col(m, "size_col", num_cols, 2)
+                    clr = _col(m, "color_col", cat_cols, 0)
+                    if x and y and sz and x != y:
+                        fig = self.create_bubble(df, x, y, sz, clr)
+
+                elif ct == "hexbin":
+                    x = _col(m, "x_col", num_cols, 0)
+                    y = _col(m, "y_col", num_cols, 1)
+                    gs = int(m.get("gridsize") or 20)
+                    if x and y and x != y:
+                        fig = self.create_hexbin(df, x, y, gs)
+
+                # ── COMPARISON ─────────────────────────────────────────────
+                elif ct == "polar_bar":
+                    cat = _col(m, "category_col", cat_cols, 0)
+                    val = _col(m, "value_col",    num_cols, 0)
+                    agg = m.get("agg_func", "sum")
+                    if cat and val:
+                        fig = self.create_polar_bar(df, cat, val, agg)
+
+                elif ct == "mirror_bar":
+                    cat   = _col(m, "category_col", cat_cols, 0)
+                    left  = _col(m, "left_col",     num_cols, 0)
+                    right = _col(m, "right_col",    num_cols, 1)
+                    ll    = m.get("left_label")
+                    rl    = m.get("right_label")
+                    if cat and left and right and left != right:
+                        fig = self.create_mirror_bar(df, cat, left, right, ll, rl)
+
+                # ── ACHIEVING 新增 ──────────────────────────────────────────
+                elif ct == "kpi_card":
+                    val = _col(m, "value_col",    num_cols, 0)
+                    tgt = _col(m, "target_col",   num_cols, 1)
+                    cat = _col(m, "category_col", cat_cols, 0)
+                    lbl = m.get("label")
+                    if val:
+                        fig = self.create_kpi_card(df, val, tgt, cat, lbl)
+
+                # ── COMPOSITION 新增 ────────────────────────────────────────
+                elif ct == "treemap":
+                    path = m.get("path_cols") or cat_cols[:2]
+                    val  = _col(m, "value_col", num_cols, 0)
+                    clr  = _col(m, "color_col", cat_cols, len(path))
+                    if path and val:
+                        fig = self.create_treemap(df, path, val, clr)
+
+                elif ct == "waffle":
+                    cat = _col(m, "category_col", cat_cols, 0)
+                    val = _col(m, "value_col",    num_cols, 0)
+                    agg = m.get("agg_func", "sum")
+                    if cat and val:
+                        fig = self.create_waffle(df, cat, val, agg)
+
+                # ── TREND 新增 ──────────────────────────────────────────────
+                elif ct == "candlestick":
+                    date  = _col(m, "date_col",  cat_cols, 0)
+                    open_ = _col(m, "open_col",  num_cols, 0)
+                    high  = _col(m, "high_col",  num_cols, 1)
+                    low   = _col(m, "low_col",   num_cols, 2)
+                    close = _col(m, "close_col", num_cols, 3)
+                    if date and open_ and high and low and close:
+                        fig = self.create_candlestick(df, date, open_, high, low, close)
+
+                elif ct == "step":
+                    y_cols_s = m.get("y_cols") or num_cols[:2]
+                    x_s      = _col(m, "x_col", cat_cols, 0)
+                    if y_cols_s:
+                        fig = self.create_step(df, y_cols_s, x_s)
+
+                # ── QUALITY ─────────────────────────────────────────────────
+                elif ct == "pareto":
+                    cat = _col(m, "category_col", cat_cols, 0)
+                    val = _col(m, "value_col",    num_cols, 0)
+                    agg = m.get("agg_func", "sum")
+                    if cat and val:
+                        fig = self.create_pareto(df, cat, val, agg)
+
+                elif ct == "control_chart":
+                    val = _col(m, "value_col", num_cols, 0)
+                    x   = _col(m, "x_col",     cat_cols, 0)
+                    grp = _col(m, "group_col", cat_cols, 1)
+                    sig = int(m.get("sigma") or 3)
+                    if val:
+                        fig = self.create_control_chart(df, val, x, grp, sig)
+
+                elif ct == "qqplot":
+                    val = _col(m, "value_col", num_cols, 0)
+                    grp = _col(m, "group_col", cat_cols, 0)
+                    if val:
+                        fig = self.create_qqplot(df, val, grp)
+
+                # ── PROCESS ─────────────────────────────────────────────────
+                elif ct == "gantt":
+                    task  = _col(m, "task_col",  cat_cols, 0)
+                    start = _col(m, "start_col", cat_cols, 1)
+                    end   = _col(m, "end_col",   cat_cols, 2)
+                    grp   = _col(m, "group_col", cat_cols, 3)
+                    if task and start and end:
+                        fig = self.create_gantt(df, task, start, end, grp)
+
+                # ── 未知图表类型兜底（复用 generate_all_charts 分发逻辑）───────
                 else:
                     batch = self.generate_all_charts(
                         df, [ct], export=False,
