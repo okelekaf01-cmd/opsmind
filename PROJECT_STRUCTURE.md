@@ -1,9 +1,9 @@
 # OpsMind 项目目录结构
 
 ## 项目概述
-OpsMind 是一个智能运营助手，基于 Python + Streamlit + DeepSeek LLM + MaxKB API 的技术栈，用于数据分析和智能查询。
+OpsMind 是一个智能运营助手，基于 Python + Streamlit + PandasAI + MaxKB API 的技术栈，用于数据分析和智能查询。
 
-**当前版本**: v0.4.0  
+**当前版本**: v0.5.0  
 **最后更新**: 2026-02-27  
 **项目状态**: 🚧 开发中（功能完善阶段）
 
@@ -24,17 +24,17 @@ opsmind/
 │   ├── __init__.py
 │   ├── main.py                       # ✅ Streamlit 应用入口
 │   ├── config.py                     # ✅ 配置管理模块
-│   ├── router.py                     # ✅ 三维意图识别路由器
+│   ├── router.py                     # ✅ 三维意图识别路由器（10种逻辑模式）
 │   ├── main_workflow.py              # ✅ 中枢大脑工作流
 │   │
 │   ├── services/                     # 业务逻辑层
 │   │   ├── __init__.py               # ✅ 模块导出
-│   │   ├── data_engine.py           # ✅ 数据分析引擎
+│   │   ├── data_engine.py            # ✅ 数据分析引擎（重构后）
 │   │   ├── knowledge_engine.py       # ✅ 知识库引擎
 │   │   ├── context_manager.py        # ✅ 会话上下文管理器
 │   │   ├── chart_recommender.py      # ✅ 智能图表推荐引擎
-│   │   ├── interactive_charts.py     # ✅ 交互式图表生成引擎（22种图表）
-│   │   ├── data_preprocessor.py      # ✅ 数据预处理模块 🆕
+│   │   ├── interactive_charts.py     # ✅ 交互式图表生成引擎（35+种图表）
+│   │   ├── data_preprocessor.py      # ✅ 数据预处理模块
 │   │   └── deepseek_service.py       # ⏳ 待开发
 │   │
 │   ├── utils/                        # 工具函数
@@ -70,13 +70,13 @@ opsmind/
 |------|------|------|------------|
 | **配置管理** | `config.py` | 环境变量和配置管理 | `Config`, `setup_logging()` |
 | **三维意图识别** | `router.py` | primary/domain/logic 三维分类 | `classify_query()`, `IntentResult` |
-| **数据分析** | `data_engine.py` | AI 数据分析 | `DataAnalysisEngine`, `analyze_data()` |
+| **数据分析** | `data_engine.py` | AI 数据分析（重构后） | `DataEngine`, `analyze_data()` |
 | **知识库** | `knowledge_engine.py` | MaxKB 知识库查询 | `MaxKBEngine`, `ask_knowledge_base()` |
 | **工作流** | `main_workflow.py` | 中枢大脑协调 | `OpsMindCore`, `process_query()` |
 | **上下文管理** | `context_manager.py` | 会话和上下文管理 | `ContextManager`, `SessionContext` |
 | **图表推荐** | `chart_recommender.py` | 智能图表推荐 | `ChartRecommender`, `recommend_charts()` |
-| **交互图表** | `interactive_charts.py` | 22种交互式图表 | `InteractiveChartGenerator` |
-| **数据预处理** | `data_preprocessor.py` | 数据清洗+衍生属性 🆕 | `DataPreprocessor`, `prepare()` |
+| **交互图表** | `interactive_charts.py` | 35+种交互式图表 | `InteractiveChartGenerator` |
+| **数据预处理** | `data_preprocessor.py` | 数据清洗+衍生属性 | `DataPreprocessor`, `prepare()` |
 | **数据库** | `database.py` | SQLite 持久化 | `ChatDatabase` |
 | **Web UI** | `main.py` | Streamlit 应用 | ChatGPT 风格界面 |
 
@@ -84,10 +84,8 @@ opsmind/
 
 | 模块 | 文件 | 功能 | 优先级 |
 |------|------|------|--------|
-| **LLM 图表映射** | 集成到现有模块 | 图表类型+列映射智能推断 | 🔴 高 |
 | **报表服务** | `report_service.py` | 自动报表生成 | 🟡 中 |
-| **DeepSeek 服务** | `deepseek_service.py` | LLM 直接调用封装 | 🟡 中 |
-| **认证服务** | `auth_service.py` | 用户认证授权 | 🟢 低 |
+| **DeepSeek 服务** | `deepseek_service.py` | LLM 直接调用封装 | 🟢 低 |
 
 ---
 
@@ -183,7 +181,7 @@ streamlit run src/main.py
 └─────┘ └─────┘
 ```
 
-### 数据流（升级版）
+### 数据流（v0.5.0）
 
 ```
 1. 用户查询 → 三维意图识别 (primary/domain/logic)
@@ -191,12 +189,12 @@ streamlit run src/main.py
 3. DATA 查询:
    a. 数据预处理 (diagnose → clean → generate_derived)
    b. LLM 判断图表类型 (注入 domain/logic 上下文)
-   c. LLM 推断精确列映射
-   d. 生成图表 (22种专业图表)
+   c. LLM 推断精确列映射 (配置驱动)
+   d. 生成图表 (35+种专业图表)
 4. 上下文管理 → 会话持久化 → 多轮对话支持
 ```
 
-### 三维意图识别
+### 三维意图识别（10种逻辑模式）
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
@@ -214,13 +212,57 @@ streamlit run src/main.py
 │  ├── HR      : 人力（员工/薪资/考勤/绩效）                    │
 │  └── GOVT    : 政务（审批/办事/投诉/公共服务）                │
 ├─────────────────────────────────────────────────────────────┤
-│  维度3: logic (分析逻辑)                                     │
+│  维度3: logic (分析逻辑 - 10种)                              │
 │  ├── ACHIEVING    : 进度达成（实际 vs 目标）                  │
 │  ├── COMPOSITION  : 结构占比（部分构成整体）                  │
 │  ├── FLOW         : 流转损耗（状态转移/漏斗）                 │
 │  ├── DISTRIBUTION : 分布集中（区间/离群点）                   │
 │  ├── TREND        : 趋势波动（时间维度变化）                  │
-│  └── CORRELATION  : 关联对比（变量间关系）                    │
+│  ├── CORRELATION  : 关联对比（变量间关系）                    │
+│  ├── COMPARISON   : 排名对比（横向多维比较）                  │
+│  ├── GEOSPATIAL   : 地理分布（区域/省份热力）                 │
+│  ├── QUALITY      : 工程质量（异常检测/帕累托）               │
+│  └── PROCESS      : 流程规划（进度/时序/甘特）                │
+└─────────────────────────────────────────────────────────────┘
+```
+
+### 图表分类（35+种）
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                    图表类型矩阵                              │
+├─────────────────────────────────────────────────────────────┤
+│  通用基础图表（17种）                                        │
+│  histogram / scatter / line / bar / pie / boxplot          │
+│  heatmap / violin / kde / area / stacked_area / radar      │
+│  pairplot / population_pyramid / percent_stacked_bar       │
+│                                                              │
+│  ACHIEVING 进度达成（3种）                                   │
+│  kpi_card / bullet / gauge                                  │
+│                                                              │
+│  COMPOSITION 结构演变（4种）                                 │
+│  waterfall / treemap / waffle / sunburst                    │
+│                                                              │
+│  FLOW 流转损耗（2种）                                        │
+│  sankey / funnel                                            │
+│                                                              │
+│  DISTRIBUTION 分布集中（2种）                                │
+│  hexbin / choropleth                                        │
+│                                                              │
+│  CORRELATION 关联对比（2种）                                 │
+│  bubble / correlation_heatmap                               │
+│                                                              │
+│  COMPARISON 排名对比（2种）                                  │
+│  polar_bar / mirror_bar                                     │
+│                                                              │
+│  TREND 趋势波动（2种）                                       │
+│  candlestick / step                                         │
+│                                                              │
+│  QUALITY 工程质量（3种）                                     │
+│  pareto / control_chart / qqplot                            │
+│                                                              │
+│  PROCESS 流程进度（1种）                                     │
+│  gantt                                                      │
 └─────────────────────────────────────────────────────────────┘
 ```
 

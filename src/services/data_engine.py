@@ -3,6 +3,7 @@
 用于处理 Excel 数据分析、统计、图表生成等任务
 """
 
+import difflib
 import os
 import logging
 import json
@@ -372,6 +373,26 @@ class DataAnalysisEngine:
         datetime_cols    = df.select_dtypes(include=['datetime64']).columns.tolist()
         all_cols         = set(df.columns.tolist())
 
+        # ── 检测"时序候选列"：三种来源 ────────────────────────────────────────
+        # 1) pandas 已识别的 datetime64 列
+        # 2) 列名含时间关键词（年/month/date 等）
+        # 3) 整数列且值域落在年份范围 [1900, 2100]
+        _TIME_KW = {'年', '年份', 'year', 'date', '日期', '月', '月份', 'month',
+                    '季度', 'quarter', '时间', 'time', '周', 'week', '日', '期'}
+        time_like_cols: List[str] = list(datetime_cols)
+        for _col in df.columns:
+            if _col in time_like_cols:
+                continue
+            if any(kw in _col.lower() for kw in _TIME_KW):
+                time_like_cols.append(_col)
+            elif _col in numeric_cols:
+                _vals = df[_col].dropna()
+                if (len(_vals) > 0
+                        and str(_vals.dtype).startswith('int')
+                        and int(_vals.min()) >= 1900
+                        and int(_vals.max()) <= 2100):
+                    time_like_cols.append(_col)
+
         if not chart_types:
             return {"column_mappings": {}, "config_file": None}
 
@@ -383,8 +404,9 @@ class DataAnalysisEngine:
         for col in numeric_cols:
             try:
                 s = df[col].describe()
+                time_flag = "【时序列，勿用作 y 轴】" if col in time_like_cols else ""
                 numeric_ctx.append(
-                    f"  {col}: min={s['min']:.4g}, max={s['max']:.4g}, "
+                    f"  {col}{time_flag}: min={s['min']:.4g}, max={s['max']:.4g}, "
                     f"mean={s['mean']:.4g}, std={s['std']:.4g}"
                 )
             except Exception:
@@ -398,12 +420,34 @@ class DataAnalysisEngine:
             suffix = " …（已截断）" if n > 20 else ""
             cat_ctx.append(f"  {col}: {n}个唯一值 → {sample}{suffix}")
 
+        time_col_hint = (
+            "⚠️ 时序候选列（折线图/面积图/堆叠面积图/阶梯图 的 x_col 必须优先选此处）: "
+            + (", ".join(time_like_cols) if time_like_cols else "(无)")
+        )
+
+        # 高基数分类列检测（唯一值 > 30，禁止直接用作 bar/pie 主分组轴）
+        high_card_cat = {
+            col: int(df[col].nunique())
+            for col in categorical_cols
+            if df[col].nunique() > 30
+        }
+        high_card_hint = ""
+        if high_card_cat:
+            hc_items = ", ".join(f"{c}({n}个唯一值)" for c, n in high_card_cat.items())
+            high_card_hint = (
+                f"\n\n⚠️ 高基数分类列（唯一值>30，禁止直接用作 bar/pie/grouped_bar 的主分组轴；"
+                f"若必须使用请配合 top_n 参数，或改用数值列作分组依据）: {hc_items}"
+            )
+
         data_context = (
             f"数值列（共 {len(numeric_cols)} 列）:\n"
             + ("\n".join(numeric_ctx) or "  (无)") + "\n\n"
             + f"分类列（共 {len(categorical_cols)} 列）:\n"
             + ("\n".join(cat_ctx) or "  (无)") + "\n\n"
-            + f"日期时间列: " + (", ".join(datetime_cols) if datetime_cols else "(无)")
+            + f"日期时间列（pandas datetime64）: "
+            + (", ".join(datetime_cols) if datetime_cols else "(无)") + "\n\n"
+            + time_col_hint
+            + high_card_hint
         )
 
         # ── 3. 构建各图表的字段规范文本（从 CHART_RENDER_SPEC 生成）───────────
@@ -412,6 +456,8 @@ class DataAnalysisEngine:
         for ct in config_targets:
             s = CHART_RENDER_SPEC[ct]
             lines = [f"─── {ct} " + "─" * max(0, 44 - len(ct))]
+            if s.get("note"):
+                lines.append(f"  【图表语义】{s['note']}")
             lines.append(f"  绘图条件: {s.get('cond', '')}")
             # 固定必填字段（所有图表）
             if s.get("required"):
@@ -467,6 +513,7 @@ class DataAnalysisEngine:
 3. 若数据不满足绘图条件，设 "status":"skip" 并简述原因
 4. 列表字段（y_cols, numeric_cols, path_cols 等）使用 JSON 数组
 5. population_pyramid 优先选长表格式
+6. 时序图表（line / area / stacked_area / step）：x_col 必须填"时序候选列"中的列，禁止填 null 或将时序列放入 y_cols
 
 【输出格式】仅返回 JSON，不包含任何其他内容：
 {{
@@ -547,18 +594,40 @@ class DataAnalysisEngine:
 
             req_fields = base_required + one_of_required
 
-            # 检验必填字段
+            # 对必填字段做模糊列名修正（先于错误判断，尽量自愈）
+            corrected_m = dict(raw_m)
+            for field in req_fields:
+                val = corrected_m.get(field)
+                if isinstance(val, str) and field not in NON_COL_FIELDS and val not in all_cols:
+                    close = difflib.get_close_matches(val, list(all_cols), n=1, cutoff=0.7)
+                    if close:
+                        logger.warning(
+                            f"[chart_config] {ct}.{field}: '{val}' → 模糊修正为 '{close[0]}'"
+                        )
+                        corrected_m[field] = close[0]
+                elif isinstance(val, list):
+                    new_list = []
+                    for item in val:
+                        if item in all_cols:
+                            new_list.append(item)
+                        else:
+                            close = difflib.get_close_matches(item, list(all_cols), n=1, cutoff=0.7)
+                            if close:
+                                logger.warning(
+                                    f"[chart_config] {ct}.{field}[]: '{item}' → 模糊修正为 '{close[0]}'"
+                                )
+                                new_list.append(close[0])
+                    corrected_m[field] = new_list
+
+            # 检验必填字段（使用修正后的 corrected_m）
             errors: List[str] = []
             for field in req_fields:
-                val = raw_m.get(field)
+                val = corrected_m.get(field)
                 if val is None or val == "":
                     errors.append(f"缺少必填字段 '{field}'")
                 elif isinstance(val, str) and field not in NON_COL_FIELDS and val not in all_cols:
                     errors.append(f"'{field}'='{val}' 不是有效列名")
                 elif isinstance(val, list):
-                    invalid = [c for c in val if c not in all_cols]
-                    if invalid:
-                        errors.append(f"'{field}' 含无效列名 {invalid}")
                     if not val:
                         errors.append(f"'{field}' 数组为空")
 
@@ -568,9 +637,9 @@ class DataAnalysisEngine:
                 logger.warning(f"[chart_config] {ct} → skip (验证): {reason}")
                 continue
 
-            # 验证通过：清洗可选字段中的无效列名
+            # 验证通过：清洗可选字段中的无效列名（基于 corrected_m）
             clean_m: Dict[str, Any] = {"status": "ok"}
-            for k, v in raw_m.items():
+            for k, v in corrected_m.items():
                 if k in ("status", "reason"):
                     continue
                 if v is None:
@@ -581,10 +650,174 @@ class DataAnalysisEngine:
                     clean_m[k] = v if v in all_cols else None
                 else:
                     clean_m[k] = v
+            # ── 时序图表后处理：强制保证 x_col 正确 ──────────────────────────────
+            # 对 line / area / stacked_area / step：
+            #   a) y_cols 中含时序列 → 将其移至 x_col，从 y_cols 删除
+            #   b) x_col 为 None/null 且存在时序候选列 → 自动补填最优时序列
+            if ct in ("line", "area", "stacked_area", "step") and time_like_cols:
+                y_cols = clean_m.get("y_cols") or []
+
+                # a) y_cols 中混入了时序列 → 取第一个移出，赋给 x_col
+                time_in_y = [c for c in y_cols if c in time_like_cols]
+                if time_in_y:
+                    auto_x = time_in_y[0]
+                    clean_m["y_cols"] = [c for c in y_cols if c not in time_like_cols]
+                    if not clean_m.get("x_col"):
+                        clean_m["x_col"] = auto_x
+                    logger.warning(
+                        f"[chart_config] {ct}: 时序列 '{auto_x}' 误入 y_cols，"
+                        f"已移至 x_col"
+                    )
+
+                # b) x_col 仍为空 → 从候选列中选最优时序列
+                if not clean_m.get("x_col"):
+                    # 优先选 datetime64 列，其次按 time_like_cols 顺序
+                    best_x = next(
+                        (c for c in time_like_cols if c in datetime_cols),
+                        time_like_cols[0]
+                    )
+                    clean_m["x_col"] = best_x
+                    logger.warning(
+                        f"[chart_config] {ct}: x_col 为空，自动补填时序列 '{best_x}'"
+                    )
+
+                # c) 如果修正后 y_cols 为空，从剩余数值列补一列
+                if not clean_m.get("y_cols"):
+                    remaining_num = [c for c in numeric_cols
+                                     if c not in time_like_cols and c != clean_m.get("x_col")]
+                    if remaining_num:
+                        clean_m["y_cols"] = [remaining_num[0]]
+                        logger.warning(
+                            f"[chart_config] {ct}: y_cols 修正后为空，自动补填 '{remaining_num[0]}'"
+                        )
+
             validated_mappings[ct] = clean_m
             logger.info(f"[chart_config] {ct} → ok")
 
-        # ── 8. 保存配置文件 ───────────────────────────────────────────────────
+        # ── 8. 重试：对验证失败的图表，带错误原因重新请求 LLM（temperature=0）──────
+        retry_needed = {
+            ct: validated_mappings[ct].get("reason", "")
+            for ct in validated_mappings
+            if isinstance(validated_mappings[ct], dict)
+            and validated_mappings[ct].get("status") == "skip"
+            and "字段验证失败" in validated_mappings[ct].get("reason", "")
+        }
+
+        if retry_needed:
+            logger.info(f"[chart_config] 重试 {len(retry_needed)} 个验证失败图表: {list(retry_needed.keys())}")
+            retry_schema_lines = []
+            for ct in retry_needed:
+                s = CHART_RENDER_SPEC.get(ct, {})
+                lines = [f"─── {ct} ───"]
+                if s.get("required"):
+                    lines.append("  必填字段: " + ", ".join(
+                        f"{k}({v})" for k, v in s["required"].items()
+                    ))
+                if s.get("optional"):
+                    lines.append("  可选字段: " + ", ".join(s["optional"].keys()))
+                retry_schema_lines.append("\n".join(lines))
+
+            retry_prompt = f"""上次图表列映射生成有错误，请仅修正以下图表的配置。
+
+【严格可用列名（只能从中选择，不得使用其他列名）】
+数值列: {numeric_cols}
+分类列: {categorical_cols}
+时序列: {time_like_cols}
+
+【上次错误原因】
+{json.dumps(retry_needed, ensure_ascii=False, indent=2)}
+
+【需要重新配置的图表规范】
+{chr(10).join(retry_schema_lines)}
+
+【用户问题】{query}
+
+【输出格式】仅返回 JSON，不含任何说明文字：
+{{
+  "<chart_type>": {{"status":"ok", "<field>":"<列名>", ...}}
+}}"""
+            try:
+                retry_resp = self.client.chat.completions.create(
+                    model="deepseek-chat",
+                    messages=[
+                        {"role": "system", "content": "你是数据可视化配置专家，只返回JSON，不返回其他内容。"},
+                        {"role": "user", "content": retry_prompt},
+                    ],
+                    temperature=0,
+                    max_tokens=800,
+                )
+                retry_text = retry_resp.choices[0].message.content.strip()
+                if "```" in retry_text:
+                    parts = retry_text.split("```")
+                    retry_text = parts[1] if len(parts) > 1 else retry_text
+                    if retry_text.startswith("json"):
+                        retry_text = retry_text[4:]
+                    retry_text = retry_text.strip()
+                retry_output = json.loads(retry_text)
+
+                for ct, retry_m in retry_output.items():
+                    if ct not in retry_needed or retry_m.get("status") == "skip":
+                        continue
+                    spec = CHART_RENDER_SPEC.get(ct)
+                    if not spec:
+                        continue
+                    req_fields_r = list(spec.get("required", {}).keys())
+                    corrected_r = dict(retry_m)
+                    # 对重试结果也做模糊修正
+                    for field in req_fields_r:
+                        val = corrected_r.get(field)
+                        if isinstance(val, str) and field not in NON_COL_FIELDS and val not in all_cols:
+                            close = difflib.get_close_matches(val, list(all_cols), n=1, cutoff=0.7)
+                            if close:
+                                corrected_r[field] = close[0]
+                    errors_r = [
+                        f"缺少 '{f}'"
+                        for f in req_fields_r
+                        if not corrected_r.get(f) or (
+                            isinstance(corrected_r.get(f), str)
+                            and f not in NON_COL_FIELDS
+                            and corrected_r[f] not in all_cols
+                        )
+                    ]
+                    if not errors_r:
+                        clean_r: Dict[str, Any] = {"status": "ok"}
+                        for k, v in corrected_r.items():
+                            if k in ("status", "reason"):
+                                continue
+                            if isinstance(v, list):
+                                clean_r[k] = [c for c in v if c in all_cols]
+                            elif isinstance(v, str) and k not in NON_COL_FIELDS:
+                                clean_r[k] = v if v in all_cols else None
+                            else:
+                                clean_r[k] = v
+                        # 重试成功后同样做时序后处理
+                        if ct in ("line", "area", "stacked_area", "step") and time_like_cols:
+                            y_cols_r = clean_r.get("y_cols") or []
+                            time_in_y_r = [c for c in y_cols_r if c in time_like_cols]
+                            if time_in_y_r:
+                                auto_x_r = time_in_y_r[0]
+                                clean_r["y_cols"] = [c for c in y_cols_r if c not in time_like_cols]
+                                if not clean_r.get("x_col"):
+                                    clean_r["x_col"] = auto_x_r
+                            if not clean_r.get("x_col"):
+                                best_x_r = next(
+                                    (c for c in time_like_cols if c in datetime_cols),
+                                    time_like_cols[0]
+                                )
+                                clean_r["x_col"] = best_x_r
+                            if not clean_r.get("y_cols"):
+                                remaining_r = [c for c in numeric_cols
+                                               if c not in time_like_cols and c != clean_r.get("x_col")]
+                                if remaining_r:
+                                    clean_r["y_cols"] = [remaining_r[0]]
+                        validated_mappings[ct] = clean_r
+                        logger.info(f"[chart_config] {ct} → 重试成功")
+                    else:
+                        logger.warning(f"[chart_config] {ct} → 重试仍失败: {errors_r}")
+            except Exception as e:
+                logger.warning(f"[chart_config] 重试异常: {e}")
+
+        # ── 9. 保存配置文件 ───────────────────────────────────────────────────
         config_file = None
         try:
             if self.save_charts:
@@ -2506,7 +2739,8 @@ class DataAnalysisEngine:
 
     def generate_tables(self, df: pd.DataFrame,
                          table_types: Optional[List[str]] = None,
-                         column_mappings: Optional[Dict[str, Any]] = None) -> List[str]:
+                         column_mappings: Optional[Dict[str, Any]] = None
+                         ) -> tuple:
         """
         根据数据生成表格并保存为 Excel 文件。
 
@@ -2519,12 +2753,15 @@ class DataAnalysisEngine:
             column_mappings: 各表格类型的列映射字典（来自 _generate_table_config）
 
         Returns:
-            生成的表格文件列表（仅文件名）
+            (table_files, table_dfs) 元组：
+                table_files - 生成的表格文件名列表
+                table_dfs   - {table_type: DataFrame} 字典，供后续分析使用
         """
         tables: List[str] = []
+        table_dfs: Dict[str, Any] = {}
         if not table_types:
             logger.info("没有需要生成的表格")
-            return tables
+            return tables, table_dfs
 
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         for tt in table_types:
@@ -2543,125 +2780,191 @@ class DataAnalysisEngine:
                 table_path = os.path.join(self.charts_path, f'table_{timestamp}_{tt}.xlsx')
                 result_df.to_excel(table_path, index=True)
                 tables.append(f'table_{timestamp}_{tt}.xlsx')
+                table_dfs[tt] = result_df          # 保留内存中的 DataFrame
                 logger.info(f"生成{tt}表: {table_path}")
             except Exception as e:
                 logger.warning(f"生成{tt}表失败: {str(e)}")
 
         logger.info(f"共生成 {len(tables)} 个表格")
-        return tables
+        return tables, table_dfs
     
-    def _generate_chart_analysis(self, query: str, df: pd.DataFrame, 
+    def _generate_chart_analysis(self, query: str, df: pd.DataFrame,
                                   chart_files: List[str], tables: List[str],
-                                  data_summary: Dict) -> str:
+                                  data_summary: Dict,
+                                  cleaning_report: Optional[Dict] = None,
+                                  column_mappings: Optional[Dict[str, Any]] = None,
+                                  render_errors: Optional[List[str]] = None,
+                                  table_dfs: Optional[Dict[str, Any]] = None) -> str:
         """
-        根据生成的图表和表格，让 LLM 进行最终分析
-        
-        Args:
-            query: 用户原始查询
-            df: 数据 DataFrame
-            chart_files: 生成的图表文件列表
-            tables: 生成的表格文件列表
-            data_summary: 数据摘要
-        
-        Returns:
-            LLM 的分析结果
+        根据生成的图表和表格，让 LLM 进行最终分析。
+
+        LLM 能看到：
+        - 每张图表的实际列映射（x 轴 / y 轴 / 颜色分组 是哪列）
+        - 渲染时报错的图表及原因
+        - 每张表格的前 5 行真实数据
+        - 数据清洗操作摘要
+
+        因此 LLM 可以核查图表是否回答了用户问题，
+        并基于真实数字而非泛泛描述给出洞察。
         """
         try:
-            chart_descriptions = {
-                "histogram": "直方图 - 展示数值分布情况",
-                "boxplot": "箱线图 - 展示数值分布和异常值",
-                "heatmap": "相关性热力图 - 展示特征之间的相关性",
-                "line": "折线图 - 展示数据趋势变化",
-                "bar": "条形图 - 展示分类数据对比",
-                "scatter": "散点图 - 展示两个变量之间的关系（已按分类着色）",
-                "pie": "饼图 - 展示各类别占比",
-                "binned_pie": "分箱饼图 - 展示数值分箱后的占比分布",
-                "stacked_bar": "堆叠条形图 - 展示多分类对比",
-                "grouped_bar": "分组条形图 - 展示分组对比",
-                "violin": "小提琴图 - 展示数据分布形态",
-                "kde": "核密度图 - 展示概率密度分布",
-                "area": "面积图 - 展示数据累积变化",
-                "radar": "雷达图 - 展示多维数据对比",
-                "pairplot": "配对图 - 展示多变量两两关系"
+            # ── 1. 图表列映射文字描述 ──────────────────────────────────────────
+            FIELD_LABEL = {
+                "x_col": "X轴", "y_col": "Y轴", "y_cols": "Y轴(多列)",
+                "color_col": "颜色分组", "size_col": "气泡大小",
+                "category_col": "分类轴", "value_col": "数值列",
+                "group_col": "分组列", "left_col": "左侧列", "right_col": "右侧列",
+                "numeric_cols": "数值列(多列)", "path_cols": "层级路径",
+                "label_col": "标签列", "agg_func": "聚合方式",
+                "col": "分布列",
             }
-            
-            generated_charts = []
-            for cf in chart_files:
-                for chart_type, desc in chart_descriptions.items():
-                    if chart_type in cf:
-                        generated_charts.append(f"- {desc} ({cf})")
-                        break
-            
-            generated_tables = []
-            table_descriptions = {
-                "basic_stats": "基础统计表",
-                "crosstab": "交叉表",
-                "pivot": "透视表",
-                "groupby": "分组汇总表",
-                "sorted": "排序表",
-                "correlation": "相关性表",
-                "comparison": "对比表",
-                "trend": "趋势表"
+            CHART_CN = {
+                "bar": "条形图", "line": "折线图", "scatter": "散点图",
+                "pie": "饼图", "histogram": "直方图", "boxplot": "箱线图",
+                "heatmap": "热力图", "area": "面积图", "stacked_area": "堆叠面积图",
+                "violin": "小提琴图", "grouped_bar": "分组条形图",
+                "correlation_heatmap": "相关性热力图", "bubble": "气泡图",
+                "funnel": "漏斗图", "waterfall": "瀑布图", "sankey": "桑基图",
+                "treemap": "矩形树图", "sunburst": "旭日图", "radar": "雷达图",
+                "kpi_card": "KPI卡片", "gauge": "仪表盘", "bullet": "子弹图",
+                "gantt": "甘特图", "pareto": "帕累托图", "waffle": "华夫饼图",
+                "population_pyramid": "人口金字塔", "mirror_bar": "镜像条形图",
+                "step": "阶梯图", "candlestick": "蜡烛图", "polar_bar": "极坐标柱图",
+                "control_chart": "控制图", "qqplot": "Q-Q图", "hexbin": "六边形图",
+                "kde": "核密度图", "choropleth": "地图热力图",
+                "percent_stacked_bar": "百分比堆叠柱图",
             }
-            for tf in tables:
-                for table_type, desc in table_descriptions.items():
-                    if table_type in tf:
-                        generated_tables.append(f"- {desc} ({tf})")
-                        break
-            
-            charts_info = "\n".join(generated_charts) if generated_charts else "无"
-            tables_info = "\n".join(generated_tables) if generated_tables else "无"
-            
-            analysis_prompt = f"""你是一个专业的数据分析师。我已经根据用户的问题生成了相应的图表和表格，请结合这些内容进行深入分析。
+
+            mapping_lines = []
+            if column_mappings:
+                for ct, m in column_mappings.items():
+                    if not isinstance(m, dict):
+                        continue
+                    cn = CHART_CN.get(ct, ct)
+                    if m.get("status") == "skip":
+                        mapping_lines.append(
+                            f"  [跳过] {cn}（{ct}）— 配置阶段失败: {m.get('reason', '未知原因')}"
+                        )
+                    else:
+                        field_parts = []
+                        for k, v in m.items():
+                            if k in ("status", "reason") or v is None:
+                                continue
+                            label = FIELD_LABEL.get(k, k)
+                            val_str = "、".join(v) if isinstance(v, list) else str(v)
+                            field_parts.append(f"{label}={val_str}")
+                        mapping_lines.append(
+                            f"  [已生成] {cn}（{ct}）— " + (", ".join(field_parts) or "无字段信息")
+                        )
+
+            if render_errors:
+                for err in render_errors:
+                    mapping_lines.append(f"  [渲染失败] {err}")
+
+            chart_mapping_section = (
+                "\n【图表列映射（请核查是否回答了用户问题）】\n" + "\n".join(mapping_lines)
+                if mapping_lines else ""
+            )
+
+            # ── 2. 表格真实数据预览（前 5 行）──────────────────────────────────
+            table_preview_lines = []
+            if table_dfs:
+                TABLE_CN = {
+                    "basic_stats": "基础统计表", "crosstab": "交叉表",
+                    "pivot": "透视表", "groupby": "分组汇总表",
+                    "sorted": "排序表", "correlation": "相关性表",
+                    "comparison": "对比表", "trend": "趋势表",
+                }
+                for tt, tdf in table_dfs.items():
+                    if tdf is None or (hasattr(tdf, "empty") and tdf.empty):
+                        continue
+                    cn = TABLE_CN.get(tt, tt)
+                    try:
+                        preview = tdf.head(5).to_string()
+                    except Exception:
+                        preview = "(预览失败)"
+                    table_preview_lines.append(f"\n  {cn}（{tt}，前5行）:\n{preview}")
+
+            table_preview_section = (
+                "\n【表格真实数据预览】" + "".join(table_preview_lines)
+                if table_preview_lines else ""
+            )
+
+            # ── 3. 数据清洗操作摘要 ──────────────────────────────────────────
+            cleaning_summary_lines = []
+            if cleaning_report:
+                cr = cleaning_report.get("clean", {})
+                if cr.get("duplicates_dropped", 0) > 0:
+                    cleaning_summary_lines.append(f"- 删除重复行: {cr['duplicates_dropped']} 行")
+                if cr.get("type_conversions"):
+                    cleaning_summary_lines.append(f"- 类型修正: {'; '.join(cr['type_conversions'])}")
+                if cr.get("missing_filled"):
+                    cleaning_summary_lines.append(f"- 缺失值填充: {'; '.join(cr['missing_filled'])}")
+                if cr.get("columns_dropped"):
+                    cleaning_summary_lines.append(f"- 高缺失列已删除: {'; '.join(cr['columns_dropped'])}")
+                if cleaning_report.get("outliers"):
+                    cleaning_summary_lines.append(
+                        f"- 异常值处理（IQR cap）: {'; '.join(cleaning_report['outliers'])}"
+                    )
+            cleaning_section = (
+                "\n【数据清洗操作】\n" + "\n".join(cleaning_summary_lines)
+                if cleaning_summary_lines else ""
+            )
+
+            # ── 4. 组装 Prompt ────────────────────────────────────────────────
+            analysis_prompt = f"""你是一个专业的数据分析师。系统已根据用户问题生成了图表和表格，现在请你完成两项任务：
+
+**任务A（自检）**：核查图表列映射是否回答了用户的问题。若某图表的轴/分组选错了列，请直接指出。
+
+**任务B（分析）**：基于表格的真实数据，给出有数字依据的洞察，而非泛泛描述。
 
 【用户问题】
 {query}
 
-【数据信息】
-- 行数: {data_summary['rows']}
-- 列数: {data_summary['columns']}
+【数据基本信息】
+- 行数: {data_summary['rows']}，列数: {data_summary['columns']}
 - 列名: {', '.join(data_summary['column_names'])}
-
-【数据预览】
-{data_summary['preview']}
+{cleaning_section}{chart_mapping_section}{table_preview_section}
 
 【基本统计】
 {data_summary['basic_stats']}
 
-【已生成的图表】
-{charts_info}
+请按如下结构输出：
 
-【已生成的表格】
-{tables_info}
+### 图表自检
+- 对每张"已生成"图表：判断其列映射是否正确回答了用户问题（一句话即可）
+- 对"跳过"或"渲染失败"的图表：说明用户无法看到它，建议后续如何补救
 
-请提供详细的分析结果，要求：
-1. **明确告知用户**：我已经为你生成了图表和表格（具体列出名称）
-2. **数据分析**：基于数据统计信息进行分析
-3. **图表解读**：解释生成的图表能说明什么问题
-4. **关键发现**：从数据中发现的重要洞察
-5. **建议**：基于分析给出的建议
+### 数据洞察
+基于表格真实数值给出 3-5 条有数字支撑的发现（如"华东区销售额 320 万，占全国 38%"）
 
-注意：不要说"我无法生成图表"或"我无法创建图像"，因为图表已经生成了！
+### 数据质量说明
+若做过清洗/异常值处理，简要说明对结论的影响
+
+### 建议
+1-3 条针对用户问题的业务建议
+
+注意：图表已生成，不要说"我无法创建图表"；数据已知，不要使用模糊表述如"较高""有所增加"。
 """
-            
+
             response = self.client.chat.completions.create(
                 model="deepseek-chat",
                 messages=[
                     {
                         "role": "system",
-                        "content": "你是一个专业的数据分析师。图表和表格已经由系统自动生成，你的任务是分析这些内容并给出专业见解。"
+                        "content": (
+                            "你是专业数据分析师。图表列映射和表格真实数据已提供，"
+                            "请先自检列映射正确性，再基于真实数字给出洞察。"
+                        ),
                     },
-                    {
-                        "role": "user",
-                        "content": analysis_prompt
-                    }
+                    {"role": "user", "content": analysis_prompt},
                 ],
                 temperature=0.7,
-                max_tokens=2000
+                max_tokens=2000,
             )
-            
+
             return response.choices[0].message.content
-        
+
         except Exception as e:
             logger.error(f"图表分析失败: {str(e)}")
             return None
@@ -2746,7 +3049,7 @@ class DataAnalysisEngine:
             # 1.5 数据预处理：清洗 + 衍生属性生成
             preprocess_report = self.preprocessor.diagnose(df)
             logger.info(f"[预处理诊断] {preprocess_report['summary']}")
-            df = self.preprocessor.prepare(df, query=query)
+            df, cleaning_report = self.preprocessor.prepare(df, query=query)
 
             numeric_cols = df.select_dtypes(include=['number']).columns.tolist()
             categorical_cols = df.select_dtypes(include=['object', 'category']).columns.tolist()
@@ -2774,6 +3077,11 @@ class DataAnalysisEngine:
             )
             column_mappings = chart_config.get("column_mappings", {})
             config_file = chart_config.get("config_file", None)
+            # 收集跳过的图表，供 Agent 决策重试
+            failed_charts = [
+                ct for ct, m in column_mappings.items()
+                if isinstance(m, dict) and m.get("status") == "skip"
+            ]
             logger.info(f"[chart_config] 列映射配置完成，配置文件: {config_file}")
             
             # 3. 智能判断需要生成什么表格
@@ -2805,6 +3113,7 @@ class DataAnalysisEngine:
             
             # 5. 生成交互式图表（传入 column_mappings 以使用 LLM 推断的列分配）
             interactive_charts = {}
+            render_errors: List[str] = []
             try:
                 if chart_types:
                     logger.info(f"开始生成交互式图表，类型: {chart_types}")
@@ -2813,28 +3122,34 @@ class DataAnalysisEngine:
                     )
                     for chart_type, fig in chart_result_data.get("figures", {}).items():
                         interactive_charts[chart_type] = self.interactive_chart_generator.figure_to_json(fig)
-                    errors = chart_result_data.get("errors", [])
-                    if errors:
-                        logger.warning(f"交互式图表生成错误: {errors}")
+                    render_errors = chart_result_data.get("errors", [])
+                    if render_errors:
+                        logger.warning(f"交互式图表生成错误: {render_errors}")
                     logger.info(f"生成交互式图表: {len(interactive_charts)} 个")
                 else:
                     logger.warning("没有图表类型需要生成")
             except Exception as e:
                 logger.error(f"交互式图表生成失败: {str(e)}", exc_info=True)
-            
+
             # 6. 生成静态图表文件（传入 column_mappings 以使用 LLM 推断的列分配）
             logger.info(f"开始生成静态图表文件，类型: {chart_types}")
             chart_files = self.generate_charts(df, chart_types, binned_columns, column_mappings=column_mappings)
             logger.info(f"生成静态图表文件: {len(chart_files)} 个")
-            
-            # 7. 生成表格（传入 LLM 精确列映射）
-            tables = self.generate_tables(df, table_types, column_mappings=table_column_mappings)
-            
+
+            # 7. 生成表格（传入 LLM 精确列映射），同时保留内存中的 DataFrame 供分析使用
+            tables, table_dfs = self.generate_tables(df, table_types, column_mappings=table_column_mappings)
+
             # 8. 创建数据摘要
             data_summary = self.create_smart_dataframe(df)
-            
+
             # 9. 基于生成的图表和表格，让 LLM 进行最终分析
-            result_text = self._generate_chart_analysis(query, df, chart_files, tables, data_summary)
+            result_text = self._generate_chart_analysis(
+                query, df, chart_files, tables, data_summary,
+                cleaning_report=cleaning_report,
+                column_mappings=column_mappings,
+                render_errors=render_errors,
+                table_dfs=table_dfs,
+            )
             
             # 10. 如果图表分析失败，回退到基础分析
             if not result_text:
@@ -2895,7 +3210,9 @@ class DataAnalysisEngine:
                 "chart_suggestions": chart_suggestions,
                 "chart_recommendations": chart_recommendations,
                 "interactive_charts": interactive_charts,
+                "failed_charts": failed_charts,
                 "preprocess_report": preprocess_report,
+                "cleaning_report": cleaning_report,
                 "domain": domain,
                 "logic": logic,
             }

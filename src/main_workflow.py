@@ -21,6 +21,7 @@ if project_root not in sys.path:
 from src.router import get_intent, route_query, classify_query, IntentResult, Domain, LogicPattern
 from src.services import MaxKBEngine, DataAnalysisEngine
 from src.services.context_manager import ContextManager, SessionContext, get_context_manager
+from src.agent import OpsMindAgent
 
 load_dotenv()
 
@@ -78,14 +79,20 @@ class OpsMindCore:
             save_charts=True,
             charts_path=charts_path
         )
-        
+
         self.context_manager = ContextManager(db_path=db_path)
-        
+
+        self.agent = OpsMindAgent(
+            knowledge_engine=self.kb_engine,
+            data_engine=self.data_engine,
+            charts_path=charts_path
+        )
+
         self.current_state = WorkflowState.IDLE
         self.current_intent: Optional[IntentType] = None
-        self._last_intent_result: Optional[IntentResult] = None  # 最近一次三维分类结果
+        self._last_intent_result: Optional[IntentResult] = None  # 最近一次三维分类结果（保留备用）
 
-        logger.info("OpsMind 中枢大脑初始化完成（已集成上下文管理）")
+        logger.info("OpsMind 中枢大脑初始化完成（已集成上下文管理 + ReAct Agent）")
     
     @property
     def current_session_id(self) -> str:
@@ -394,66 +401,93 @@ class OpsMindCore:
     
     def process_query(self, query: str, session_id: str = None) -> Dict[str, Any]:
         """
-        处理用户查询的主流程
-        
+        处理用户查询的主流程（委托给 ReAct Agent）
+
         完整流程：
-        1. 识别意图
-        2. 根据意图路由到相应处理函数
-        3. 保存消息到会话
-        4. 返回结果
-        
+        1. 保存用户消息到会话
+        2. 获取上传文件和会话历史
+        3. 委托 OpsMindAgent.run() 执行 ReAct 循环
+        4. 保存助手回复到会话
+        5. 返回结果
+
         Args:
             query: 用户查询文本
             session_id: 会话ID，默认当前会话
-            
+
         Returns:
             处理结果字典
         """
         if session_id is None:
             session_id = self.current_session_id
-        
+
         try:
             logger.info(f"开始处理查询: {query} (会话: {session_id})")
-            
+            self.current_state = WorkflowState.PROCESSING
+
+            # 保存用户消息
             self.context_manager.add_message(
                 role="user",
                 content=query,
                 session_id=session_id
             )
-            
-            intent, route_info = self.recognize_intent(query)
-            
-            if intent == IntentType.RAG:
-                result = self._handle_rag_query(query, session_id)
-            elif intent == IntentType.DATA:
-                result = self._handle_data_query(query, session_id)
-            else:
-                raise ValueError(f"未知的意图类型: {intent}")
-            
-            if result["status"] == "success":
-                answer_content = result.get("answer") or result.get("response", "")
+
+            # 获取会话关联的文件
+            file_path = self.context_manager.get_session_file(session_id)
+
+            # 若有文件但文件已不存在，清除并提示
+            if file_path and not os.path.exists(file_path):
+                logger.warning(f"文件已丢失: {file_path}，清除会话文件记录")
+                self.context_manager.set_session_file(session_id, None)
+                file_path = None
+
+            # 获取会话历史（最近 10 条）供 Agent 使用
+            history = self.context_manager.get_messages(session_id)[-10:]
+            # 去掉刚刚添加的 user 消息（Agent 会自己拼接），避免重复
+            history = [m for m in history if not (m.get("role") == "user" and m.get("content") == query)]
+
+            # 委托 Agent 执行 ReAct 循环
+            result = self.agent.run(
+                query=query,
+                file_path=file_path,
+                session_messages=history
+            )
+
+            # 补充会话/时间信息
+            result["session_id"] = session_id
+            result.setdefault("timestamp", datetime.now().isoformat())
+
+            # 更新当前意图状态（兼容 get_status()）
+            intent_str = result.get("intent", "RAG")
+            try:
+                self.current_intent = IntentType(intent_str if intent_str in ("RAG", "DATA") else "RAG")
+            except ValueError:
+                self.current_intent = IntentType.RAG
+            self.current_state = WorkflowState.SUCCESS
+
+            # 保存助手回复到会话
+            if result.get("status") == "success":
+                answer_content = result.get("response") or result.get("answer", "")
                 self.context_manager.add_message(
                     role="assistant",
                     content=answer_content,
-                    intent=intent.value,
+                    intent=intent_str,
                     session_id=session_id,
                     metadata={
                         "sources": result.get("sources", []),
                         "charts": result.get("chart_files", []),
-                        "tables": result.get("tables", [])
+                        "tables": result.get("tables", []),
+                        "tool_calls": result.get("tool_calls_log", [])
                     }
                 )
-                
                 self.context_manager.auto_title_from_first_message(session_id)
-            
-            logger.info(f"查询处理完成，状态: {self.current_state.value}")
-            
+
+            logger.info(f"查询处理完成，intent={intent_str}, 状态: {self.current_state.value}")
             return result
-        
+
         except Exception as e:
-            logger.error(f"查询处理失败: {str(e)}")
+            logger.error(f"查询处理失败: {str(e)}", exc_info=True)
             self.current_state = WorkflowState.ERROR
-            
+
             return {
                 "status": "error",
                 "query": query,

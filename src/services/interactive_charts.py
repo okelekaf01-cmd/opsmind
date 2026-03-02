@@ -150,6 +150,7 @@ class InteractiveChartGenerator:
             },
         },
         "line": {
+            "note": "展示数值随时间（或有序序列）的变化趋势。x_col 必须是时间/序列维度（年份、日期等），y_cols 是要观察趋势的数值指标；若数据为长表（含分类列如省份），用 color_col 指定分类列，每个类别画一条线。",
             "cond": "≥1 数值列",
             "required": {"y_cols": "list[str] : Y轴数值列数组（宽表：1-3个各列分别绘线；长表搭配color_col时只填1个值列）"},
             "optional": {
@@ -158,6 +159,7 @@ class InteractiveChartGenerator:
             },
         },
         "bar": {
+            "note": "对比不同类别的数值大小。x_col 取分类维度（部门、产品、地区等），y_col 取要对比的数值指标，agg_func 决定多行同类别时的聚合方式。",
             "cond": "≥1 分类列 + ≥1 数值列",
             "required": {
                 "x_col":    "str : X轴分类列名",
@@ -167,6 +169,7 @@ class InteractiveChartGenerator:
             "optional": {},
         },
         "pie": {
+            "note": "展示各类别的占比构成，适合类别数≤8。names_col 取分类标签列，values_col 取对应的数值（扇形面积代表占比）。",
             "cond": "≥1 分类列 + ≥1 数值列",
             "required": {
                 "names_col":  "str : 饼图标签分类列名",
@@ -175,26 +178,31 @@ class InteractiveChartGenerator:
             "optional": {},
         },
         "boxplot": {
+            "note": "展示数值分布的五数摘要（最小值/Q1/中位数/Q3/最大值）及离群点。y_col 取目标数值列；若想按类别对比分布，x_col 取分类列。",
             "cond": "≥1 数值列",
             "required": {"y_col": "str : Y轴数值列名"},
-            "optional": {"x_col": "str|null : X轴分组列名"},
+            "optional": {"x_col": "str|null : X轴分组列名（按类别对比分布时填写）"},
         },
         "heatmap": {
+            "note": "展示多个数值列之间的两两相关程度（相关系数矩阵）。numeric_cols 选≥2个数值列，颜色深浅代表相关强度。",
             "cond": "≥2 数值列",
             "required": {"numeric_cols": "list[str] : 相关性分析数值列数组（≥2个）"},
             "optional": {},
         },
         "violin": {
+            "note": "类似箱线图但同时展示概率密度分布形态，适合对比多组数据的分布差异。y_col 取数值列，x_col 可选分类列进行分组对比。",
             "cond": "≥1 数值列",
             "required": {"y_col": "str : Y轴数值列名"},
-            "optional": {"x_col": "str|null : X轴分组列名"},
+            "optional": {"x_col": "str|null : X轴分组列名（按类别对比分布时填写）"},
         },
         "kde": {
+            "note": "展示一个或多个数值列的连续概率密度曲线，反映数据集中趋势和分布形态。cols 选1-3个数值列。",
             "cond": "≥1 数值列",
             "required": {"cols": "list[str] : 核密度分析数值列数组（1-3个）"},
             "optional": {},
         },
         "stacked_bar": {
+            "note": "展示各主类别中子类别的数值构成（每根柱子分段堆叠）。x_col 取主分类维度，color_col 取子分类维度（须与x_col不同），y_col 取数值列。",
             "cond": "≥2 分类列 + ≥1 数值列",
             "required": {
                 "x_col":     "str : X轴主分类列名",
@@ -204,6 +212,7 @@ class InteractiveChartGenerator:
             "optional": {"agg_func": 'str : 聚合方式 "sum"|"mean"|"count"，默认sum'},
         },
         "grouped_bar": {
+            "note": "在每个主类别旁并列展示多个子分组的数值，便于横向对比。x_col 取主类别，color_col 取分组列（须与x_col不同），y_col 取数值列。",
             "cond": "≥2 分类列 + ≥1 数值列",
             "required": {
                 "x_col":     "str : X轴主分类列名",
@@ -213,14 +222,22 @@ class InteractiveChartGenerator:
             "optional": {},
         },
         "area": {
+            "note": "展示数值随时间的趋势变化，填充面积强调量级感。x_col 必须是时间维度（年份、日期），若数据为长表（如省份/年份/值），用 color_col 指定分类列，y_cols 只填1个值列。",
             "cond": "≥1 数值列",
-            "required": {"y_cols": "list[str] : Y轴数值列数组（1-3个）"},
-            "optional": {"x_col": "str|null : 时间/顺序列名"},
+            "required": {"y_cols": "list[str] : Y轴数值列数组（宽表1-3个各列一条线；长表搭配color_col时只填1个值列）"},
+            "optional": {
+                "x_col":     "str|null : 时间/顺序列名（如年份、日期），null=用行索引",
+                "color_col": "str|null : 分组列名（长表格式）—— 该列每个唯一值绘一条面积（如省份、产品线）",
+            },
         },
         "stacked_area": {
-            "cond": "≥2 数值列",
-            "required": {"y_cols": "list[str] : Y轴数值列数组（≥2个）"},
-            "optional": {"x_col": "str|null : 时间/顺序列名"},
+            "note": "展示多个类别的数值随时间的累积演变，可同时看出总量变化与各类别贡献。x_col 必须是时间维度，color_col 区分各类别（如省份），y_cols 只填1个数值指标（长表格式）。",
+            "cond": "宽表≥2数值列，或长表(x_col + color_col + 1个值列)",
+            "required": {"y_cols": "list[str] : Y轴数值列数组（宽表≥2个；长表搭配color_col时只填1个值列）"},
+            "optional": {
+                "x_col":     "str|null : 时间/顺序列名（如年份、日期），null=用行索引",
+                "color_col": "str|null : 分组列名（长表格式）—— 该列每个唯一值绘一条堆叠面积（如省份）",
+            },
         },
         "radar": {
             "cond": "≥3 数值列",
@@ -1133,51 +1150,75 @@ class InteractiveChartGenerator:
                     df: pd.DataFrame,
                     x_col: Optional[str] = None,
                     y_cols: Optional[List[str]] = None,
+                    color_col: Optional[str] = None,
                     title: Optional[str] = None) -> go.Figure:
         """
         创建交互式面积图
-        
+
+        支持两种数据格式：
+        - 宽表：y_cols 填多个数值列，每列一条面积线
+        - 长表：y_cols 填1个值列 + color_col 填分组列，每个分组值一条面积线
+
         Args:
             df: 数据框
-            x_col: X 轴列名
+            x_col: X 轴列名（时间/顺序列）
             y_cols: Y 轴列名列表
+            color_col: 分组列名（长表格式）
             title: 图表标题
-        
+
         Returns:
             Plotly Figure 对象
         """
         try:
             if y_cols is None:
                 y_cols = df.select_dtypes(include=['number']).columns.tolist()[:3]
-            
+
             fig = go.Figure()
-            colors = self._get_colors(len(y_cols))
-            
-            x_data = df[x_col] if x_col and x_col in df.columns else df.index
-            
-            for i, col in enumerate(y_cols):
-                fig.add_trace(go.Scatter(
-                    x=x_data,
-                    y=df[col],
-                    mode='lines',
-                    name=col,
-                    line=dict(color=colors[i], width=2),
-                    fill='tozeroy',
-                    opacity=0.6,
-                ))
-            
+
+            # 长表格式：color_col 有效且只有 1 个值列
+            if color_col and color_col in df.columns and len(y_cols) == 1:
+                value_col = y_cols[0]
+                groups = df[color_col].dropna().unique()
+                colors = self._get_colors(len(groups))
+                for i, grp in enumerate(groups):
+                    sub = df[df[color_col] == grp].sort_values(x_col) if x_col and x_col in df.columns else df[df[color_col] == grp]
+                    x_data = sub[x_col] if x_col and x_col in sub.columns else sub.index
+                    fig.add_trace(go.Scatter(
+                        x=x_data,
+                        y=sub[value_col],
+                        mode='lines',
+                        name=str(grp),
+                        line=dict(color=colors[i], width=2),
+                        fill='tozeroy',
+                        opacity=0.6,
+                    ))
+            else:
+                # 宽表格式
+                colors = self._get_colors(len(y_cols))
+                x_data = df[x_col] if x_col and x_col in df.columns else df.index
+                for i, col in enumerate(y_cols):
+                    fig.add_trace(go.Scatter(
+                        x=x_data,
+                        y=df[col],
+                        mode='lines',
+                        name=col,
+                        line=dict(color=colors[i], width=2),
+                        fill='tozeroy',
+                        opacity=0.6,
+                    ))
+
             title = title or "面积图"
-            
+
             fig.update_layout(
                 xaxis_title=x_col if x_col else "索引",
                 yaxis_title="数值",
                 legend=dict(orientation="h", yanchor="bottom", y=1.02),
             )
-            
+
             self._apply_common_layout(fig, title)
-            logger.info(f"创建面积图: {y_cols}")
+            logger.info(f"创建面积图: y_cols={y_cols}, color_col={color_col}")
             return fig
-        
+
         except Exception as e:
             logger.error(f"创建面积图失败: {str(e)}")
             raise
@@ -1186,50 +1227,73 @@ class InteractiveChartGenerator:
                             df: pd.DataFrame,
                             x_col: Optional[str] = None,
                             y_cols: Optional[List[str]] = None,
+                            color_col: Optional[str] = None,
                             title: Optional[str] = None) -> go.Figure:
         """
         创建交互式堆叠面积图
-        
+
+        支持两种数据格式：
+        - 宽表：y_cols 填≥2个数值列，每列一条堆叠面积
+        - 长表：y_cols 填1个值列 + color_col 填分组列，每个分组值一条堆叠面积
+
         Args:
             df: 数据框
-            x_col: X 轴列名
+            x_col: X 轴列名（时间/顺序列）
             y_cols: Y 轴列名列表
+            color_col: 分组列名（长表格式）
             title: 图表标题
-        
+
         Returns:
             Plotly Figure 对象
         """
         try:
             if y_cols is None:
                 y_cols = df.select_dtypes(include=['number']).columns.tolist()[:4]
-            
+
             fig = go.Figure()
-            colors = self._get_colors(len(y_cols))
-            
-            x_data = df[x_col] if x_col and x_col in df.columns else df.index
-            
-            for i, col in enumerate(y_cols):
-                fig.add_trace(go.Scatter(
-                    x=x_data,
-                    y=df[col],
-                    mode='lines',
-                    name=col,
-                    line=dict(color=colors[i], width=2),
-                    stackgroup='one',
-                ))
-            
+
+            # 长表格式：color_col 有效且只有 1 个值列
+            if color_col and color_col in df.columns and len(y_cols) == 1:
+                value_col = y_cols[0]
+                groups = df[color_col].dropna().unique()
+                colors = self._get_colors(len(groups))
+                for i, grp in enumerate(groups):
+                    sub = df[df[color_col] == grp].sort_values(x_col) if x_col and x_col in df.columns else df[df[color_col] == grp]
+                    x_data = sub[x_col] if x_col and x_col in sub.columns else sub.index
+                    fig.add_trace(go.Scatter(
+                        x=x_data,
+                        y=sub[value_col],
+                        mode='lines',
+                        name=str(grp),
+                        line=dict(color=colors[i], width=2),
+                        stackgroup='one',
+                    ))
+            else:
+                # 宽表格式
+                colors = self._get_colors(len(y_cols))
+                x_data = df[x_col] if x_col and x_col in df.columns else df.index
+                for i, col in enumerate(y_cols):
+                    fig.add_trace(go.Scatter(
+                        x=x_data,
+                        y=df[col],
+                        mode='lines',
+                        name=col,
+                        line=dict(color=colors[i], width=2),
+                        stackgroup='one',
+                    ))
+
             title = title or "堆叠面积图"
-            
+
             fig.update_layout(
                 xaxis_title=x_col if x_col else "索引",
                 yaxis_title="累积数值",
                 legend=dict(orientation="h", yanchor="bottom", y=1.02),
             )
-            
+
             self._apply_common_layout(fig, title)
-            logger.info(f"创建堆叠面积图: {y_cols}")
+            logger.info(f"创建堆叠面积图: y_cols={y_cols}, color_col={color_col}")
             return fig
-        
+
         except Exception as e:
             logger.error(f"创建堆叠面积图失败: {str(e)}")
             raise

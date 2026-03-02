@@ -76,6 +76,8 @@ class DataPreprocessor:
             client: OpenAI-compatible 客户端（DeepSeek），用于 LLM 辅助功能，可为 None
         """
         self.client = client
+        # 最近一次 prepare() 的清洗操作报告（实际执行了什么动作）
+        self._cleaning_report: Dict[str, Any] = {}
 
     # ──────────────────────────────────────────────────────────────────────────
     # 1. 诊断
@@ -182,9 +184,17 @@ class DataPreprocessor:
         4. 疑似数值型的字符串列 → float
         5. 疑似日期型的字符串列 → datetime（仅对列名含日期关键词的列）
         6. 缺失值处理：> 30% 删列，≤ 30% 填充均值/众数
+
+        副作用：将操作摘要写入 self._cleaning_report["clean"]
         """
         df = df.copy()
         original_shape = df.shape
+        report: Dict[str, Any] = {
+            "duplicates_dropped": 0,
+            "type_conversions": [],
+            "missing_filled": [],
+            "columns_dropped": [],
+        }
 
         # 1. 列名标准化
         df.columns = [str(c).strip() for c in df.columns]
@@ -193,6 +203,7 @@ class DataPreprocessor:
         before = len(df)
         df = df.drop_duplicates()
         dropped = before - len(df)
+        report["duplicates_dropped"] = dropped
         if dropped > 0:
             logger.info(f"[清洗] 删除 {dropped} 行重复数据")
 
@@ -211,6 +222,7 @@ class DataPreprocessor:
             ratio = converted.notna().sum() / len(sample)
             if ratio >= NUMERIC_CONVERSION_THRESHOLD:
                 df[col] = pd.to_numeric(df[col], errors="coerce")
+                report["type_conversions"].append(f"'{col}' 转为数值型")
                 logger.info(f"[清洗] 列 '{col}' 类型修正为数值型")
 
         # 5. 字符串 → 日期 类型修正（仅针对列名含日期关键词的列）
@@ -225,6 +237,7 @@ class DataPreprocessor:
             ratio = converted.notna().sum() / len(sample)
             if ratio >= DATETIME_CONVERSION_THRESHOLD:
                 df[col] = pd.to_datetime(df[col], errors="coerce", infer_datetime_format=True)
+                report["type_conversions"].append(f"'{col}' 转为日期型")
                 logger.info(f"[清洗] 列 '{col}' 类型修正为日期型")
 
         # 6. 缺失值处理
@@ -239,25 +252,31 @@ class DataPreprocessor:
 
             if missing_rate > MISSING_DROP_THRESHOLD:
                 cols_to_drop.append(col)
+                report["columns_dropped"].append(f"'{col}'(缺失率{missing_rate:.1%})")
                 logger.warning(
                     f"[清洗] 列 '{col}' 缺失率 {missing_rate:.1%} > "
                     f"{MISSING_DROP_THRESHOLD:.0%}，将被删除"
                 )
             else:
-                # 数值列用均值，日期列用众数，其他用众数
                 if pd.api.types.is_numeric_dtype(df[col]):
                     fill_val = df[col].mean()
                     df[col] = df[col].fillna(fill_val)
+                    fill_method = f"均值({fill_val:.4g})"
                 elif pd.api.types.is_datetime64_any_dtype(df[col]):
                     mode_vals = df[col].mode()
                     fill_val = mode_vals.iloc[0] if not mode_vals.empty else pd.NaT
                     df[col] = df[col].fillna(fill_val)
+                    fill_method = "众数(日期)"
                 else:
                     mode_vals = df[col].mode()
                     if not mode_vals.empty:
                         df[col] = df[col].fillna(mode_vals.iloc[0])
+                    fill_method = f"众数('{mode_vals.iloc[0] if not mode_vals.empty else ''}'')"
 
                 if missing_rate > MISSING_FILL_THRESHOLD:
+                    report["missing_filled"].append(
+                        f"'{col}'(缺失率{missing_rate:.1%}, 填充方式:{fill_method})"
+                    )
                     logger.warning(
                         f"[清洗] 列 '{col}' 缺失率 {missing_rate:.1%}，已用填充值处理"
                     )
@@ -266,10 +285,57 @@ class DataPreprocessor:
             df = df.drop(columns=cols_to_drop)
             logger.info(f"[清洗] 删除高缺失列: {cols_to_drop}")
 
+        report["shape_before"] = f"{original_shape[0]}行×{original_shape[1]}列"
+        report["shape_after"] = f"{len(df)}行×{len(df.columns)}列"
+        self._cleaning_report["clean"] = report
+
         logger.info(
             f"[清洗] 完成：{original_shape[0]}行×{original_shape[1]}列"
             f" → {len(df)}行×{len(df.columns)}列"
         )
+        return df
+
+    def _handle_outliers(self, df: pd.DataFrame, strategy: str = "cap") -> pd.DataFrame:
+        """
+        IQR 法检测并处理数值列中的异常值。
+
+        Args:
+            df: 已经过 clean() 的 DataFrame
+            strategy: "cap" 将异常值截断到 [Q1-1.5×IQR, Q3+1.5×IQR]（默认）
+                      "drop" 删除含异常值的行
+
+        副作用：将操作摘要写入 self._cleaning_report["outliers"]
+        """
+        df = df.copy()
+        outlier_report: List[str] = []
+        numeric_cols = df.select_dtypes(include=["number"]).columns.tolist()
+
+        for col in numeric_cols:
+            series = df[col].dropna()
+            if len(series) < 4:
+                continue
+            q1, q3 = series.quantile(0.25), series.quantile(0.75)
+            iqr = q3 - q1
+            if iqr == 0:
+                continue
+            lower, upper = q1 - 1.5 * iqr, q3 + 1.5 * iqr
+            n_outliers = int(((df[col] < lower) | (df[col] > upper)).sum())
+            if n_outliers == 0:
+                continue
+
+            if strategy == "cap":
+                df[col] = df[col].clip(lower=lower, upper=upper)
+                outlier_report.append(
+                    f"'{col}': {n_outliers}个异常值已截断至 [{lower:.4g}, {upper:.4g}]"
+                )
+                logger.info(f"[异常值] 列 '{col}': {n_outliers} 个异常值截断至 [{lower:.4g}, {upper:.4g}]")
+            elif strategy == "drop":
+                mask = (df[col] >= lower) & (df[col] <= upper) | df[col].isna()
+                df = df[mask]
+                outlier_report.append(f"'{col}': 删除 {n_outliers} 行异常值")
+                logger.info(f"[异常值] 列 '{col}': 删除 {n_outliers} 行异常值")
+
+        self._cleaning_report["outliers"] = outlier_report
         return df
 
     # ──────────────────────────────────────────────────────────────────────────
@@ -516,9 +582,9 @@ class DataPreprocessor:
         df: pd.DataFrame,
         query: Optional[str] = None,
         use_llm_suggestions: bool = True,
-    ) -> pd.DataFrame:
+    ) -> tuple:
         """
-        一站式预处理：clean → suggest_derived（可选） → generate_derived。
+        一站式预处理：clean → outlier处理 → suggest_derived（可选） → generate_derived。
 
         Args:
             df: 原始 DataFrame（load_data 的直接输出）
@@ -526,20 +592,28 @@ class DataPreprocessor:
             use_llm_suggestions: 是否启用 LLM 衍生建议（默认 True，需要 client）
 
         Returns:
-            预处理后的 DataFrame（副本，不影响原始数据）
+            (df_cleaned, cleaning_report) 元组：
+                df_cleaned   - 预处理后的 DataFrame（副本，不影响原始数据）
+                cleaning_report - 记录了本次预处理所有操作的报告字典
         """
-        # 步骤 1：清洗
+        self._cleaning_report = {}
+
+        # 步骤 1：基础清洗（去重、类型修正、缺失值处理）
         df = self.clean(df)
 
-        # 步骤 2：LLM 衍生属性建议
+        # 步骤 2：异常值处理（IQR cap，不破坏数据分布）
+        df = self._handle_outliers(df, strategy="cap")
+
+        # 步骤 3：LLM 衍生属性建议
         suggestions: List[Dict] = []
         if use_llm_suggestions and self.client is not None and query:
             try:
                 suggestions = self.suggest_derived(df, query)
+                self._cleaning_report["llm_suggestions_applied"] = len(suggestions)
             except Exception as e:
                 logger.warning(f"[预处理] LLM 衍生建议失败，跳过: {e}")
 
-        # 步骤 3：生成衍生属性（自动规则 + LLM建议）
+        # 步骤 4：生成衍生属性（自动规则 + LLM建议）
         df = self.generate_derived(df, suggestions=suggestions)
 
-        return df
+        return df, dict(self._cleaning_report)
