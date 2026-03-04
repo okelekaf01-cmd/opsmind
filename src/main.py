@@ -704,6 +704,7 @@ def show_structure_ui(detection: dict, df: pd.DataFrame):
             with st.expander("👁 转换预览（前 5 行）", expanded=False):
                 try:
                     df_pv = df.copy()
+                    df_pv.columns = [str(c) for c in df_pv.columns]
                     if 0 <= header_row_val < len(df_pv):
                         new_cols_pv = [
                             str(v).strip() if pd.notna(v) else f"Col_{i}"
