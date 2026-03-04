@@ -3062,6 +3062,17 @@ class DataAnalysisEngine:
                 table_config=getattr(self, "_table_config", None),
             )
 
+            if len(df) == 0:
+                return {
+                    "status": "error",
+                    "error": (
+                        "预处理后数据为空（宽表转换可能失败）。"
+                        "请在侧边栏「表格结构配置」中确认展开列选择正确，或点击「保持原格式」后重试。"
+                    ),
+                    "data_shape": "0行",
+                    "cleaning_report": cleaning_report,
+                }
+
             numeric_cols = df.select_dtypes(include=['number']).columns.tolist()
             categorical_cols = df.select_dtypes(include=['object', 'category']).columns.tolist()
             logger.info(f"数据特征 - 数值列: {numeric_cols}, 分类列: {categorical_cols}")

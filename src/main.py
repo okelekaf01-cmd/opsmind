@@ -570,125 +570,195 @@ def render_session_list():
 
 def show_structure_ui(detection: dict, df: pd.DataFrame):
     """
-    根据宽表检测结果展示结构转换 UI。
-    - confidence > 0.8 : 高置信度，展示一键转换
-    - 0.4 <= confidence <= 0.8 : 中置信度，展示手动配置
-    - < 0.4 : 不渲染（普通表无干扰）
-    """
-    confidence = detection.get("confidence", 0.0)
-    if confidence < 0.4:
-        return
+    统一的表格结构配置 UI：行属性 + 列属性。
 
-    suggested = detection.get("suggested_config") or {}
-    year_cols     = detection.get("year_cols", [])
-    date_str_cols = detection.get("date_str_cols", [])
-    all_time_cols = year_cols + date_str_cols
-    nan_cols      = detection.get("nan_cols", [])
-    inferred      = detection.get("inferred_names", {})
-    text_cols     = detection.get("text_cols", [])
+    支持所有格式：宽表、长表、交叉表、带装饰性表头行的表格。
+    - 行属性：选择实际表头行（解决装饰性首行/单位行问题）
+    - 列属性：为每列分配角色（维度列 / 展开列 / 忽略列）
+    """
+    suggested        = detection.get("suggested_config") or {}
+    year_cols        = detection.get("year_cols", [])
+    date_str_cols    = detection.get("date_str_cols", [])
+    all_time_cols    = year_cols + date_str_cols
+    nan_cols         = detection.get("nan_cols", [])
+    inferred         = detection.get("inferred_names", {})
+    suggested_header = detection.get("suggested_header_row")  # int or None
 
     def _apply_config(cfg):
         st.session_state.table_config = cfg
         st.session_state.core.data_engine.set_table_config(cfg)
 
-    if confidence > 0.8:
-        with st.expander("📐 数据结构检测", expanded=True):
-            st.warning(f"⚠️ 检测到宽表格式（置信度 {confidence*100:.0f}%）")
-            st.caption(f"年份/时间列（{len(all_time_cols)}个）: {', '.join(str(c) for c in all_time_cols[:10])}{'…' if len(all_time_cols) > 10 else ''}")
-            if inferred:
-                for raw, inferred_name in inferred.items():
-                    n_unique = df[raw].dropna().nunique() if raw in df.columns else 0
-                    st.caption(f"维度列: {raw} → 推断为「{inferred_name}」（{n_unique} 个唯一值）")
-            if nan_cols:
-                st.caption(f"将自动删除全空列: {', '.join(nan_cols)}")
+    with st.expander("📐 表格结构配置", expanded=True):
 
-            st.divider()
+        # ─── 原始数据预览 ──────────────────────────────────────────────────
+        st.caption("原始数据预览（前 3 行）")
+        st.dataframe(df.head(3), use_container_width=True, height=130)
+
+        # ─── 行属性：表头行选择 ────────────────────────────────────────────
+        st.markdown("**行属性**")
+        header_row_val = st.number_input(
+            "实际表头所在行（-1 = 不改变；0 = 第1行为表头；1 = 第2行为表头…）",
+            min_value=-1,
+            max_value=min(4, max(0, len(df) - 1)),
+            value=int(suggested_header) if isinstance(suggested_header, int) else -1,
+            step=1,
+            key="struct_header_row",
+        )
+
+        # 动态计算有效列名（随 header_row_val 实时更新）
+        if 0 <= header_row_val < len(df):
+            eff_cols = [
+                str(v).strip() if pd.notna(v) else f"Col_{i}"
+                for i, v in enumerate(df.iloc[header_row_val])
+            ]
+            st.caption(
+                "新列名预览: "
+                + ", ".join(str(c) for c in eff_cols[:10])
+                + ("…" if len(eff_cols) > 10 else "")
+            )
+        else:
+            eff_cols = [str(c) for c in df.columns]
+
+        # ─── 列属性：角色分配 ──────────────────────────────────────────────
+        st.markdown("**列属性**")
+
+        # 根据是否改变了表头行，计算预选默认值
+        if header_row_val >= 0:
+            raw_id_default   = [eff_cols[0]] if eff_cols else []
+            raw_val_default  = eff_cols[1:] if len(eff_cols) > 1 else []
+            raw_drop_default = []
+        else:
+            raw_id_default   = suggested.get("id_vars", []) or [
+                c for c in eff_cols
+                if c not in all_time_cols and not c.startswith("Unnamed:")
+            ][:1]
+            raw_val_default  = suggested.get("value_vars", []) or all_time_cols
+            raw_drop_default = suggested.get("drop_cols", []) or nan_cols
+
+        id_default   = [c for c in raw_id_default   if c in eff_cols]
+        val_default  = [c for c in raw_val_default   if c in eff_cols]
+        drop_default = [c for c in raw_drop_default  if c in eff_cols]
+
+        # 将 header_row_val 嵌入 key，使列名改变时 multiselect 状态重置
+        suffix = f"_h{header_row_val}"
+
+        id_vars_sel = st.multiselect(
+            "维度列（行标识，保留不展开）",
+            options=eff_cols,
+            default=id_default,
+            key=f"struct_id_vars{suffix}",
+            help="区分每行唯一性的标识列，如省份、公司名、产品名",
+        )
+        remaining_for_val = [c for c in eff_cols if c not in id_vars_sel]
+        value_vars_sel = st.multiselect(
+            "展开列（转为行；留空则不做 melt）",
+            options=remaining_for_val,
+            default=[c for c in val_default if c in remaining_for_val],
+            key=f"struct_value_vars{suffix}",
+            help="需要转置展开的列，如年份列（2009, 2010…）",
+        )
+        remaining_for_drop = [
+            c for c in eff_cols if c not in id_vars_sel and c not in value_vars_sel
+        ]
+        drop_cols_sel = st.multiselect(
+            "忽略列（删除，不参与分析）",
+            options=remaining_for_drop,
+            default=[c for c in drop_default if c in remaining_for_drop],
+            key=f"struct_drop_cols{suffix}",
+            help="无意义的列，如全空列、单位说明列",
+        )
+
+        # ─── 列名设置（仅在有展开列时显示）───────────────────────────────
+        if value_vars_sel:
+            st.markdown("**列名设置**（melt 后新列的名称）")
             col_a, col_b, col_c = st.columns(3)
             with col_a:
                 var_name = st.text_input(
-                    "年份列名", value=suggested.get("var_name", "年份"),
-                    key="struct_var_name"
+                    "展开列名",
+                    value=suggested.get("var_name", "年份" if all_time_cols else "类别"),
+                    key="struct_var_name",
                 )
             with col_b:
                 value_name = st.text_input(
-                    "值列名", value=suggested.get("value_name", "值"),
-                    key="struct_value_name"
+                    "值列名",
+                    value=suggested.get("value_name", "值"),
+                    key="struct_value_name",
                 )
             with col_c:
-                id_var_raw = (suggested.get("id_vars") or [None])[0]
-                default_id_name = inferred.get(id_var_raw, id_var_raw) if id_var_raw else "类别"
-                id_name = st.text_input(
-                    "维度列名", value=default_id_name,
-                    key="struct_id_name"
+                default_rename = (
+                    inferred.get(id_vars_sel[0], id_vars_sel[0])
+                    if id_vars_sel else "类别"
                 )
+                rename_id_var = st.text_input(
+                    "维度列重命名",
+                    value=default_rename,
+                    key="struct_rename_id",
+                )
+        else:
+            var_name      = suggested.get("var_name", "年份")
+            value_name    = suggested.get("value_name", "值")
+            rename_id_var = id_vars_sel[0] if id_vars_sel else ""
 
-            btn1, btn2 = st.columns(2)
-            with btn1:
-                if st.button("✓ 自动转换", use_container_width=True, key="struct_auto_convert"):
-                    cfg = dict(suggested)
-                    cfg["var_name"]      = var_name
-                    cfg["value_name"]    = value_name
-                    cfg["rename_id_var"] = id_name
-                    _apply_config(cfg)
-                    st.success("已设置宽表转换配置，发送查询时将自动转换。")
-            with btn2:
-                if st.button("✗ 保持原格式", use_container_width=True, key="struct_keep_raw"):
-                    _apply_config({"action": "none"})
-                    st.info("已保持原始格式。")
+        # ─── 转换预览 ─────────────────────────────────────────────────────
+        if value_vars_sel or header_row_val >= 0 or drop_cols_sel:
+            with st.expander("👁 转换预览（前 5 行）", expanded=False):
+                try:
+                    df_pv = df.copy()
+                    if 0 <= header_row_val < len(df_pv):
+                        new_cols_pv = [
+                            str(v).strip() if pd.notna(v) else f"Col_{i}"
+                            for i, v in enumerate(df_pv.iloc[header_row_val])
+                        ]
+                        df_pv = df_pv.iloc[header_row_val + 1:].reset_index(drop=True)
+                        df_pv.columns = new_cols_pv
+                    drop_actual = [c for c in drop_cols_sel if c in df_pv.columns]
+                    if drop_actual:
+                        df_pv = df_pv.drop(columns=drop_actual)
+                    if value_vars_sel:
+                        act_id  = [c for c in id_vars_sel   if c in df_pv.columns]
+                        act_val = [c for c in value_vars_sel if c in df_pv.columns]
+                        if act_val:
+                            df_pv = df_pv.melt(
+                                id_vars=act_id,
+                                value_vars=act_val,
+                                var_name=var_name,
+                                value_name=value_name,
+                            )
+                            if rename_id_var and act_id and act_id[0] != rename_id_var:
+                                df_pv = df_pv.rename(columns={act_id[0]: rename_id_var})
+                    st.caption(f"结果: {df_pv.shape[0]} 行 × {df_pv.shape[1]} 列")
+                    st.dataframe(df_pv.head(5), use_container_width=True, height=150)
+                except Exception as e:
+                    st.warning(f"预览失败: {e}")
 
-            if st.session_state.table_config:
-                act = st.session_state.table_config.get("action", "none")
-                st.caption(f"当前配置: action={act}")
+        # ─── 应用按钮 ──────────────────────────────────────────────────────
+        st.divider()
+        col_apply, col_keep = st.columns(2)
+        with col_apply:
+            if st.button("✓ 应用配置", use_container_width=True, key="struct_apply"):
+                cfg = {
+                    "action":        "melt" if value_vars_sel else "none",
+                    "header_row":    int(header_row_val) if header_row_val >= 0 else None,
+                    "id_vars":       id_vars_sel,
+                    "value_vars":    value_vars_sel,
+                    "var_name":      var_name,
+                    "value_name":    value_name,
+                    "rename_id_var": rename_id_var,
+                    "drop_cols":     drop_cols_sel,
+                }
+                _apply_config(cfg)
+                st.success("配置已应用，发送查询时将自动处理。")
+        with col_keep:
+            if st.button("✗ 保持原格式", use_container_width=True, key="struct_keep"):
+                _apply_config({"action": "none"})
+                st.info("已保持原始格式。")
 
-    else:
-        # 中置信度：手动配置
-        with st.expander("📐 数据结构检测", expanded=True):
-            st.warning(f"⚠️ 可能存在宽表格式（置信度 {confidence*100:.0f}%）")
-
-            all_cols = [str(c) for c in df.columns]
-
-            id_vars_default = [c for c in all_cols if c not in all_time_cols]
-            value_vars_default = all_time_cols
-
-            id_vars_sel = st.multiselect(
-                "维度列（保留为行标识）",
-                options=all_cols,
-                default=id_vars_default[:2],
-                key="struct_id_vars"
-            )
-            value_vars_sel = st.multiselect(
-                "展开列（转为行）",
-                options=all_cols,
-                default=value_vars_default,
-                key="struct_value_vars"
-            )
-            col_a2, col_b2 = st.columns(2)
-            with col_a2:
-                var_name2  = st.text_input("时间列名", value="年份", key="struct_var_name2")
-            with col_b2:
-                value_name2 = st.text_input("值列名",  value="值",   key="struct_value_name2")
-
-            btn3, btn4 = st.columns(2)
-            with btn3:
-                if st.button("✓ 按配置转换", use_container_width=True, key="struct_manual_convert"):
-                    if id_vars_sel and value_vars_sel:
-                        cfg = {
-                            "action":        "melt",
-                            "id_vars":       id_vars_sel,
-                            "value_vars":    value_vars_sel,
-                            "var_name":      var_name2,
-                            "value_name":    value_name2,
-                            "rename_id_var": id_vars_sel[0],
-                            "drop_cols":     nan_cols,
-                        }
-                        _apply_config(cfg)
-                        st.success("已设置手动宽表转换配置。")
-                    else:
-                        st.error("请至少选择一列维度列和一列展开列。")
-            with btn4:
-                if st.button("✗ 不转换", use_container_width=True, key="struct_no_convert"):
-                    _apply_config({"action": "none"})
-                    st.info("已保持原始格式。")
+        if st.session_state.get("table_config"):
+            cur = st.session_state.table_config
+            parts = [f"action={cur.get('action', 'none')}"]
+            if cur.get("header_row") is not None:
+                parts.append(f"header_row={cur['header_row']}")
+            st.caption("当前配置: " + "，".join(parts))
 
 
 def render_sidebar():

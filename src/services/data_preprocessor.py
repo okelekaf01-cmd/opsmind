@@ -666,13 +666,23 @@ class DataPreprocessor:
                 confidence += 0.2
         confidence = min(confidence, 1.0)
 
-        needs_attention = confidence >= 0.4 or bool(unnamed_cols) or bool(nan_cols)
-
         # ── 推断 Unnamed 列语义名 ─────────────────────────────────────────
         inferred_names: Dict[str, str] = {}
         for col in unnamed_cols:
             if col in df.columns:
                 inferred_names[col] = self._infer_column_name(df[col])
+
+        # ── 检测潜在的无效表头行（说明行/单位行位于真正列名之前）────────────
+        # 判断依据：大多数列名是 "Unnamed: N"，而首行数据值看起来更像真正列名
+        suggested_header_row: Optional[int] = None
+        unnamed_ratio = sum(1 for c in df.columns if str(c).startswith("Unnamed:")) / n_cols
+        if unnamed_ratio > 0.4 and len(df) > 0:
+            row0_str_count = sum(
+                1 for v in df.iloc[0]
+                if isinstance(v, str) and v.strip() and not str(v).startswith("Unnamed:")
+            )
+            if row0_str_count / n_cols > 0.25:
+                suggested_header_row = 0  # df.iloc[0] 应作为真正的列名
 
         # ── 构建建议配置 ──────────────────────────────────────────────────
         suggested_config: Optional[Dict] = None
@@ -696,17 +706,25 @@ class DataPreprocessor:
                 "drop_cols":     nan_cols,
             }
 
+        needs_attention = (
+            confidence >= 0.4
+            or bool(unnamed_cols)
+            or bool(nan_cols)
+            or suggested_header_row is not None
+        )
+
         return {
-            "needs_attention":  needs_attention,
-            "confidence":       round(confidence, 3),
-            "format":           fmt,
-            "year_cols":        year_cols,
-            "date_str_cols":    date_str_cols,
-            "text_cols":        text_cols,
-            "nan_cols":         nan_cols,
-            "unnamed_cols":     unnamed_cols,
-            "inferred_names":   inferred_names,
-            "suggested_config": suggested_config,
+            "needs_attention":     needs_attention,
+            "confidence":          round(confidence, 3),
+            "format":              fmt,
+            "year_cols":           year_cols,
+            "date_str_cols":       date_str_cols,
+            "text_cols":           text_cols,
+            "nan_cols":            nan_cols,
+            "unnamed_cols":        unnamed_cols,
+            "inferred_names":      inferred_names,
+            "suggested_config":    suggested_config,
+            "suggested_header_row": suggested_header_row,
         }
 
     def _infer_column_name(self, series: pd.Series) -> str:
@@ -775,6 +793,8 @@ class DataPreprocessor:
             (df_out, report) 元组，report 记录了操作内容。
         """
         df = df.copy()
+        # 统一列名为字符串，避免 Excel 整数列名（2009/int64）与配置字符串不匹配
+        df.columns = [str(c) for c in df.columns]
         report: Dict[str, Any] = {"action": "none", "details": []}
 
         if config is None:
@@ -798,7 +818,21 @@ class DataPreprocessor:
         # 用户提供了配置
         action = config.get("action", "none")
 
-        # 无论 action 如何，先删除 drop_cols（全 NaN 列）
+        # ── A. 表头行校正（优先于列操作，列名变化会影响后续 drop/melt 步骤）──
+        header_row = config.get("header_row")
+        if isinstance(header_row, int) and 0 <= header_row < len(df):
+            new_cols = [
+                str(v).strip() if pd.notna(v) else f"Col_{i}"
+                for i, v in enumerate(df.iloc[header_row])
+            ]
+            df = df.iloc[header_row + 1:].reset_index(drop=True)
+            df.columns = new_cols
+            report["details"].append(
+                f"重设表头: 使用第 {header_row} 行作为列名（跳过前 {header_row + 1} 行）"
+            )
+            logger.info(f"[normalize] 表头校正: 行 {header_row} → 列名 {new_cols[:5]}...")
+
+        # ── B. 删除 drop_cols（全 NaN 列等无用列）──
         drop_cols = [c for c in config.get("drop_cols", []) if c in df.columns]
         if drop_cols:
             df = df.drop(columns=drop_cols)
