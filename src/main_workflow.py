@@ -281,9 +281,6 @@ class OpsMindCore:
             self.current_state = WorkflowState.PROCESSING
             logger.info(f"处理 RAG 查询: {query}")
             
-            llm_context = self.context_manager.build_context_for_llm(session_id)
-            logger.debug(f"上下文消息数: {len(llm_context)}")
-            
             result = self.kb_engine.ask_knowledge_base(query)
             
             self.current_state = WorkflowState.SUCCESS

@@ -14,7 +14,7 @@
 import json
 import logging
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -574,7 +574,254 @@ class DataPreprocessor:
         return []
 
     # ──────────────────────────────────────────────────────────────────────────
-    # 5. 一站式预处理
+    # 5. 宽表结构检测与归一化
+    # ──────────────────────────────────────────────────────────────────────────
+
+    # 30 省市关键词，用于推断 Unnamed 列语义
+    _PROVINCE_KEYWORDS = [
+        "北京", "天津", "上海", "重庆", "河北", "山西", "辽宁", "吉林", "黑龙江",
+        "江苏", "浙江", "安徽", "福建", "江西", "山东", "河南", "湖北", "湖南",
+        "广东", "海南", "四川", "贵州", "云南", "陕西", "甘肃", "青海", "内蒙古",
+        "广西", "西藏", "宁夏", "新疆",
+    ]
+    _DATE_STR_PATTERN = re.compile(
+        r'^\d{4}[Qq]\d$|^[Qq]\d\s?\d{4}$|^[A-Za-z]{3}-?\d{4}$'
+        r'|^\d{4}-\d{2}$|^\d{4}年\d{1,2}月$',
+        re.IGNORECASE,
+    )
+
+    def detect_structure(self, df: pd.DataFrame) -> Dict[str, Any]:
+        """
+        轻量级宽表结构检测（无 LLM 调用）。
+
+        Returns:
+            {
+                needs_attention: bool,
+                confidence:      float (0–1),
+                format:          "wide_year" | "wide_date" | "normal",
+                year_cols:       [列名],
+                date_str_cols:   [列名],
+                text_cols:       [非时间文本列名],
+                nan_cols:        [全 NaN 列名],
+                unnamed_cols:    [Unnamed: N 列名],
+                inferred_names:  {"Unnamed: 0": "省份"},
+                suggested_config: {...} | None,
+            }
+        """
+        n_cols = max(len(df.columns), 1)
+
+        # 整数年份列（列名可直接转 int，且落在 [1900, 2100]）
+        year_cols: List[str] = []
+        for col in df.columns:
+            try:
+                v = int(col)
+                if 1900 <= v <= 2100:
+                    year_cols.append(str(col))
+            except (ValueError, TypeError):
+                pass
+
+        # 日期字符串列名（"2023Q1" / "Jan-2023" 等）
+        date_str_cols: List[str] = [
+            str(col) for col in df.columns
+            if self._DATE_STR_PATTERN.match(str(col).strip())
+            and str(col) not in year_cols
+        ]
+
+        all_time_cols = year_cols + date_str_cols
+
+        # 全 NaN 列
+        nan_cols: List[str] = [str(col) for col in df.columns if df[col].isna().all()]
+
+        # Unnamed 索引列（object dtype，列名以 "Unnamed:" 开头）
+        unnamed_cols: List[str] = [
+            str(col) for col in df.columns
+            if str(col).startswith("Unnamed:") and df[col].dtype == object
+        ]
+
+        # 普通文本列（排除时间列、全 NaN 列、Unnamed 列）
+        time_col_set = set(all_time_cols)
+        nan_col_set  = set(nan_cols)
+        text_cols: List[str] = [
+            str(col) for col in df.columns
+            if str(col) not in time_col_set
+            and str(col) not in nan_col_set
+            and not str(col).startswith("Unnamed:")
+        ]
+
+        # ── 置信度计算 ──────────────────────────────────────────────────────
+        n_time = len(all_time_cols)
+        n_text_obj = sum(
+            1 for c in text_cols
+            if str(c) in df.columns and df[c].dtype == object
+        )
+        confidence = 0.0
+        if n_time >= 3:
+            time_ratio = n_time / n_cols
+            confidence += 0.5 if time_ratio > 0.7 else (0.3 if time_ratio > 0.4 else 0.1)
+            if n_text_obj == 1:
+                confidence += 0.3
+            elif n_text_obj > 1:
+                confidence += 0.1
+            if len(df) < 200:
+                confidence += 0.2
+        confidence = min(confidence, 1.0)
+
+        needs_attention = confidence >= 0.4 or bool(unnamed_cols) or bool(nan_cols)
+
+        # ── 推断 Unnamed 列语义名 ─────────────────────────────────────────
+        inferred_names: Dict[str, str] = {}
+        for col in unnamed_cols:
+            if col in df.columns:
+                inferred_names[col] = self._infer_column_name(df[col])
+
+        # ── 构建建议配置 ──────────────────────────────────────────────────
+        suggested_config: Optional[Dict] = None
+        fmt = "wide_year" if year_cols else ("wide_date" if date_str_cols else "normal")
+
+        if n_time >= 3:
+            # id_vars 优先取 Unnamed 列，再取第一个 object 文本列
+            id_var_candidates = unnamed_cols + [
+                c for c in text_cols if c in df.columns and df[c].dtype == object
+            ]
+            id_var_raw = id_var_candidates[0] if id_var_candidates else str(df.columns[0])
+            rename_id_var = inferred_names.get(id_var_raw, id_var_raw)
+
+            suggested_config = {
+                "action":        "melt",
+                "id_vars":       [id_var_raw],
+                "value_vars":    all_time_cols,
+                "var_name":      "年份" if year_cols else "时间",
+                "value_name":    "值",
+                "rename_id_var": rename_id_var,
+                "drop_cols":     nan_cols,
+            }
+
+        return {
+            "needs_attention":  needs_attention,
+            "confidence":       round(confidence, 3),
+            "format":           fmt,
+            "year_cols":        year_cols,
+            "date_str_cols":    date_str_cols,
+            "text_cols":        text_cols,
+            "nan_cols":         nan_cols,
+            "unnamed_cols":     unnamed_cols,
+            "inferred_names":   inferred_names,
+            "suggested_config": suggested_config,
+        }
+
+    def _infer_column_name(self, series: pd.Series) -> str:
+        """根据列的值内容推断合适的中文语义名称。"""
+        COMPANY_KEYWORDS  = ["公司", "企业", "集团", "有限", "股份"]
+        PRODUCT_KEYWORDS  = ["产品", "品类", "商品", "型号", "规格"]
+        DEPT_KEYWORDS     = ["部门", "部", "科", "组", "团队"]
+
+        vals = series.dropna().astype(str).tolist()
+        if not vals:
+            return "类别"
+        n = len(vals)
+
+        def _hit_ratio(keywords):
+            return sum(1 for v in vals if any(kw in v for kw in keywords)) / n
+
+        if _hit_ratio(self._PROVINCE_KEYWORDS) > 0.3:
+            return "省份"
+        if _hit_ratio(COMPANY_KEYWORDS) > 0.3:
+            return "公司"
+        if _hit_ratio(PRODUCT_KEYWORDS) > 0.3:
+            return "产品"
+        if _hit_ratio(DEPT_KEYWORDS) > 0.3:
+            return "部门"
+        return "类别"
+
+    def _melt_wide_table(self, df: pd.DataFrame, config: Dict) -> pd.DataFrame:
+        """按照 config 将宽表 melt 为长表（drop_cols 由 normalize() 预先处理）。"""
+        df = df.copy()
+
+        # 1. 重命名 id_var
+        id_vars_raw = config.get("id_vars", [])
+        rename_id_var = config.get("rename_id_var")
+        id_vars_final = list(id_vars_raw)
+        if (id_vars_raw and rename_id_var
+                and id_vars_raw[0] in df.columns
+                and id_vars_raw[0] != rename_id_var):
+            df = df.rename(columns={id_vars_raw[0]: rename_id_var})
+            id_vars_final = [rename_id_var]
+
+        # 3. 仅保留实际存在的 value_vars
+        value_vars = [str(c) for c in config.get("value_vars", []) if str(c) in df.columns]
+        var_name   = config.get("var_name", "年份")
+        value_name = config.get("value_name", "值")
+
+        df = df.melt(
+            id_vars=id_vars_final,
+            value_vars=value_vars,
+            var_name=var_name,
+            value_name=value_name,
+        )
+        df[var_name] = pd.to_numeric(df[var_name], errors="ignore")
+        df = df.dropna(subset=[value_name])
+        return df
+
+    def normalize(self, df: pd.DataFrame,
+                  config: Optional[Dict] = None) -> Tuple[pd.DataFrame, Dict]:
+        """
+        结构归一化 step 0。
+
+        Args:
+            df:     原始 DataFrame
+            config: 用户确认的转换配置（来自 UI），None 表示自动无损清理
+
+        Returns:
+            (df_out, report) 元组，report 记录了操作内容。
+        """
+        df = df.copy()
+        report: Dict[str, Any] = {"action": "none", "details": []}
+
+        if config is None:
+            # 无用户配置：仅自动执行无损操作（删全 NaN 列、重命名 Unnamed）
+            detection = self.detect_structure(df)
+
+            nan_cols = [c for c in detection.get("nan_cols", []) if c in df.columns]
+            if nan_cols:
+                df = df.drop(columns=nan_cols)
+                report["details"].append(f"自动删除全空列: {nan_cols}")
+
+            inferred = detection.get("inferred_names", {})
+            valid_rename = {k: v for k, v in inferred.items() if k in df.columns}
+            if valid_rename:
+                df = df.rename(columns=valid_rename)
+                report["details"].append(f"自动重命名 Unnamed 列: {valid_rename}")
+
+            report["action"] = "auto_clean"
+            return df, report
+
+        # 用户提供了配置
+        action = config.get("action", "none")
+
+        # 无论 action 如何，先删除 drop_cols（全 NaN 列）
+        drop_cols = [c for c in config.get("drop_cols", []) if c in df.columns]
+        if drop_cols:
+            df = df.drop(columns=drop_cols)
+            report["details"].append(f"删除指定列: {drop_cols}")
+
+        if action == "melt":
+            try:
+                df = self._melt_wide_table(df, config)
+                report["action"] = "melt"
+                report["details"].append(
+                    f"宽表转长表完成: {len(df)}行×{len(df.columns)}列"
+                )
+                logger.info(f"[normalize] 宽表转长表: {len(df)}行×{len(df.columns)}列")
+            except Exception as e:
+                report["details"].append(f"宽表转换失败: {e}")
+                logger.warning(f"[normalize] melt 失败: {e}")
+        else:
+            report["action"] = "none"
+
+        return df, report
+
+    # ──────────────────────────────────────────────────────────────────────────
+    # 6. 一站式预处理
     # ──────────────────────────────────────────────────────────────────────────
 
     def prepare(
@@ -582,14 +829,16 @@ class DataPreprocessor:
         df: pd.DataFrame,
         query: Optional[str] = None,
         use_llm_suggestions: bool = True,
+        table_config: Optional[Dict] = None,
     ) -> tuple:
         """
-        一站式预处理：clean → outlier处理 → suggest_derived（可选） → generate_derived。
+        一站式预处理：normalize → clean → outlier处理 → suggest_derived（可选） → generate_derived。
 
         Args:
             df: 原始 DataFrame（load_data 的直接输出）
             query: 用户查询意图，用于 LLM 衍生建议（可为 None）
             use_llm_suggestions: 是否启用 LLM 衍生建议（默认 True，需要 client）
+            table_config: 用户确认的宽表转换配置（来自 UI），None 表示自动无损清理
 
         Returns:
             (df_cleaned, cleaning_report) 元组：
@@ -597,6 +846,10 @@ class DataPreprocessor:
                 cleaning_report - 记录了本次预处理所有操作的报告字典
         """
         self._cleaning_report = {}
+
+        # 步骤 0：结构归一化（宽表→长表等）
+        df, norm_report = self.normalize(df, table_config)
+        self._cleaning_report["normalize"] = norm_report
 
         # 步骤 1：基础清洗（去重、类型修正、缺失值处理）
         df = self.clean(df)

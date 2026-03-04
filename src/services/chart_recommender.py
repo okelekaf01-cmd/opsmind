@@ -719,6 +719,64 @@ class ChartRecommender:
         
         return features
     
+    def _detect_datetime_columns(self, df: pd.DataFrame) -> List[str]:
+        """
+        智能检测时间列
+        
+        检测策略：
+        1. pandas datetime64 类型
+        2. 列名关键词（date, time, year, 日期, 时间, 年, 月）
+        3. 字符串日期格式采样检测
+        4. 整数年份范围检测（1900-2100）
+        
+        Args:
+            df: 数据框
+        
+        Returns:
+            时间列名列表
+        """
+        datetime_cols = []
+        
+        datetime_cols.extend(df.select_dtypes(include=['datetime64']).columns.tolist())
+        
+        time_keywords = [
+            'date', 'time', 'year', 'month', 'day', 'week', 'quarter',
+            '日期', '时间', '年', '月', '日', '周', '季度',
+            'timestamp', 'datetime'
+        ]
+        
+        for col in df.columns:
+            if col in datetime_cols:
+                continue
+            
+            col_lower = col.lower()
+            if any(kw in col_lower for kw in time_keywords):
+                datetime_cols.append(col)
+                continue
+            
+            series = df[col].dropna()
+            if len(series) == 0:
+                continue
+            
+            if pd.api.types.is_string_dtype(series) or pd.api.types.is_object_dtype(series):
+                sample = series.head(20)
+                try:
+                    parsed = pd.to_datetime(sample, errors='coerce')
+                    if parsed.notna().sum() >= len(sample) * 0.8:
+                        datetime_cols.append(col)
+                        continue
+                except Exception:
+                    pass
+            
+            if pd.api.types.is_numeric_dtype(series):
+                sample_vals = series.head(100)
+                if sample_vals.min() >= 1900 and sample_vals.max() <= 2100:
+                    unique_count = series.nunique()
+                    if unique_count >= 2 and unique_count <= 300:
+                        datetime_cols.append(col)
+        
+        return list(dict.fromkeys(datetime_cols))
+    
     def analyze_data(self, df: pd.DataFrame) -> DataFeatures:
         """
         分析数据集特征
@@ -731,7 +789,7 @@ class ChartRecommender:
         """
         numeric_cols = df.select_dtypes(include=['number']).columns.tolist()
         categorical_cols = df.select_dtypes(include=['object', 'category']).columns.tolist()
-        datetime_cols = df.select_dtypes(include=['datetime64']).columns.tolist()
+        datetime_cols = self._detect_datetime_columns(df)
         
         column_features = {}
         for col in df.columns:

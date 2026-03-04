@@ -535,6 +535,7 @@ class OpsMindAgent:
                 "chart_config_file": r.get("chart_config_file"),
                 "table_config_file": r.get("table_config_file"),
                 "chart_recommendations": r.get("chart_recommendations", []),
+                "chart_suggestions": r.get("chart_suggestions", {}),
                 "preprocess_report": r.get("preprocess_report", {}),
                 "domain": r.get("domain"),
                 "logic": r.get("logic"),

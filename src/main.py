@@ -13,7 +13,7 @@ import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src.main_workflow import OpsMindCore, IntentType
+from src.main_workflow import OpsMindCore
 from src.utils.database import ChatDatabase
 from src.ui.chart_components import render_interactive_chart, render_recommendations, render_chart_gallery
 
@@ -327,6 +327,8 @@ def init_session_state():
         st.session_state.chart_save_path = "./data/exports/charts"
     if "refresh_sessions" not in st.session_state:
         st.session_state.refresh_sessions = False
+    if "table_config" not in st.session_state:
+        st.session_state.table_config = None
 
 
 init_session_state()
@@ -354,24 +356,6 @@ def format_timestamp():
     """获取格式化的时间戳"""
     return datetime.now().strftime("%H:%M")
 
-
-def add_message(role: str, content: str, intent: str = None):
-    """添加消息到历史"""
-    timestamp = format_timestamp()
-    message = {
-        "role": role,
-        "content": content,
-        "timestamp": timestamp,
-        "intent": intent
-    }
-    st.session_state.messages.append(message)
-    st.session_state.core.context_manager.add_message(
-        role=role,
-        content=content,
-        timestamp=timestamp,
-        intent=intent,
-        session_id=st.session_state.current_session_id
-    )
 
 
 def display_message(message: dict):
@@ -426,114 +410,101 @@ def get_preview_dataframe(file_path):
 
 
 def handle_query(query: str):
-    """处理用户查询的主逻辑"""
-    add_message("user", query)
-    
+    """处理用户查询（通过 ReAct Agent）"""
+    timestamp = format_timestamp()
+    # 仅更新显示列表；写入 context_manager 由 process_query 负责
+    st.session_state.messages.append({
+        "role": "user",
+        "content": query,
+        "timestamp": timestamp,
+        "intent": None,
+    })
+
     with st.status("处理中...", expanded=True) as status:
-        
-        st.write("🔍 正在进行意图分拣...")
+        core = st.session_state.core
+        core.set_charts_path(st.session_state.chart_save_path)
         try:
-            core = st.session_state.core
-            intent, route_info = core.recognize_intent(query)
-            st.write(f"✓ 识别意图: **{intent.value}**")
-            status.update(label="正在逻辑推理...")
-        except Exception as e:
-            st.write(f"✗ 意图识别失败")
-            add_message("error", f"意图识别失败: {str(e)}")
-            status.update(label="错误", state="error")
-            return
-        
-        if intent == IntentType.RAG:
-            st.write("📚 正在查询知识库...")
-            try:
-                result = core._handle_rag_query(query, st.session_state.current_session_id)
-                if result["status"] == "success":
-                    st.write("✓ 知识库查询完成")
-                    answer = result.get("answer", "未找到答案")
-                    sources = result.get("sources", [])
-                    content = answer
-                    if sources:
-                        content += f"\n\n📌 **从以下文档中获取:**\n"
-                        for src in sources[:3]:
-                            content += f"• {src}\n"
-                    add_message("assistant", content, intent="RAG")
-                    status.update(label="已完成", state="complete")
-                else:
-                    error_msg = result.get("error", "未知错误")
-                    add_message("error", f"知识库查询失败: {error_msg}")
-                    status.update(label="错误", state="error")
-            except Exception as e:
-                add_message("error", f"知识库查询错误: {str(e)}")
-                status.update(label="错误", state="error")
-        
-        elif intent == IntentType.DATA:
-            st.write("📊 正在进行数据分析...")
-            
-            if not st.session_state.uploaded_file:
-                st.write("⚠️ 检测到未上传文件")
-                add_message("info", "请先在侧边栏上传 Excel 或 CSV 文件，然后再提交分析请求。")
-                status.update(label="等待文件", state="running")
-                return
-            
-            try:
-                core.set_uploaded_file(st.session_state.uploaded_file, st.session_state.current_session_id)
-                core.set_charts_path(st.session_state.chart_save_path)
-                result = core._handle_data_query(query, st.session_state.current_session_id)
-                if result["status"] == "success":
-                    st.write("✓ 数据分析完成")
-                    response = result.get("response", "无分析结果")
-                    data_shape = result.get("data_shape", "")
-                    content = response
-                    if data_shape:
-                        content += f"\n\n📊 **数据规模:** {data_shape}"
-                    add_message("assistant", content, intent="DATA")
-                    
+            result = core.process_query(query, st.session_state.current_session_id)
+            status_val = result.get("status", "error")
+            intent = result.get("intent", "RAG")
+
+            if status_val == "success":
+                response = result.get("response") or result.get("answer", "无分析结果")
+                data_shape = result.get("data_shape", "")
+                sources = result.get("sources", [])
+                content = response
+                if data_shape:
+                    content += f"\n\n📊 **数据规模:** {data_shape}"
+                if sources:
+                    content += "\n\n📌 **从以下文档中获取:**\n"
+                    for src in sources[:3]:
+                        content += f"• {src}\n"
+
+                # 仅追加到显示列表（context_manager 已由 process_query 写入）
+                st.session_state.messages.append({
+                    "role": "assistant",
+                    "content": content,
+                    "timestamp": format_timestamp(),
+                    "intent": intent,
+                })
+
+                if intent in ("DATA", "MIXED"):
                     chart_recommendations = result.get("chart_recommendations", [])
                     if chart_recommendations:
                         st.write("✓ 智能推荐图表：")
                         for rec in chart_recommendations:
                             score = int(rec.get("score", 0) * 100)
                             st.write(f"  • {rec['chart_type']} (匹配度: {score}%)")
-                    
+
                     interactive_charts = result.get("interactive_charts", {})
                     if interactive_charts:
                         st.write(f"✓ 已生成 {len(interactive_charts)} 个交互式图表")
                         st.session_state.last_interactive_charts = interactive_charts
                         st.session_state.last_recommendations = chart_recommendations
-                    
+
                     chart_files = result.get("chart_files", [])
-                    charts_path = result.get("charts_path", st.session_state.chart_save_path)
-                    
                     if chart_files:
                         st.write(f"✓ 已导出 {len(chart_files)} 个图表文件")
-                        for chart_file in chart_files:
-                            st.write(f"  • {chart_file}")
-                    
+
                     table_files = result.get("tables", [])
                     if table_files:
-                        st.write(f"✓ 已生成 {len(table_files)} 个数据表格：")
-                        for table_file in table_files:
-                            st.write(f"  • {table_file}")
-                        add_message("info", f"已生成 {len(table_files)} 个数据表格到: `{charts_path}`")
-                    
+                        st.write(f"✓ 已生成 {len(table_files)} 个数据表格")
+
                     chart_suggestions = result.get("chart_suggestions", {})
                     if chart_suggestions and chart_suggestions.get("tips"):
-                        st.write("")
                         st.write("💡 **图表优化建议：**")
                         for tip in chart_suggestions["tips"]:
                             st.info(f"{tip['message']}\n\n{tip['hint']}")
-                    
-                    status.update(label="已完成", state="complete")
-                elif result["status"] == "waiting":
-                    add_message("info", result.get("message", "请上传文件"))
-                    status.update(label="等待文件", state="running")
                 else:
-                    error_msg = result.get("error", "未知错误")
-                    add_message("error", f"数据分析失败: {error_msg}")
-                    status.update(label="错误", state="error")
-            except Exception as e:
-                add_message("error", f"数据分析错误: {str(e)}")
+                    st.write("✓ 知识库查询完成")
+
+                status.update(label="已完成", state="complete")
+
+            elif status_val == "waiting":
+                content = result.get("message", "请上传文件")
+                st.session_state.messages.append({
+                    "role": "info",
+                    "content": content,
+                    "timestamp": format_timestamp(),
+                })
+                status.update(label="等待文件", state="running")
+
+            else:
+                error_msg = result.get("error", "未知错误")
+                st.session_state.messages.append({
+                    "role": "error",
+                    "content": f"处理失败: {error_msg}",
+                    "timestamp": format_timestamp(),
+                })
                 status.update(label="错误", state="error")
+
+        except Exception as e:
+            st.session_state.messages.append({
+                "role": "error",
+                "content": f"处理错误: {str(e)}",
+                "timestamp": format_timestamp(),
+            })
+            status.update(label="错误", state="error")
 
 
 def switch_to_session(session_id: str):
@@ -597,6 +568,129 @@ def render_session_list():
             st.caption(f"📁 {session.get('file_path', '无文件')[-30:] if session.get('file_path') else '无关联文件'}")
 
 
+def show_structure_ui(detection: dict, df: pd.DataFrame):
+    """
+    根据宽表检测结果展示结构转换 UI。
+    - confidence > 0.8 : 高置信度，展示一键转换
+    - 0.4 <= confidence <= 0.8 : 中置信度，展示手动配置
+    - < 0.4 : 不渲染（普通表无干扰）
+    """
+    confidence = detection.get("confidence", 0.0)
+    if confidence < 0.4:
+        return
+
+    suggested = detection.get("suggested_config") or {}
+    year_cols     = detection.get("year_cols", [])
+    date_str_cols = detection.get("date_str_cols", [])
+    all_time_cols = year_cols + date_str_cols
+    nan_cols      = detection.get("nan_cols", [])
+    inferred      = detection.get("inferred_names", {})
+    text_cols     = detection.get("text_cols", [])
+
+    def _apply_config(cfg):
+        st.session_state.table_config = cfg
+        st.session_state.core.data_engine.set_table_config(cfg)
+
+    if confidence > 0.8:
+        with st.expander("📐 数据结构检测", expanded=True):
+            st.warning(f"⚠️ 检测到宽表格式（置信度 {confidence*100:.0f}%）")
+            st.caption(f"年份/时间列（{len(all_time_cols)}个）: {', '.join(str(c) for c in all_time_cols[:10])}{'…' if len(all_time_cols) > 10 else ''}")
+            if inferred:
+                for raw, inferred_name in inferred.items():
+                    n_unique = df[raw].dropna().nunique() if raw in df.columns else 0
+                    st.caption(f"维度列: {raw} → 推断为「{inferred_name}」（{n_unique} 个唯一值）")
+            if nan_cols:
+                st.caption(f"将自动删除全空列: {', '.join(nan_cols)}")
+
+            st.divider()
+            col_a, col_b, col_c = st.columns(3)
+            with col_a:
+                var_name = st.text_input(
+                    "年份列名", value=suggested.get("var_name", "年份"),
+                    key="struct_var_name"
+                )
+            with col_b:
+                value_name = st.text_input(
+                    "值列名", value=suggested.get("value_name", "值"),
+                    key="struct_value_name"
+                )
+            with col_c:
+                id_var_raw = (suggested.get("id_vars") or [None])[0]
+                default_id_name = inferred.get(id_var_raw, id_var_raw) if id_var_raw else "类别"
+                id_name = st.text_input(
+                    "维度列名", value=default_id_name,
+                    key="struct_id_name"
+                )
+
+            btn1, btn2 = st.columns(2)
+            with btn1:
+                if st.button("✓ 自动转换", use_container_width=True, key="struct_auto_convert"):
+                    cfg = dict(suggested)
+                    cfg["var_name"]      = var_name
+                    cfg["value_name"]    = value_name
+                    cfg["rename_id_var"] = id_name
+                    _apply_config(cfg)
+                    st.success("已设置宽表转换配置，发送查询时将自动转换。")
+            with btn2:
+                if st.button("✗ 保持原格式", use_container_width=True, key="struct_keep_raw"):
+                    _apply_config({"action": "none"})
+                    st.info("已保持原始格式。")
+
+            if st.session_state.table_config:
+                act = st.session_state.table_config.get("action", "none")
+                st.caption(f"当前配置: action={act}")
+
+    else:
+        # 中置信度：手动配置
+        with st.expander("📐 数据结构检测", expanded=True):
+            st.warning(f"⚠️ 可能存在宽表格式（置信度 {confidence*100:.0f}%）")
+
+            all_cols = [str(c) for c in df.columns]
+
+            id_vars_default = [c for c in all_cols if c not in all_time_cols]
+            value_vars_default = all_time_cols
+
+            id_vars_sel = st.multiselect(
+                "维度列（保留为行标识）",
+                options=all_cols,
+                default=id_vars_default[:2],
+                key="struct_id_vars"
+            )
+            value_vars_sel = st.multiselect(
+                "展开列（转为行）",
+                options=all_cols,
+                default=value_vars_default,
+                key="struct_value_vars"
+            )
+            col_a2, col_b2 = st.columns(2)
+            with col_a2:
+                var_name2  = st.text_input("时间列名", value="年份", key="struct_var_name2")
+            with col_b2:
+                value_name2 = st.text_input("值列名",  value="值",   key="struct_value_name2")
+
+            btn3, btn4 = st.columns(2)
+            with btn3:
+                if st.button("✓ 按配置转换", use_container_width=True, key="struct_manual_convert"):
+                    if id_vars_sel and value_vars_sel:
+                        cfg = {
+                            "action":        "melt",
+                            "id_vars":       id_vars_sel,
+                            "value_vars":    value_vars_sel,
+                            "var_name":      var_name2,
+                            "value_name":    value_name2,
+                            "rename_id_var": id_vars_sel[0],
+                            "drop_cols":     nan_cols,
+                        }
+                        _apply_config(cfg)
+                        st.success("已设置手动宽表转换配置。")
+                    else:
+                        st.error("请至少选择一列维度列和一列展开列。")
+            with btn4:
+                if st.button("✗ 不转换", use_container_width=True, key="struct_no_convert"):
+                    _apply_config({"action": "none"})
+                    st.info("已保持原始格式。")
+
+
 def render_sidebar():
     """渲染侧边栏"""
     with st.sidebar:
@@ -616,22 +710,32 @@ def render_sidebar():
         
         if uploaded_file is not None:
             file_path = save_uploaded_file(uploaded_file)
+            # 新文件上传时清除旧的宽表配置
+            if st.session_state.uploaded_file != file_path:
+                st.session_state.table_config = None
+                st.session_state.core.data_engine.set_table_config(None)
             st.session_state.uploaded_file = file_path
             st.session_state.core.set_uploaded_file(
-                file_path, 
+                file_path,
                 st.session_state.current_session_id
             )
-            
+
             st.success(f"✓ 已上传: {uploaded_file.name}")
             st.caption(f"大小: {uploaded_file.size / 1024:.1f} KB")
-            
+
+            df_preview = get_preview_dataframe(file_path)
             with st.expander("📋 数据预览", expanded=False):
-                df = get_preview_dataframe(file_path)
-                if df is not None:
-                    st.caption(f"数据形状: {df.shape[0]} 行 × {df.shape[1]} 列")
-                    st.dataframe(df.head(5), use_container_width=True, height=200)
+                if df_preview is not None:
+                    st.caption(f"数据形状: {df_preview.shape[0]} 行 × {df_preview.shape[1]} 列")
+                    st.dataframe(df_preview.head(5), use_container_width=True, height=200)
                 else:
                     st.warning("无法读取文件")
+
+            # 宽表结构检测 UI
+            if df_preview is not None:
+                detection = st.session_state.core.data_engine.preprocessor.detect_structure(df_preview)
+                if detection["needs_attention"]:
+                    show_structure_ui(detection, df_preview)
         
         if st.session_state.uploaded_file:
             st.divider()

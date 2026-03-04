@@ -74,6 +74,9 @@ class DataAnalysisEngine:
         
         # 初始化交互式图表生成器
         self.interactive_chart_generator = InteractiveChartGenerator(export_path=charts_path)
+
+        # 宽表转换配置（由 set_table_config() 设置，由 analyze() 传给 preprocessor）
+        self._table_config = None
         
         # 创建图表保存目录
         if self.save_charts:
@@ -102,6 +105,11 @@ class DataAnalysisEngine:
             logger.error(f"客户端初始化失败: {str(e)}")
             raise
     
+    def set_table_config(self, config: Optional[Dict]) -> None:
+        """设置宽表转换配置（由 UI 在上传文件后调用）。"""
+        self._table_config = config
+        logger.info(f"[table_config] 宽表配置已更新: action={config.get('action') if config else None}")
+
     def load_data(self, file_path: str) -> pd.DataFrame:
         """
         加载 Excel 或 CSV 文件
@@ -3049,7 +3057,10 @@ class DataAnalysisEngine:
             # 1.5 数据预处理：清洗 + 衍生属性生成
             preprocess_report = self.preprocessor.diagnose(df)
             logger.info(f"[预处理诊断] {preprocess_report['summary']}")
-            df, cleaning_report = self.preprocessor.prepare(df, query=query)
+            df, cleaning_report = self.preprocessor.prepare(
+                df, query=query,
+                table_config=getattr(self, "_table_config", None),
+            )
 
             numeric_cols = df.select_dtypes(include=['number']).columns.tolist()
             categorical_cols = df.select_dtypes(include=['object', 'category']).columns.tolist()
