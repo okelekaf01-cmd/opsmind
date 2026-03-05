@@ -56,6 +56,8 @@ st.markdown("""
         max-width: 840px !important;
         padding-top: 2.4rem !important;
         padding-bottom: 3.6rem !important;
+        padding-left: 2rem !important;
+        padding-right: 2rem !important;
     }
 
     /* ─────────────────────────────────────────
@@ -107,7 +109,8 @@ st.markdown("""
         color: #6B5CE7 !important;
         font-weight: 500 !important;
         justify-content: center !important;
-        border-radius: 10px !important;
+        border-radius: 8px !important;
+        height: 38px !important;
         box-shadow: 0 2px 10px rgba(107,92,231,0.10) !important;
     }
     [data-testid="stSidebar"] .stButton:first-of-type > button:hover {
@@ -117,15 +120,35 @@ st.markdown("""
 
     /* Session row */
     [data-testid="stSidebar"] [data-testid="stHorizontalBlock"] {
-        gap: 2px !important; align-items: center !important;
+        gap: 4px !important;
+        align-items: center !important;
     }
     [data-testid="stSidebar"] [data-testid="stHorizontalBlock"] .stButton { margin-bottom: 0 !important; }
     [data-testid="stSidebar"] [data-testid="stHorizontalBlock"] [data-testid="stColumn"]:first-child .stButton > button {
-        justify-content: flex-start !important; color: #3A3A3E !important; padding: 10px 10px 10px 14px !important;
+        justify-content: flex-start !important;
+        color: #3A3A3E !important;
+        padding: 10px 10px 10px 14px !important;
+        min-height: 40px !important;
+        overflow: hidden !important;
+    }
+    /* Truncate long session titles */
+    [data-testid="stSidebar"] [data-testid="stHorizontalBlock"] [data-testid="stColumn"]:first-child .stButton > button p,
+    [data-testid="stSidebar"] [data-testid="stHorizontalBlock"] [data-testid="stColumn"]:first-child .stButton > button span {
+        white-space: nowrap !important;
+        overflow: hidden !important;
+        text-overflow: ellipsis !important;
+        max-width: 100% !important;
+        display: block !important;
     }
     [data-testid="stSidebar"] [data-testid="stHorizontalBlock"] [data-testid="stColumn"]:not(:first-child) .stButton > button {
-        padding: 8px 6px !important; min-height: 36px !important;
-        justify-content: center !important; font-size: 0.82rem !important; opacity: 0.25 !important;
+        padding: 0 !important;
+        min-height: 40px !important;
+        width: 36px !important;
+        max-width: 36px !important;
+        justify-content: center !important;
+        font-size: 0.82rem !important;
+        opacity: 0.28 !important;
+        flex-shrink: 0 !important;
     }
     [data-testid="stSidebar"] [data-testid="stHorizontalBlock"] [data-testid="stColumn"]:not(:first-child) .stButton > button:hover {
         opacity: 1 !important; background: rgba(0,0,0,0.05) !important;
@@ -217,27 +240,39 @@ st.markdown("""
     .status-bar {
         display: flex;
         align-items: center;
-        gap: 20px;
-        padding: 10px 0 18px;
+        gap: 8px;
+        padding: 8px 0 16px;
         flex-wrap: wrap;
     }
     .s-item {
-        display: flex; align-items: center; gap: 6px;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
         background: rgba(0,0,0,0.04);
-        padding: 4px 10px 4px 8px;
+        padding: 4px 11px 4px 9px;
         border-radius: 99px;
+        line-height: 1;
         transition: background 0.12s ease;
     }
     .s-item:hover { background: rgba(107,92,231,0.07); }
     .s-dot {
-        width: 7px; height: 7px; border-radius: 50%;
+        width: 6px; height: 6px; border-radius: 50%;
         background: #34C759; flex-shrink: 0;
+        display: inline-block;
+        vertical-align: middle;
+        position: relative; top: -0.5px;
         box-shadow: 0 0 0 2px rgba(52,199,89,0.18);
     }
     .s-dot.inactive { background: #AEAEB2; box-shadow: none; }
     .s-dot.accent   { background: #6B5CE7; box-shadow: 0 0 0 2px rgba(107,92,231,0.18); }
-    .s-text { font-size: 0.82rem; color: #6E6E73; font-weight: 400; }
-    .s-sep  { color: #D1D1D6; font-size: 0.9rem; user-select: none; }
+    .s-text {
+        font-size: 0.80rem;
+        color: #6E6E73;
+        font-weight: 400;
+        line-height: 1;
+        vertical-align: middle;
+    }
+    .s-sep  { color: #D1D1D6; font-size: 0.8rem; user-select: none; line-height: 1; }
 
     /* ─────────────────────────────────────────
        MESSAGES — Airy Floating Cards
@@ -317,7 +352,13 @@ st.markdown("""
         background: #6B5CE7 !important;
         color: #ffffff !important;
         border: none !important;
-        border-radius: 10px !important;
+        border-radius: 8px !important;
+        height: 38px !important;
+        min-height: 38px !important;
+        padding: 0 20px !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
         box-shadow: 0 2px 10px rgba(107,92,231,0.25) !important;
     }
     [data-testid="stHorizontalBlock"] > [data-testid="column"]:last-child .stButton > button:hover {
@@ -331,19 +372,31 @@ st.markdown("""
     .stTextInput > div > div > input,
     .stTextArea > div > div > textarea {
         border: 1px solid #E5E7EB !important;
-        border-radius: 10px !important;
+        border-radius: 8px !important;
         background: #ffffff !important;
         color: #1A1A1E !important;
-        font-size: 0.925rem !important;
-        padding: 10px 14px !important;
+        font-size: 0.9rem !important;
+        line-height: 1.5 !important;
+        padding: 9px 14px !important;
         box-shadow: 0 1px 3px rgba(0,0,0,0.06) !important;
         transition: border-color 0.15s ease, box-shadow 0.15s ease !important;
+        vertical-align: middle !important;
     }
     .stTextInput > div > div > input:focus,
     .stTextArea > div > div > textarea:focus {
         border-color: #6B5CE7 !important;
         box-shadow: 0 0 0 3px rgba(107,92,231,0.12), 0 1px 3px rgba(0,0,0,0.06) !important;
         background: #ffffff !important;
+    }
+    /* Wrapper: strip Streamlit's own border/shadow so only input ring shows */
+    .stTextInput > div,
+    .stTextInput > div > div {
+        border: none !important;
+        box-shadow: none !important;
+        background: transparent !important;
+        padding: 0 !important;
+        display: flex !important;
+        align-items: center !important;
     }
     .stTextInput > div > div > input::placeholder,
     .stTextArea > div > div > textarea::placeholder { color: #AEAEB2 !important; }
