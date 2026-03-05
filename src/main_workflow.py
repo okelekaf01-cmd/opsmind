@@ -437,38 +437,16 @@ class OpsMindCore:
                 self.context_manager.set_session_file(session_id, None)
                 file_path = None
 
-            # 获取增强上下文（含摘要）供 Agent 使用
-            raw_ctx = self.context_manager.build_context_for_llm(session_id, max_messages=10)
-            context_summary = next((m["content"] for m in raw_ctx if m["role"] == "system"), None)
-            history = [m for m in raw_ctx if m["role"] != "system"]
+            # 获取会话历史（最近 10 条）供 Agent 使用
+            history = self.context_manager.get_messages(session_id)[-10:]
+            # 去掉刚刚添加的 user 消息（Agent 会自己拼接），避免重复
             history = [m for m in history if not (m.get("role") == "user" and m.get("content") == query)]
-
-            # P5: 扫描上一条含图表/表格的助手消息
-            prev_analysis_hint = ""
-            try:
-                all_msgs = self.context_manager.get_messages(session_id)
-                for msg in reversed(all_msgs):
-                    if msg.get("role") == "assistant" and msg.get("metadata"):
-                        meta = msg["metadata"]
-                        charts = meta.get("charts", [])
-                        tables = meta.get("tables", [])
-                        if charts or tables:
-                            parts = []
-                            if charts:
-                                parts.append(f"已生成图表: {', '.join(os.path.basename(c) for c in charts[:5])}")
-                            if tables:
-                                parts.append(f"已生成表格: {len(tables)} 个")
-                            prev_analysis_hint = "; ".join(parts)
-                            break
-            except Exception:
-                pass
 
             # 路由器预判：单次 LLM 调用获取 domain/logic，注入 Agent 上下文
             # 置信度低于阈值时丢弃 domain/logic，避免错误意图误导分析
             CONFIDENCE_THRESHOLD = 0.6
             try:
-                enhanced_query = self.context_manager.build_enhanced_query(query, session_id)
-                intent_result = classify_query(enhanced_query)
+                intent_result = classify_query(query)
                 self._last_intent_result = intent_result
                 if intent_result.confidence >= CONFIDENCE_THRESHOLD:
                     pre_domain = intent_result.domain
@@ -493,9 +471,7 @@ class OpsMindCore:
                 file_path=file_path,
                 session_messages=history,
                 domain=pre_domain,
-                logic=pre_logic,
-                context_summary=context_summary,
-                prev_analysis_hint=prev_analysis_hint,
+                logic=pre_logic
             )
 
             # 补充会话/时间信息
@@ -526,21 +502,6 @@ class OpsMindCore:
                     }
                 )
                 self.context_manager.auto_title_from_first_message(session_id)
-
-            # P4: 自动触发后台上下文压缩（不阻塞当前响应）
-            try:
-                msg_count = self.context_manager.db.get_message_count(session_id)
-                if msg_count >= self.context_manager.COMPRESS_THRESHOLD:
-                    ctx = self.context_manager.get_session_context(session_id)
-                    if ctx.context_summary is None:
-                        import threading
-                        threading.Thread(
-                            target=self.context_manager.compress_context,
-                            args=(session_id,), daemon=True
-                        ).start()
-                        logger.info(f"[Context] 后台压缩已触发 (消息数={msg_count})")
-            except Exception as e:
-                logger.warning(f"[Context] 自动压缩检查失败: {e}")
 
             logger.info(f"查询处理完成，intent={intent_str}, 状态: {self.current_state.value}")
             return result
@@ -643,37 +604,13 @@ class OpsMindCore:
                 self.context_manager.set_session_file(session_id, None)
                 file_path = None
 
-            # 获取增强上下文（含摘要）供 Agent 使用
-            raw_ctx = self.context_manager.build_context_for_llm(session_id, max_messages=10)
-            context_summary = next((m["content"] for m in raw_ctx if m["role"] == "system"), None)
-            history = [m for m in raw_ctx if m["role"] != "system"]
+            history = self.context_manager.get_messages(session_id)[-10:]
             history = [m for m in history if not (m.get("role") == "user" and m.get("content") == query)]
-
-            # P5: 扫描上一条含图表/表格的助手消息
-            prev_analysis_hint = ""
-            try:
-                all_msgs = self.context_manager.get_messages(session_id)
-                for msg in reversed(all_msgs):
-                    if msg.get("role") == "assistant" and msg.get("metadata"):
-                        meta = msg["metadata"]
-                        charts = meta.get("charts", [])
-                        tables = meta.get("tables", [])
-                        if charts or tables:
-                            parts = []
-                            if charts:
-                                parts.append(f"已生成图表: {', '.join(os.path.basename(c) for c in charts[:5])}")
-                            if tables:
-                                parts.append(f"已生成表格: {len(tables)} 个")
-                            prev_analysis_hint = "; ".join(parts)
-                            break
-            except Exception:
-                pass
 
             # 路由器预判
             CONFIDENCE_THRESHOLD = 0.6
             try:
-                enhanced_query = self.context_manager.build_enhanced_query(query, session_id)
-                intent_result = classify_query(enhanced_query)
+                intent_result = classify_query(query)
                 self._last_intent_result = intent_result
                 if intent_result.confidence >= CONFIDENCE_THRESHOLD:
                     pre_domain = intent_result.domain
@@ -702,8 +639,6 @@ class OpsMindCore:
                 session_messages=history,
                 domain=pre_domain,
                 logic=pre_logic,
-                context_summary=context_summary,
-                prev_analysis_hint=prev_analysis_hint,
             ):
                 if event_type == "progress":
                     yield ("progress", event_data)
@@ -741,21 +676,6 @@ class OpsMindCore:
                     }
                 )
                 self.context_manager.auto_title_from_first_message(session_id)
-
-            # P4: 自动触发后台上下文压缩（不阻塞当前响应）
-            try:
-                msg_count = self.context_manager.db.get_message_count(session_id)
-                if msg_count >= self.context_manager.COMPRESS_THRESHOLD:
-                    ctx = self.context_manager.get_session_context(session_id)
-                    if ctx.context_summary is None:
-                        import threading
-                        threading.Thread(
-                            target=self.context_manager.compress_context,
-                            args=(session_id,), daemon=True
-                        ).start()
-                        logger.info(f"[Context] 后台压缩已触发 (消息数={msg_count})")
-            except Exception as e:
-                logger.warning(f"[Context] 自动压缩检查失败: {e}")
 
             yield ("done", result)
 

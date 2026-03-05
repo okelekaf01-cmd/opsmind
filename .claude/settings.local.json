@@ -2,11 +2,7 @@
   "permissions": {
     "allow": [
       "Bash(python:*)",
-      "Bash(xargs grep:*)",
-      "Bash(D:\\\\anaconda\\\\envs\\\\opmind\\\\python.exe:*)",
-      "Bash(cmd:*)",
-      "Bash(\"/d/anaconda/envs/opmind/python.exe\":*)",
-      "Bash(python3:*)"
+      "Bash(xargs grep:*)"
     ]
   }
 }
