@@ -3295,6 +3295,13 @@ class InteractiveChartGenerator:
                 return None
             return create_fn(df, **kwargs)
 
+        def _safe_title(title: str) -> str:
+            """将标题转换为安全的文件名片段（保留中文字符）"""
+            return "".join(
+                c if (c.isalnum() or ord(c) > 127) else '_'
+                for c in title
+            )[:20].strip('_')
+
         for chart_type in chart_types:
             if not hasattr(self, f"create_{chart_type}"):
                 results["errors"].append(f"未知图表类型: {chart_type}")
@@ -3303,10 +3310,19 @@ class InteractiveChartGenerator:
             try:
                 fig = _make_chart(chart_type)
                 if fig is not None:
+                    # title 已在配置层（_generate_chart_config）封闭，此处直接使用
+                    title = column_mappings.get(chart_type, {}).get("title", "")
+                    if title:
+                        fig.update_layout(
+                            title=dict(text=title, x=0.5, xanchor="center",
+                                       font=dict(size=16))
+                        )
                     results["figures"][chart_type] = fig
 
                     if export:
-                        filepath = self.export_chart(fig, f"chart_{timestamp}_{chart_type}")
+                        safe = _safe_title(title) if title else ""
+                        fname = f"chart_{timestamp}_{safe}" if safe else f"chart_{timestamp}_{chart_type}"
+                        filepath = self.export_chart(fig, fname)
                         results["files"].append(filepath)
             except Exception as e:
                 results["errors"].append(f"{chart_type}: {str(e)}")

@@ -35,14 +35,14 @@ plt.rcParams['axes.unicode_minus'] = False
 class DataAnalysisEngine:
     """
     数据分析引擎类
-    
+
     功能：
     - 读取和解析 Excel/CSV 文件
     - 使用 DeepSeek LLM 进行智能数据分析
     - 自动生成图表
     - 错误处理和日志记录
     """
-    
+
     def __init__(self, 
                  save_charts: bool = True,
                  charts_path: str = "./data/exports/charts",
@@ -522,10 +522,11 @@ class DataAnalysisEngine:
 4. 列表字段（y_cols, numeric_cols, path_cols 等）使用 JSON 数组
 5. population_pyramid 优先选长表格式
 6. 时序图表（line / area / stacked_area / step）：x_col 必须填"时序候选列"中的列，禁止填 null 或将时序列放入 y_cols
+7. 每个图表必须包含 "title" 字段：一句简洁的中文名称（≤15字），描述该图表的核心内容（如"月度销售额趋势"、"产品类别占比分布"），用于文件命名和图表标题
 
 【输出格式】仅返回 JSON，不包含任何其他内容：
 {{
-  "<chart_type>": {{"status":"ok", "<field>":"<value>", ...}},
+  "<chart_type>": {{"status":"ok", "title":"<图表名称>", "<field>":"<value>", ...}},
   "<chart_type2>": {{"status":"skip", "reason":"<原因>"}}
 }}"""
 
@@ -559,7 +560,7 @@ class DataAnalysisEngine:
 
         # ── 7. Schema 验证：必填字段存在 + 列名有效 → 决定 status ─────────────
         # 非列名字段（值不是列名，跳过列名校验）
-        NON_COL_FIELDS = {"agg_func", "method", "left_label", "right_label", "sigma", "gridsize", "label"}
+        NON_COL_FIELDS = {"agg_func", "method", "left_label", "right_label", "sigma", "gridsize", "label", "title"}
         validated_mappings: Dict[str, Any] = {}
 
         for ct in chart_types:
@@ -742,7 +743,7 @@ class DataAnalysisEngine:
 
 【输出格式】仅返回 JSON，不含任何说明文字：
 {{
-  "<chart_type>": {{"status":"ok", "<field>":"<列名>", ...}}
+  "<chart_type>": {{"status":"ok", "title":"<简洁中文名称≤15字>", "<field>":"<列名>", ...}}
 }}"""
             try:
                 retry_resp = self.client.chat.completions.create(
@@ -825,7 +826,34 @@ class DataAnalysisEngine:
             except Exception as e:
                 logger.warning(f"[chart_config] 重试异常: {e}")
 
-        # ── 9. 保存配置文件 ───────────────────────────────────────────────────
+        # ── 9. title 封闭：保证所有 ok 图表都有中文名称（此处是唯一兜底点）────────
+        _CHART_CN: Dict[str, str] = {
+            "histogram": "数值分布直方图", "boxplot": "数据分布箱线图",
+            "heatmap": "特征热力图", "line": "趋势折线图",
+            "bar": "分类对比条形图", "scatter": "变量关系散点图",
+            "pie": "占比饼图", "stacked_bar": "堆叠条形图",
+            "grouped_bar": "分组对比柱状图", "violin": "分布小提琴图",
+            "kde": "核密度分布图", "area": "面积趋势图",
+            "stacked_area": "堆叠面积图", "radar": "多维雷达图",
+            "pairplot": "多变量配对图", "population_pyramid": "人口金字塔图",
+            "percent_stacked_bar": "百分比堆叠柱图",
+            "kpi_card": "KPI指标卡", "bullet": "目标达成子弹图",
+            "gauge": "进度仪表盘", "waterfall": "增减瀑布图",
+            "treemap": "层级矩形树图", "waffle": "华夫饼图",
+            "sunburst": "旭日层级图", "sankey": "流向桑基图",
+            "funnel": "转化漏斗图", "hexbin": "密度蜂巢图",
+            "choropleth": "地区分布图", "bubble": "气泡关系图",
+            "correlation_heatmap": "相关性热力图", "polar_bar": "极坐标柱图",
+            "mirror_bar": "镜像对比图", "candlestick": "K线蜡烛图",
+            "step": "阶梯趋势图", "pareto": "帕累托分析图",
+            "control_chart": "SPC控制图", "qqplot": "正态QQ图",
+            "gantt": "项目甘特图",
+        }
+        for ct, m in validated_mappings.items():
+            if isinstance(m, dict) and m.get("status") == "ok" and not m.get("title"):
+                m["title"] = _CHART_CN.get(ct, ct)
+
+        # ── 10. 保存配置文件 ──────────────────────────────────────────────────
         config_file = None
         try:
             if self.save_charts:
@@ -1099,10 +1127,11 @@ class DataAnalysisEngine:
 3. 若数据不满足生成条件，设 "status":"skip" 并简述原因
 4. 列表字段（value_cols, agg_funcs 等）使用 JSON 数组
 5. bool/int 类型字段（ascending, top_n）输出对应 JSON 类型（非字符串）
+6. 每个表格必须包含 "title" 字段：一句简洁的中文名称（≤15字），描述该表格的核心内容（如"各区域销售汇总"、"产品相关性分析"），用于文件命名
 
 【输出格式】仅返回 JSON，不包含任何其他内容：
 {{
-  "<table_type>": {{"status":"ok", "<field>":"<value>", ...}},
+  "<table_type>": {{"status":"ok", "title":"<表格名称>", "<field>":"<value>", ...}},
   "<table_type2>": {{"status":"skip", "reason":"<原因>"}}
 }}"""
 
@@ -1136,7 +1165,7 @@ class DataAnalysisEngine:
 
         # ── 5. Schema 验证 ─────────────────────────────────────────────────────
         # 非列名字段，跳过列名校验
-        NON_COL_FIELDS = {"agg_func", "agg_funcs", "method", "ascending", "top_n"}
+        NON_COL_FIELDS = {"agg_func", "agg_funcs", "method", "ascending", "top_n", "title"}
         validated_mappings: Dict[str, Any] = {}
 
         for tt in table_types:
@@ -1192,7 +1221,18 @@ class DataAnalysisEngine:
             validated_mappings[tt] = clean_m
             logger.info(f"[table_config] {tt} → ok")
 
-        # ── 6. 保存配置文件 ───────────────────────────────────────────────────
+        # ── 6. title 封闭：保证所有 ok 表格都有中文名称（此处是唯一兜底点）────────
+        _TABLE_CN: Dict[str, str] = {
+            "basic_stats": "基础统计表", "crosstab": "交叉分析表",
+            "pivot": "数据透视表", "groupby": "分组汇总表",
+            "sorted": "排序排名表", "correlation": "相关性分析表",
+            "comparison": "多指标对比表", "trend": "趋势分析表",
+        }
+        for tt, m in validated_mappings.items():
+            if isinstance(m, dict) and m.get("status") == "ok" and not m.get("title"):
+                m["title"] = _TABLE_CN.get(tt, tt)
+
+        # ── 7. 保存配置文件 ───────────────────────────────────────────────────
         config_file = None
         try:
             if self.save_charts:
@@ -2688,6 +2728,28 @@ class DataAnalysisEngine:
                     except Exception as e:
                         logger.warning(f"生成甘特图失败: {str(e)}")
 
+            # ── 后置重命名：title 已在配置层封闭，此处直接使用 ─────────────────
+            prefix = f'chart_{timestamp}_'
+            for i, fname in enumerate(chart_files):
+                if not (fname.startswith(prefix) and fname.endswith('.png')):
+                    continue
+                ct = fname[len(prefix):-4]
+                title = (column_mappings or {}).get(ct, {}).get("title", "")
+                if not title:
+                    continue
+                safe = "".join(
+                    c if (c.isalnum() or ord(c) > 127) else '_'
+                    for c in title
+                )[:20].strip('_')
+                if not safe:
+                    continue
+                new_fname = f'{prefix}{safe}.png'
+                src = os.path.join(self.charts_path, fname)
+                dst = os.path.join(self.charts_path, new_fname)
+                if os.path.exists(src) and not os.path.exists(dst):
+                    os.rename(src, dst)
+                    chart_files[i] = new_fname
+
             logger.info(f"共生成 {len(chart_files)} 个图表")
             return chart_files
 
@@ -2792,6 +2854,28 @@ class DataAnalysisEngine:
                 logger.info(f"生成{tt}表: {table_path}")
             except Exception as e:
                 logger.warning(f"生成{tt}表失败: {str(e)}")
+
+        # ── 后置重命名：title 已在配置层封闭，此处直接使用 ─────────────────────
+        prefix = f'table_{timestamp}_'
+        for i, fname in enumerate(tables):
+            if not (fname.startswith(prefix) and fname.endswith('.xlsx')):
+                continue
+            tt = fname[len(prefix):-5]
+            title = (column_mappings or {}).get(tt, {}).get("title", "")
+            if not title:
+                continue
+            safe = "".join(
+                c if (c.isalnum() or ord(c) > 127) else '_'
+                for c in title
+            )[:20].strip('_')
+            if not safe:
+                continue
+            new_fname = f'{prefix}{safe}.xlsx'
+            src = os.path.join(self.charts_path, fname)
+            dst = os.path.join(self.charts_path, new_fname)
+            if os.path.exists(src) and not os.path.exists(dst):
+                os.rename(src, dst)
+                tables[i] = new_fname
 
         logger.info(f"共生成 {len(tables)} 个表格")
         return tables, table_dfs
