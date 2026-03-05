@@ -161,9 +161,7 @@ class OpsMindAgent:
     def run(self,
             query: str,
             file_path: Optional[str] = None,
-            session_messages: Optional[List[Dict]] = None,
-            domain: Optional[str] = None,
-            logic: Optional[str] = None) -> Dict[str, Any]:
+            session_messages: Optional[List[Dict]] = None) -> Dict[str, Any]:
         """
         执行 ReAct 循环，返回最终结果
 
@@ -171,20 +169,16 @@ class OpsMindAgent:
             query: 用户当前问题
             file_path: 已上传文件路径（可为 None）
             session_messages: 会话历史（最近 10 条）
-            domain: 业务领域（来自 router classify_query，可为 None）
-            logic: 分析逻辑模式（来自 router classify_query，可为 None）
 
         Returns:
             与原 pipeline 兼容的结果字典
         """
         self._last_analysis_result = None
-        self._intent_domain = domain   # 路由器预判结果，供 _handle_analyze_data 兜底
-        self._intent_logic  = logic
         tool_calls_log: List[Dict] = []
         tools_used: List[str] = []
 
         # ── 构建初始 messages ────────────────────────────────────────────────
-        system_prompt = self._build_system_prompt(file_path, domain=domain, logic=logic)
+        system_prompt = self._build_system_prompt(file_path)
         # 只保留 role/content 字段，去除数据库附加字段（id, session_id, metadata 等）
         raw_history = (session_messages or [])[-10:]
         history = [
@@ -284,137 +278,6 @@ class OpsMindAgent:
         final_text = final_response.choices[0].message.content or ""
 
         return self._build_result(final_text, tools_used, tool_calls_log)
-
-    # ─────────────────────────────────────────────────────────────────────────
-    # 流式版本入口
-    # ─────────────────────────────────────────────────────────────────────────
-
-    def run_streaming(self,
-                      query: str,
-                      file_path: Optional[str] = None,
-                      session_messages: Optional[List[Dict]] = None,
-                      domain: Optional[str] = None,
-                      logic: Optional[str] = None):
-        """
-        run() 的生成器版本，支持实时进度 + 逐词流式回答。
-
-        Yields:
-            ("progress", str)   — 工具调用进度描述
-            ("chunk",    str)   — 最终回答的逐词文本片段
-            ("done",     dict)  — 与 run() 返回值结构相同的最终结果
-        """
-        _TOOL_NAMES = {
-            "query_knowledge_base": "知识库查询",
-            "get_data_info":        "读取数据信息",
-            "analyze_data":         "执行数据分析",
-        }
-
-        self._last_analysis_result = None
-        self._intent_domain = domain
-        self._intent_logic  = logic
-        tool_calls_log: List[Dict] = []
-        tools_used: List[str] = []
-
-        system_prompt = self._build_system_prompt(file_path, domain=domain, logic=logic)
-        raw_history = (session_messages or [])[-10:]
-        history = [
-            {"role": m["role"], "content": m.get("content") or ""}
-            for m in raw_history
-            if m.get("role") in ("user", "assistant", "system") and m.get("content")
-        ]
-        messages: List[Dict] = [
-            {"role": "system", "content": system_prompt},
-            *history,
-            {"role": "user", "content": query}
-        ]
-
-        for iteration in range(self.max_iterations):
-            logger.info(f"[Agent streaming] 第 {iteration + 1} 轮 LLM 调用")
-
-            response = self.client.chat.completions.create(
-                model="deepseek-chat",
-                messages=messages,
-                tools=TOOLS,
-                tool_choice="auto",
-                temperature=0.2,
-                max_tokens=2000
-            )
-            msg = response.choices[0].message
-
-            if not msg.tool_calls:
-                # 最终文字回答 — 逐词流式输出
-                final_text = msg.content or ""
-                words = final_text.split()
-                for word in words:
-                    yield ("chunk", word + " ")
-                yield ("done", self._build_result(final_text, tools_used, tool_calls_log))
-                return
-
-            # 追加 assistant 消息
-            messages.append({
-                "role": "assistant",
-                "content": msg.content,
-                "tool_calls": [
-                    {
-                        "id": tc.id,
-                        "type": "function",
-                        "function": {
-                            "name": tc.function.name,
-                            "arguments": tc.function.arguments
-                        }
-                    }
-                    for tc in msg.tool_calls
-                ]
-            })
-
-            # 执行工具调用
-            for tc in msg.tool_calls:
-                tool_name = tc.function.name
-                display_name = _TOOL_NAMES.get(tool_name, tool_name)
-                try:
-                    args = json.loads(tc.function.arguments)
-                except json.JSONDecodeError:
-                    args = {}
-
-                yield ("progress", f"🔧 {display_name}...")
-                logger.info(f"[Agent streaming] 工具: {tool_name}")
-
-                tool_result = self._execute_tool(tool_name, args, file_path)
-
-                log_entry = {
-                    "name": tool_name,
-                    "args": args,
-                    "status": "success" if not tool_result.startswith('{"error"') else "error"
-                }
-                tool_calls_log.append(log_entry)
-                if tool_name not in tools_used:
-                    tools_used.append(tool_name)
-
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tc.id,
-                    "content": tool_result
-                })
-
-                yield ("progress", f"✅ {display_name} 完成")
-
-        # 超过最大迭代次数，强制终止
-        logger.warning(f"[Agent streaming] 达到最大迭代次数，强制终止")
-        messages.append({
-            "role": "user",
-            "content": "请根据以上工具执行结果，给出最终的综合分析回答。"
-        })
-        final_response = self.client.chat.completions.create(
-            model="deepseek-chat",
-            messages=messages,
-            temperature=0.2,
-            max_tokens=2000
-        )
-        final_text = final_response.choices[0].message.content or ""
-        words = final_text.split()
-        for word in words:
-            yield ("chunk", word + " ")
-        yield ("done", self._build_result(final_text, tools_used, tool_calls_log))
 
     # ─────────────────────────────────────────────────────────────────────────
     # 工具执行分发
@@ -537,12 +400,8 @@ class OpsMindAgent:
                 ensure_ascii=False
             )
 
-        # 路由器预判值作为兜底（Agent 未填时使用）
-        effective_domain = domain or getattr(self, "_intent_domain", None)
-        effective_logic  = logic  or getattr(self, "_intent_logic",  None)
-
         try:
-            result = self.data_engine.analyze(file_path, query, domain=effective_domain, logic=effective_logic)
+            result = self.data_engine.analyze(file_path, query, domain=domain, logic=logic)
         except Exception as e:
             logger.error(f"[Agent] analyze_data 异常: {e}", exc_info=True)
             return json.dumps({"success": False, "error": str(e)}, ensure_ascii=False)
@@ -591,28 +450,14 @@ class OpsMindAgent:
     # 辅助方法
     # ─────────────────────────────────────────────────────────────────────────
 
-    def _build_system_prompt(self,
-                             file_path: Optional[str],
-                             domain: Optional[str] = None,
-                             logic: Optional[str] = None) -> str:
-        """构建 System Prompt，可注入路由器预判的 domain/logic 上下文"""
+    def _build_system_prompt(self, file_path: Optional[str]) -> str:
+        """构建 System Prompt"""
         file_hint = ""
         if file_path and os.path.exists(file_path):
             file_hint = (
                 f"\n\n【已上传文件】{file_path}\n"
                 "建议先调用 get_data_info 了解数据结构，再调用 analyze_data 执行分析。"
             )
-
-        intent_hint = ""
-        if domain or logic:
-            from src.router import DOMAIN_CONTEXT, LOGIC_CONTEXT
-            parts = []
-            if domain and domain in DOMAIN_CONTEXT:
-                parts.append(f"业务领域：{DOMAIN_CONTEXT[domain]}")
-            if logic and logic in LOGIC_CONTEXT:
-                parts.append(f"分析逻辑：{LOGIC_CONTEXT[logic]}")
-            if parts:
-                intent_hint = "\n\n【意图预判（路由器已识别）】\n" + "\n".join(parts)
 
         return (
             "你是 OpsMind 企业智能助手，专注于企业数据分析与知识问答。\n\n"
@@ -632,7 +477,6 @@ class OpsMindAgent:
             "- 若 get_data_info 中某列 high_cardinality=true，在 analyze_data 的 query 中\n"
             "  提示'该列基数高，bar 图请加 top_n 限制'，避免图表渲染失败\n"
             "- 工具调用失败时，向用户说明失败原因，不要重复调用相同参数的工具"
-            + intent_hint
             + file_hint
         )
 
