@@ -131,6 +131,7 @@ class IntentResult:
     primary: str                      # "RAG" 或 "DATA"
     domain: Optional[str] = None      # Domain 枚举值，可为 None
     logic: Optional[str] = None       # LogicPattern 枚举值，可为 None
+    confidence: float = 1.0           # 分类置信度 0~1（domain/logic 维度）
 
     @property
     def domain_context(self) -> str:
@@ -147,6 +148,7 @@ class IntentResult:
             "primary": self.primary,
             "domain": self.domain,
             "logic": self.logic,
+            "confidence": self.confidence,
         }
 
 
@@ -177,7 +179,13 @@ _SYSTEM_PROMPT = """你是一个企业智能运营助手的意图识别专家，
 - PROCESS      : 流程图、里程碑、项目进度、任务排期、甘特图、时序
 
 【输出格式】严格输出 JSON，不含任何注释或多余文字：
-{"primary":"DATA","domain":"HR","logic":"DISTRIBUTION"}
+{"primary":"DATA","domain":"HR","logic":"DISTRIBUTION","confidence":0.9}
+
+【confidence 说明】
+- 取值 0.0~1.0，表示你对 domain 和 logic 判断的把握程度
+- 查询中明确出现领域关键词（如"薪资""转化率""审批"）→ 0.85~1.0
+- 查询较通用、可跨领域（如"帮我分析数据"）→ 0.4~0.6
+- 完全无法判断 domain/logic 时填 null，confidence 填 0.3 以下
 """
 
 
@@ -202,7 +210,7 @@ def classify_query(user_query: str) -> IntentResult:
                 {"role": "user", "content": user_query},
             ],
             temperature=0.1,
-            max_tokens=60,
+            max_tokens=80,
         )
 
         raw = response.choices[0].message.content.strip()
@@ -234,8 +242,18 @@ def classify_query(user_query: str) -> IntentResult:
             if raw_logic in LogicPattern._value2member_map_:
                 logic = raw_logic
 
-        result = IntentResult(primary=primary, domain=domain, logic=logic)
-        logger.info(f"[Router] 分类结果: primary={primary}, domain={domain}, logic={logic}")
+        raw_conf = data.get("confidence")
+        try:
+            confidence = float(raw_conf) if raw_conf is not None else 1.0
+            confidence = max(0.0, min(1.0, confidence))
+        except (TypeError, ValueError):
+            confidence = 1.0
+
+        result = IntentResult(primary=primary, domain=domain, logic=logic, confidence=confidence)
+        logger.info(
+            f"[Router] 分类结果: primary={primary}, domain={domain}, "
+            f"logic={logic}, confidence={confidence:.2f}"
+        )
         return result
 
     except Exception as e:

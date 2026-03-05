@@ -73,7 +73,7 @@ st.markdown("""
         color: #f1f5f9;
         padding: 14px 18px;
         border-radius: 18px 18px 18px 4px;
-        margin: 8px 0 8px auto;
+        margin: 8px auto 8px 0;
         max-width: 75%;
         word-wrap: break-word;
         border: 1px solid #475569;
@@ -329,6 +329,8 @@ def init_session_state():
         st.session_state.refresh_sessions = False
     if "table_config" not in st.session_state:
         st.session_state.table_config = None
+    if "renaming_session" not in st.session_state:
+        st.session_state.renaming_session = None
 
 
 init_session_state()
@@ -364,29 +366,39 @@ def display_message(message: dict):
     content = message.get("content", "")
     timestamp = message.get("timestamp", "")
     intent = message.get("intent", "")
-    
+
     if role == "user":
-        col1, col2 = st.columns([0.1, 0.9])
-        with col1:
-            st.write("👤")
-        with col2:
-            st.markdown(f"**你** · {timestamp}")
+        # 用户消息：右对齐，图标在右侧
+        col_msg, col_icon = st.columns([0.88, 0.12])
+        with col_msg:
+            st.markdown(
+                f"<div style='text-align:right; font-size:0.82em; color:#94a3b8; margin-bottom:2px;'>"
+                f"你 · {timestamp}</div>",
+                unsafe_allow_html=True
+            )
             st.markdown(f"<div class='user-message'>{content}</div>", unsafe_allow_html=True)
-    
+        with col_icon:
+            st.markdown("<div style='padding-top:20px; text-align:center;'>👤</div>", unsafe_allow_html=True)
+
     elif role == "assistant":
-        col1, col2 = st.columns([0.1, 0.9])
-        with col1:
-            st.write("🤖")
-        with col2:
+        # 助手消息：左对齐，图标在左侧
+        col_icon, col_msg = st.columns([0.08, 0.92])
+        with col_icon:
+            st.markdown("<div style='padding-top:20px; text-align:center;'>🤖</div>", unsafe_allow_html=True)
+        with col_msg:
+            label = "**OpsMind 助手**"
             if intent:
-                st.markdown(f"**OpsMind 助手** · **【{intent}】** · {timestamp}")
-            else:
-                st.markdown(f"**OpsMind 助手** · {timestamp}")
+                label += f" · **【{intent}】**"
+            label += f" · {timestamp}"
+            st.markdown(
+                f"<div style='font-size:0.82em; color:#94a3b8; margin-bottom:2px;'>{label}</div>",
+                unsafe_allow_html=True
+            )
             st.markdown(f"<div class='assistant-message'>{content}</div>", unsafe_allow_html=True)
-    
+
     elif role == "info":
         st.markdown(f"<div class='info-message'>ℹ️ 提示: {content}</div>", unsafe_allow_html=True)
-    
+
     elif role == "error":
         st.markdown(f"<div class='error-message'>❌ 错误: {content}</div>", unsafe_allow_html=True)
 
@@ -410,9 +422,8 @@ def get_preview_dataframe(file_path):
 
 
 def handle_query(query: str):
-    """处理用户查询（通过 ReAct Agent）"""
+    """处理用户查询（流式输出版）"""
     timestamp = format_timestamp()
-    # 仅更新显示列表；写入 context_manager 由 process_query 负责
     st.session_state.messages.append({
         "role": "user",
         "content": query,
@@ -420,91 +431,111 @@ def handle_query(query: str):
         "intent": None,
     })
 
-    with st.status("处理中...", expanded=True) as status:
-        core = st.session_state.core
-        core.set_charts_path(st.session_state.chart_save_path)
-        try:
-            result = core.process_query(query, st.session_state.current_session_id)
-            status_val = result.get("status", "error")
-            intent = result.get("intent", "RAG")
+    core = st.session_state.core
+    core.set_charts_path(st.session_state.chart_save_path)
+    gen = core.process_query_streaming(query, st.session_state.current_session_id)
 
-            if status_val == "success":
-                response = result.get("response") or result.get("answer", "无分析结果")
-                data_shape = result.get("data_shape", "")
-                sources = result.get("sources", [])
-                content = response
-                if data_shape:
-                    content += f"\n\n📊 **数据规模:** {data_shape}"
-                if sources:
-                    content += "\n\n📌 **从以下文档中获取:**\n"
-                    for src in sources[:3]:
-                        content += f"• {src}\n"
+    result = None
+    first_non_progress = None
 
-                # 仅追加到显示列表（context_manager 已由 process_query 写入）
-                st.session_state.messages.append({
-                    "role": "assistant",
-                    "content": content,
-                    "timestamp": format_timestamp(),
-                    "intent": intent,
-                })
-
-                if intent in ("DATA", "MIXED"):
-                    chart_recommendations = result.get("chart_recommendations", [])
-                    if chart_recommendations:
-                        st.write("✓ 智能推荐图表：")
-                        for rec in chart_recommendations:
-                            score = int(rec.get("score", 0) * 100)
-                            st.write(f"  • {rec['chart_type']} (匹配度: {score}%)")
-
-                    interactive_charts = result.get("interactive_charts", {})
-                    if interactive_charts:
-                        st.write(f"✓ 已生成 {len(interactive_charts)} 个交互式图表")
-                        st.session_state.last_interactive_charts = interactive_charts
-                        st.session_state.last_recommendations = chart_recommendations
-
-                    chart_files = result.get("chart_files", [])
-                    if chart_files:
-                        st.write(f"✓ 已导出 {len(chart_files)} 个图表文件")
-
-                    table_files = result.get("tables", [])
-                    if table_files:
-                        st.write(f"✓ 已生成 {len(table_files)} 个数据表格")
-
-                    chart_suggestions = result.get("chart_suggestions", {})
-                    if chart_suggestions and chart_suggestions.get("tips"):
-                        st.write("💡 **图表优化建议：**")
-                        for tip in chart_suggestions["tips"]:
-                            st.info(f"{tip['message']}\n\n{tip['hint']}")
-                else:
-                    st.write("✓ 知识库查询完成")
-
-                status.update(label="已完成", state="complete")
-
-            elif status_val == "waiting":
-                content = result.get("message", "请上传文件")
-                st.session_state.messages.append({
-                    "role": "info",
-                    "content": content,
-                    "timestamp": format_timestamp(),
-                })
-                status.update(label="等待文件", state="running")
-
+    # ── 阶段 1：工具调用进度（在 status 框内实时更新）─────────────────────────
+    with st.status("思考中...", expanded=True) as status:
+        for event_type, event_data in gen:
+            if event_type == "progress":
+                status.write(event_data)
             else:
-                error_msg = result.get("error", "未知错误")
-                st.session_state.messages.append({
-                    "role": "error",
-                    "content": f"处理失败: {error_msg}",
-                    "timestamp": format_timestamp(),
-                })
-                status.update(label="错误", state="error")
+                first_non_progress = (event_type, event_data)
+                break
+        status.update(label="✅ 分析完成", state="complete")
 
-        except Exception as e:
-            st.session_state.messages.append({
-                "role": "error",
-                "content": f"处理错误: {str(e)}",
-                "timestamp": format_timestamp(),
-            })
-            status.update(label="错误", state="error")
+    # ── 阶段 2：流式输出最终回答（在 status 框下方）─────────────────────────
+    col_icon, col_msg = st.columns([0.08, 0.92])
+    with col_icon:
+        st.markdown("<div style='padding-top:20px; text-align:center;'>🤖</div>", unsafe_allow_html=True)
+    with col_msg:
+        st.markdown(
+            f"<div style='font-size:0.82em; color:#94a3b8; margin-bottom:2px;'>"
+            f"**OpsMind 助手** · {format_timestamp()}</div>",
+            unsafe_allow_html=True
+        )
+        response_area = st.empty()
+        full_response = ""
+
+        # 处理 break 出 status 循环前拿到的第一个非 progress 事件
+        def _process_event(evt, data):
+            nonlocal full_response, result
+            if evt == "chunk":
+                full_response += data
+                response_area.markdown(
+                    f"<div class='assistant-message'>{full_response}▌</div>",
+                    unsafe_allow_html=True
+                )
+            elif evt == "done":
+                result = data
+
+        if first_non_progress:
+            _process_event(*first_non_progress)
+
+        # 继续消费剩余事件
+        for event_type, event_data in gen:
+            _process_event(event_type, event_data)
+
+        # 最终渲染（去掉光标 ▌）
+        if full_response:
+            response_area.markdown(
+                f"<div class='assistant-message'>{full_response}</div>",
+                unsafe_allow_html=True
+            )
+
+    # ── 阶段 3：处理结果、写入 session state、渲染图表 ──────────────────────
+    if result is None:
+        result = {"status": "error", "error": "未收到结果"}
+
+    status_val = result.get("status", "error")
+    intent = result.get("intent", "RAG")
+
+    if status_val == "success":
+        # 构建完整回答内容（含数据规模、来源）
+        response_text = full_response or result.get("response") or result.get("answer", "")
+        data_shape = result.get("data_shape", "")
+        sources = result.get("sources", [])
+        content = response_text
+        if data_shape:
+            content += f"\n\n📊 **数据规模:** {data_shape}"
+        if sources:
+            content += "\n\n📌 **从以下文档中获取:**\n"
+            for src in sources[:3]:
+                content += f"• {src}\n"
+
+        st.session_state.messages.append({
+            "role": "assistant",
+            "content": content,
+            "timestamp": format_timestamp(),
+            "intent": intent,
+        })
+
+        if intent in ("DATA", "MIXED"):
+            interactive_charts = result.get("interactive_charts", {})
+            chart_recommendations = result.get("chart_recommendations", [])
+            if interactive_charts:
+                st.session_state.last_interactive_charts = interactive_charts
+                st.session_state.last_recommendations = chart_recommendations
+
+    elif status_val == "waiting":
+        content = result.get("message", "请上传文件")
+        st.session_state.messages.append({
+            "role": "info",
+            "content": content,
+            "timestamp": format_timestamp(),
+        })
+
+    else:
+        error_msg = result.get("error", "未知错误")
+        st.session_state.messages.append({
+            "role": "error",
+            "content": f"处理失败: {error_msg}",
+            "timestamp": format_timestamp(),
+        })
 
 
 def switch_to_session(session_id: str):
@@ -534,38 +565,64 @@ def delete_current_session():
 
 
 def render_session_list():
-    """渲染会话列表"""
+    """渲染会话列表（含重命名功能）"""
     sessions = st.session_state.core.list_sessions()
-    
+
     st.markdown("### 💬 会话列表")
-    
+
     if st.button("➕ 新建会话", use_container_width=True, key="new_session_btn"):
         create_new_session()
-    
+
     st.divider()
-    
+
     for session in sessions:
-        is_active = session["session_id"] == st.session_state.current_session_id
-        active_class = "active" if is_active else ""
-        
-        col1, col2 = st.columns([0.85, 0.15])
-        
-        with col1:
-            if st.button(
-                f"{'▶ ' if is_active else ''}{session['title'][:20]}{'...' if len(session['title']) > 20 else ''}",
-                key=f"session_{session['session_id']}",
-                use_container_width=True,
-            ):
-                if not is_active:
-                    switch_to_session(session["session_id"])
-        
-        with col2:
-            if is_active:
-                if st.button("🗑️", key=f"del_{session['session_id']}", help="删除会话"):
-                    delete_current_session()
-        
-        if is_active:
-            st.caption(f"📁 {session.get('file_path', '无文件')[-30:] if session.get('file_path') else '无关联文件'}")
+        sid = session["session_id"]
+        is_active = sid == st.session_state.current_session_id
+        is_renaming = st.session_state.renaming_session == sid
+        title_display = session["title"][:22] + ("…" if len(session["title"]) > 22 else "")
+
+        if is_renaming:
+            # 重命名输入框
+            new_title = st.text_input(
+                "新名称",
+                value=session["title"],
+                key=f"rename_input_{sid}",
+                max_chars=50,
+                label_visibility="collapsed",
+            )
+            col_ok, col_cancel = st.columns(2)
+            with col_ok:
+                if st.button("✓ 确认", key=f"rename_ok_{sid}", use_container_width=True):
+                    if new_title.strip():
+                        st.session_state.core.rename_session(sid, new_title.strip())
+                    st.session_state.renaming_session = None
+                    st.rerun()
+            with col_cancel:
+                if st.button("✗ 取消", key=f"rename_cancel_{sid}", use_container_width=True):
+                    st.session_state.renaming_session = None
+                    st.rerun()
+        else:
+            col_title, col_rename, col_del = st.columns([0.72, 0.14, 0.14])
+            with col_title:
+                label = f"{'▶ ' if is_active else ''}{title_display}"
+                if st.button(label, key=f"session_{sid}", use_container_width=True):
+                    if not is_active:
+                        switch_to_session(sid)
+            with col_rename:
+                if st.button("✏️", key=f"rename_{sid}", help="重命名会话"):
+                    st.session_state.renaming_session = sid
+                    st.rerun()
+            with col_del:
+                if is_active:
+                    if st.button("🗑️", key=f"del_{sid}", help="删除会话"):
+                        delete_current_session()
+                else:
+                    st.write("")
+
+        if is_active and not is_renaming:
+            st.caption(
+                f"📁 {session.get('file_path', '')[-30:] if session.get('file_path') else '无关联文件'}"
+            )
 
 
 def show_structure_ui(detection: dict, df: pd.DataFrame):

@@ -442,11 +442,36 @@ class OpsMindCore:
             # 去掉刚刚添加的 user 消息（Agent 会自己拼接），避免重复
             history = [m for m in history if not (m.get("role") == "user" and m.get("content") == query)]
 
+            # 路由器预判：单次 LLM 调用获取 domain/logic，注入 Agent 上下文
+            # 置信度低于阈值时丢弃 domain/logic，避免错误意图误导分析
+            CONFIDENCE_THRESHOLD = 0.6
+            try:
+                intent_result = classify_query(query)
+                self._last_intent_result = intent_result
+                if intent_result.confidence >= CONFIDENCE_THRESHOLD:
+                    pre_domain = intent_result.domain
+                    pre_logic  = intent_result.logic
+                    logger.info(
+                        f"[Router] domain={pre_domain}, logic={pre_logic}, "
+                        f"confidence={intent_result.confidence:.2f} ✓"
+                    )
+                else:
+                    pre_domain = pre_logic = None
+                    logger.info(
+                        f"[Router] 置信度 {intent_result.confidence:.2f} < {CONFIDENCE_THRESHOLD}，"
+                        f"丢弃 domain/logic 预判"
+                    )
+            except Exception as e:
+                logger.warning(f"[Router] classify_query 失败，跳过预判: {e}")
+                pre_domain = pre_logic = None
+
             # 委托 Agent 执行 ReAct 循环
             result = self.agent.run(
                 query=query,
                 file_path=file_path,
-                session_messages=history
+                session_messages=history,
+                domain=pre_domain,
+                logic=pre_logic
             )
 
             # 补充会话/时间信息
@@ -550,6 +575,121 @@ class OpsMindCore:
         self.clear_session()
         logger.info("工作流已重置")
     
+    def rename_session(self, session_id: str, title: str) -> bool:
+        """重命名会话标题"""
+        return self.context_manager.rename_session(session_id, title)
+
+    def process_query_streaming(self, query: str, session_id: str = None):
+        """
+        process_query() 的生成器版本。
+
+        Yields:
+            ("progress", str)  — 意图识别 / 工具调用进度
+            ("chunk",    str)  — 最终回答的逐词文本片段
+            ("done",     dict) — 最终结果字典（与 process_query 返回结构相同）
+        """
+        if session_id is None:
+            session_id = self.current_session_id
+
+        try:
+            self.current_state = WorkflowState.PROCESSING
+
+            self.context_manager.add_message(
+                role="user", content=query, session_id=session_id
+            )
+
+            file_path = self.context_manager.get_session_file(session_id)
+            if file_path and not os.path.exists(file_path):
+                logger.warning(f"文件已丢失: {file_path}，清除会话文件记录")
+                self.context_manager.set_session_file(session_id, None)
+                file_path = None
+
+            history = self.context_manager.get_messages(session_id)[-10:]
+            history = [m for m in history if not (m.get("role") == "user" and m.get("content") == query)]
+
+            # 路由器预判
+            CONFIDENCE_THRESHOLD = 0.6
+            try:
+                intent_result = classify_query(query)
+                self._last_intent_result = intent_result
+                if intent_result.confidence >= CONFIDENCE_THRESHOLD:
+                    pre_domain = intent_result.domain
+                    pre_logic  = intent_result.logic
+                    label = f"{intent_result.primary}"
+                    if pre_domain:
+                        label += f" / {pre_domain}"
+                    if pre_logic:
+                        label += f" / {pre_logic}"
+                    yield ("progress", f"🧭 意图识别: {label} (置信度 {intent_result.confidence:.0%})")
+                else:
+                    pre_domain = pre_logic = None
+                    yield ("progress", f"🧭 意图识别: {intent_result.primary} (置信度低，跳过领域预判)")
+            except Exception as e:
+                logger.warning(f"[Router] classify_query 失败: {e}")
+                pre_domain = pre_logic = None
+                yield ("progress", "🧭 意图识别完成")
+
+            # 委托 Agent 流式执行
+            full_response = ""
+            result = None
+
+            for event_type, event_data in self.agent.run_streaming(
+                query=query,
+                file_path=file_path,
+                session_messages=history,
+                domain=pre_domain,
+                logic=pre_logic,
+            ):
+                if event_type == "progress":
+                    yield ("progress", event_data)
+                elif event_type == "chunk":
+                    full_response += event_data
+                    yield ("chunk", event_data)
+                elif event_type == "done":
+                    result = event_data
+
+            # 补全元信息
+            if result is None:
+                result = {"status": "error", "error": "Agent 未返回结果"}
+
+            result["session_id"] = session_id
+            result.setdefault("timestamp", datetime.now().isoformat())
+
+            intent_str = result.get("intent", "RAG")
+            try:
+                self.current_intent = IntentType(intent_str if intent_str in ("RAG", "DATA") else "RAG")
+            except ValueError:
+                self.current_intent = IntentType.RAG
+            self.current_state = WorkflowState.SUCCESS
+
+            if result.get("status") == "success":
+                self.context_manager.add_message(
+                    role="assistant",
+                    content=full_response,
+                    intent=intent_str,
+                    session_id=session_id,
+                    metadata={
+                        "sources": result.get("sources", []),
+                        "charts": result.get("chart_files", []),
+                        "tables": result.get("tables", []),
+                        "tool_calls": result.get("tool_calls_log", [])
+                    }
+                )
+                self.context_manager.auto_title_from_first_message(session_id)
+
+            yield ("done", result)
+
+        except Exception as e:
+            logger.error(f"流式查询处理失败: {str(e)}", exc_info=True)
+            self.current_state = WorkflowState.ERROR
+            yield ("done", {
+                "status": "error",
+                "query": query,
+                "error": f"处理失败: {str(e)}",
+                "timestamp": datetime.now().isoformat(),
+                "session_id": session_id
+            })
+
     def compress_context(self, session_id: str = None) -> Optional[str]:
         """
         压缩会话上下文
