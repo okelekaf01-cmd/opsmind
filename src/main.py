@@ -27,280 +27,603 @@ st.set_page_config(
 
 st.markdown("""
     <style>
-    * {
-        font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
+    @import url('https://fonts.googleapis.com/icon?family=Material+Icons+Round');
+
+    /* ─────────────────────────────────────────
+       BASE — Light Airy Foundation
+    ───────────────────────────────────────── */
+    *, *::before, *::after {
+        font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif !important;
+        box-sizing: border-box;
+        -webkit-font-smoothing: antialiased;
     }
-    
-    .main {
-        max-width: 1200px;
-        margin: 0 auto;
-        padding-top: 2rem;
+
+    /* App background: warm near-white, never pure white */
+    .stApp,
+    [data-testid="stAppViewContainer"],
+    [data-testid="stMain"] {
+        background: #F2F2F7 !important;
+        color: #1A1A1E !important;
     }
-    
-    [data-testid="stSidebar"] {
-        background-color: #2d3748;
+    [data-testid="stHeader"] {
+        background: rgba(242,242,247,0.85) !important;
+        backdrop-filter: blur(20px) !important;
+        -webkit-backdrop-filter: blur(20px) !important;
     }
-    
-    .card-container {
-        background-color: #ffffff;
-        border-radius: 12px;
-        padding: 20px;
-        margin: 10px 0;
-        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
-        border: 1px solid #f0f0f0;
-        transition: all 0.3s ease;
+
+    .main .block-container {
+        max-width: 840px !important;
+        padding-top: 2.4rem !important;
+        padding-bottom: 3.6rem !important;
     }
-    
-    .card-container:hover {
-        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
-        transform: translateY(-2px);
+
+    /* ─────────────────────────────────────────
+       SIDEBAR — Frosted Glass Panel
+    ───────────────────────────────────────── */
+    [data-testid="stSidebar"],
+    [data-testid="stSidebar"] > div {
+        background: rgba(248,248,252,0.88) !important;
+        backdrop-filter: blur(24px) !important;
+        -webkit-backdrop-filter: blur(24px) !important;
+        border-right: 1px solid rgba(0,0,0,0.06) !important;
     }
-    
+    section[data-testid="stSidebar"] { min-width: 272px !important; }
+
+    /* Sidebar text */
+    [data-testid="stSidebar"] p,
+    [data-testid="stSidebar"] label,
+    [data-testid="stSidebar"] .stMarkdown { color: #6E6E73 !important; font-size: 0.875rem !important; }
+    [data-testid="stSidebar"] .stCaption  { color: #AEAEB2 !important; font-size: 0.80rem !important; }
+
+    /* Sidebar all buttons — no background, hover only */
+    [data-testid="stSidebar"] .stButton > button {
+        background: transparent !important;
+        color: #3A3A3E !important;
+        border: none !important;
+        border-radius: 10px !important;
+        padding: 10px 14px !important;
+        font-size: 0.9rem !important;
+        font-weight: 400 !important;
+        min-height: 40px !important;
+        width: 100% !important;
+        box-shadow: none !important;
+        transform: none !important;
+        transition: background 0.12s ease !important;
+        text-align: left !important;
+        justify-content: flex-start !important;
+    }
+    [data-testid="stSidebar"] .stButton > button:hover {
+        background: rgba(0,0,0,0.05) !important;
+        color: #1A1A1E !important;
+        transform: none !important;
+        box-shadow: none !important;
+    }
+
+    /* New session button — accent outline, no fill */
+    [data-testid="stSidebar"] .stButton:first-of-type > button {
+        background: transparent !important;
+        border: 1px solid rgba(107,92,231,0.35) !important;
+        color: #6B5CE7 !important;
+        font-weight: 500 !important;
+        justify-content: center !important;
+        border-radius: 10px !important;
+        box-shadow: 0 2px 10px rgba(107,92,231,0.10) !important;
+    }
+    [data-testid="stSidebar"] .stButton:first-of-type > button:hover {
+        background: rgba(107,92,231,0.07) !important;
+        border-color: rgba(107,92,231,0.55) !important;
+    }
+
+    /* Session row */
+    [data-testid="stSidebar"] [data-testid="stHorizontalBlock"] {
+        gap: 2px !important; align-items: center !important;
+    }
+    [data-testid="stSidebar"] [data-testid="stHorizontalBlock"] .stButton { margin-bottom: 0 !important; }
+    [data-testid="stSidebar"] [data-testid="stHorizontalBlock"] [data-testid="stColumn"]:first-child .stButton > button {
+        justify-content: flex-start !important; color: #3A3A3E !important; padding: 10px 10px 10px 14px !important;
+    }
+    [data-testid="stSidebar"] [data-testid="stHorizontalBlock"] [data-testid="stColumn"]:not(:first-child) .stButton > button {
+        padding: 8px 6px !important; min-height: 36px !important;
+        justify-content: center !important; font-size: 0.82rem !important; opacity: 0.25 !important;
+    }
+    [data-testid="stSidebar"] [data-testid="stHorizontalBlock"] [data-testid="stColumn"]:not(:first-child) .stButton > button:hover {
+        opacity: 1 !important; background: rgba(0,0,0,0.05) !important;
+    }
+
+    /* Session metadata */
+    .session-meta-row {
+        display: flex; align-items: center; gap: 4px;
+        padding: 0 10px 8px 16px; margin-top: -2px; line-height: 1.2;
+    }
+    .meta-date  { font-size: 0.70rem; color: #AEAEB2; white-space: nowrap; flex-shrink: 0; }
+    .meta-sep   { font-size: 0.70rem; color: rgba(174,174,178,0.5); flex-shrink: 0; }
+    .meta-file  { font-size: 0.70rem; color: #AEAEB2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 130px; }
+
+    /* Sidebar headings */
+    [data-testid="stSidebar"] h1,
+    [data-testid="stSidebar"] h2,
+    [data-testid="stSidebar"] h3 {
+        color: #AEAEB2 !important;
+        font-size: 0.72rem !important; font-weight: 600 !important;
+        letter-spacing: 0.08em !important; text-transform: uppercase !important;
+        margin-top: 1.4rem !important; margin-bottom: 0.5rem !important;
+        padding-bottom: 0 !important; border-bottom: none !important;
+    }
+
+    /* Sidebar expanders */
+    [data-testid="stSidebar"] [data-testid="stExpander"] {
+        background: rgba(255,255,255,0.60) !important;
+        border: none !important;
+        border-radius: 12px !important;
+        box-shadow: 0 1px 4px rgba(0,0,0,0.06) !important;
+    }
+    [data-testid="stSidebar"] [data-testid="stExpander"] summary { color: #3A3A3E !important; font-size: 0.875rem !important; }
+
+    /* Sidebar file uploader */
+    [data-testid="stSidebar"] [data-testid="stFileUploader"] {
+        background: rgba(255,255,255,0.70) !important;
+        border: 1.5px dashed rgba(107,92,231,0.25) !important;
+        border-radius: 12px !important; padding: 4px 0 !important;
+    }
+
+    /* Sidebar text / number inputs */
+    [data-testid="stSidebar"] .stTextInput input,
+    [data-testid="stSidebar"] .stNumberInput input {
+        background: rgba(255,255,255,0.80) !important;
+        border: none !important;
+        border-bottom: 1.5px solid rgba(0,0,0,0.12) !important;
+        border-radius: 0 !important;
+        color: #1A1A1E !important; font-size: 0.875rem !important;
+        box-shadow: none !important;
+    }
+    [data-testid="stSidebar"] .stTextInput input:focus,
+    [data-testid="stSidebar"] .stNumberInput input:focus {
+        border-bottom-color: #6B5CE7 !important;
+        box-shadow: none !important;
+    }
+
+    /* Sidebar multiselect */
+    [data-testid="stSidebar"] .stMultiSelect > div > div {
+        background: rgba(255,255,255,0.80) !important;
+        border: none !important; border-radius: 10px !important; color: #1A1A1E !important;
+        box-shadow: 0 1px 4px rgba(0,0,0,0.07) !important;
+    }
+
+    /* Sidebar divider */
+    [data-testid="stSidebar"] hr {
+        border: none !important; height: 1px !important;
+        background: rgba(0,0,0,0.07) !important; margin: 0.9rem 0 !important;
+    }
+
+    /* Code / inline-code in sidebar: strip green, use neutral */
+    [data-testid="stSidebar"] code,
+    [data-testid="stSidebar"] .stCaption code,
+    [data-testid="stSidebar"] .stMarkdown code {
+        background: #F3F4F6 !important;
+        color: #4B5563 !important;
+        border: 1px solid #E5E7EB !important;
+        border-radius: 5px !important;
+        padding: 1px 6px !important;
+        font-size: 0.82rem !important;
+        font-family: 'SF Mono', 'Fira Code', monospace !important;
+    }
+    [data-testid="stSidebar"] [data-testid="stFileUploader"],
+    [data-testid="stSidebar"] .stMarkdown { padding-left: 0 !important; }
+
+    /* ─────────────────────────────────────────
+       STATUS BAR (replaces metric cards)
+    ───────────────────────────────────────── */
+    .status-bar {
+        display: flex;
+        align-items: center;
+        gap: 20px;
+        padding: 10px 0 18px;
+        flex-wrap: wrap;
+    }
+    .s-item {
+        display: flex; align-items: center; gap: 6px;
+        background: rgba(0,0,0,0.04);
+        padding: 4px 10px 4px 8px;
+        border-radius: 99px;
+        transition: background 0.12s ease;
+    }
+    .s-item:hover { background: rgba(107,92,231,0.07); }
+    .s-dot {
+        width: 7px; height: 7px; border-radius: 50%;
+        background: #34C759; flex-shrink: 0;
+        box-shadow: 0 0 0 2px rgba(52,199,89,0.18);
+    }
+    .s-dot.inactive { background: #AEAEB2; box-shadow: none; }
+    .s-dot.accent   { background: #6B5CE7; box-shadow: 0 0 0 2px rgba(107,92,231,0.18); }
+    .s-text { font-size: 0.82rem; color: #6E6E73; font-weight: 400; }
+    .s-sep  { color: #D1D1D6; font-size: 0.9rem; user-select: none; }
+
+    /* ─────────────────────────────────────────
+       MESSAGES — Airy Floating Cards
+    ───────────────────────────────────────── */
     .user-message {
-        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-        color: #ffffff;
-        padding: 14px 18px;
+        background: rgba(107,92,231,0.10);
+        color: #2C2C30;
+        padding: 13px 18px;
         border-radius: 18px 18px 4px 18px;
         margin: 8px 0 8px auto;
-        max-width: 75%;
+        max-width: 76%;
         word-wrap: break-word;
-        box-shadow: 0 2px 6px rgba(102, 126, 234, 0.3);
-        animation: slideInRight 0.3s ease;
+        font-size: 0.925rem;
+        line-height: 1.65;
     }
-    
+
     .assistant-message {
-        background: linear-gradient(135deg, #1e293b 0%, #334155 100%);
-        color: #f1f5f9;
-        padding: 14px 18px;
-        border-radius: 18px 18px 18px 4px;
+        background: rgba(255,255,255,0.85);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        color: #1A1A1E;
+        padding: 16px 20px;
+        border-radius: 4px 18px 18px 18px;
         margin: 8px auto 8px 0;
-        max-width: 75%;
+        max-width: 88%;
         word-wrap: break-word;
-        border: 1px solid #475569;
-        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
-        animation: slideInLeft 0.3s ease;
+        font-size: 0.925rem;
+        line-height: 1.75;
+        box-shadow: 0 2px 16px rgba(0,0,0,0.07), 0 0 0 1px rgba(0,0,0,0.04);
     }
-    
+
     .info-message {
-        background-color: #dbeafe;
-        color: #1e40af;
-        padding: 12px 16px;
-        border-radius: 8px;
-        border-left: 4px solid #3b82f6;
-        margin: 8px 0;
+        background: rgba(52,199,89,0.08);
+        color: #1A7A38;
+        padding: 12px 18px;
+        border-radius: 10px;
+        border-left: 3px solid #34C759;
+        margin: 8px 0; font-size: 0.875rem;
     }
-    
     .error-message {
-        background-color: #fee2e2;
-        color: #991b1b;
-        padding: 12px 16px;
-        border-radius: 8px;
-        border-left: 4px solid #ef4444;
-        margin: 8px 0;
+        background: rgba(255,59,48,0.07);
+        color: #C0392B;
+        padding: 12px 18px;
+        border-radius: 10px;
+        border-left: 3px solid #FF3B30;
+        margin: 8px 0; font-size: 0.875rem;
     }
-    
-    @keyframes slideInRight {
-        from {
-            opacity: 0;
-            transform: translateX(20px);
-        }
-        to {
-            opacity: 1;
-            transform: translateX(0);
-        }
-    }
-    
-    @keyframes slideInLeft {
-        from {
-            opacity: 0;
-            transform: translateX(-20px);
-        }
-        to {
-            opacity: 1;
-            transform: translateX(0);
-        }
-    }
-    
-    .upload-area {
-        border: 2px dashed #cbd5e1;
-        border-radius: 12px;
-        padding: 20px;
-        background-color: #f8fafc;
-        transition: all 0.3s ease;
-    }
-    
-    .upload-area:hover {
-        border-color: #3b82f6;
-        background-color: #eff6ff;
-    }
-    
-    .main-title {
-        color: #1f2937;
-        font-size: 2.5em;
-        font-weight: 700;
-        margin-bottom: 0.5rem;
-        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-        -webkit-background-clip: text;
-        -webkit-text-fill-color: transparent;
-        background-clip: text;
-    }
-    
-    .subtitle {
-        color: #6b7280;
-        font-size: 1.1em;
-        margin-bottom: 2rem;
-    }
-    
-    .metric-card {
-        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-        color: white;
-        padding: 20px;
-        border-radius: 12px;
-        text-align: center;
-        box-shadow: 0 4px 12px rgba(102, 126, 234, 0.2);
-    }
-    
-    .metric-label {
-        font-size: 0.9em;
-        opacity: 0.9;
-        margin-bottom: 8px;
-    }
-    
-    .metric-value {
-        font-size: 1.8em;
-        font-weight: 700;
-    }
-    
-    .chart-container {
-        background-color: #ffffff;
-        border-radius: 12px;
-        padding: 20px;
-        border: 1px solid #f0f0f0;
-        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
-        margin: 15px 0;
-    }
-    
+
+    /* ─────────────────────────────────────────
+       GLOBAL BUTTONS — Minimal, no heavy fill
+    ───────────────────────────────────────── */
     .stButton > button {
-        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-        color: white;
-        border: none;
-        border-radius: 8px;
-        padding: 10px 20px;
-        font-weight: 600;
-        transition: all 0.3s ease;
+        background: rgba(255,255,255,0.80) !important;
+        color: #3A3A3E !important;
+        border: none !important;
+        border-radius: 10px !important;
+        padding: 9px 18px !important;
+        font-weight: 500 !important;
+        font-size: 0.875rem !important;
+        transition: background 0.12s ease, box-shadow 0.12s ease !important;
+        box-shadow: 0 1px 6px rgba(0,0,0,0.09) !important;
+        transform: none !important;
     }
-    
     .stButton > button:hover {
-        transform: translateY(-2px);
-        box-shadow: 0 4px 12px rgba(102, 126, 234, 0.3);
+        background: rgba(255,255,255,0.96) !important;
+        box-shadow: 0 2px 12px rgba(0,0,0,0.13) !important;
+        transform: none !important;
     }
-    
-    .session-item {
-        padding: 10px 12px;
-        border-radius: 8px;
-        margin: 4px 0;
-        cursor: pointer;
-        transition: all 0.2s ease;
+    .stButton > button:active {
+        background: rgba(240,240,245,1) !important;
+        box-shadow: 0 1px 4px rgba(0,0,0,0.08) !important;
+        transform: none !important;
     }
-    
-    .session-item:hover {
-        background-color: rgba(255, 255, 255, 0.1);
+
+    /* Send button — accent fill */
+    [data-testid="stHorizontalBlock"] > [data-testid="column"]:last-child .stButton > button {
+        background: #6B5CE7 !important;
+        color: #ffffff !important;
+        border: none !important;
+        border-radius: 10px !important;
+        box-shadow: 0 2px 10px rgba(107,92,231,0.25) !important;
     }
-    
-    .session-item.active {
-        background-color: rgba(102, 126, 234, 0.3);
-        border-left: 3px solid #667eea;
+    [data-testid="stHorizontalBlock"] > [data-testid="column"]:last-child .stButton > button:hover {
+        background: #5A4DD6 !important;
+        box-shadow: 0 4px 14px rgba(107,92,231,0.35) !important;
     }
-    
-    .session-title {
-        font-weight: 500;
-        color: #f1f5f9;
-        font-size: 0.95em;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
+
+    /* ─────────────────────────────────────────
+       TEXT INPUT — Floating card, no border
+    ───────────────────────────────────────── */
+    .stTextInput > div > div > input,
+    .stTextArea > div > div > textarea {
+        border: 1px solid #E5E7EB !important;
+        border-radius: 10px !important;
+        background: #ffffff !important;
+        color: #1A1A1E !important;
+        font-size: 0.925rem !important;
+        padding: 10px 14px !important;
+        box-shadow: 0 1px 3px rgba(0,0,0,0.06) !important;
+        transition: border-color 0.15s ease, box-shadow 0.15s ease !important;
     }
-    
-    .session-meta {
-        font-size: 0.75em;
-        color: #94a3b8;
-        margin-top: 2px;
+    .stTextInput > div > div > input:focus,
+    .stTextArea > div > div > textarea:focus {
+        border-color: #6B5CE7 !important;
+        box-shadow: 0 0 0 3px rgba(107,92,231,0.12), 0 1px 3px rgba(0,0,0,0.06) !important;
+        background: #ffffff !important;
     }
-    
-    [data-testid="stSidebar"] [data-testid="stExpander"] {
-        background-color: transparent;
+    .stTextInput > div > div > input::placeholder,
+    .stTextArea > div > div > textarea::placeholder { color: #AEAEB2 !important; }
+
+    /* ─────────────────────────────────────────
+       MISC — divider, scrollbar, expanders, tabs
+    ───────────────────────────────────────── */
+    hr {
+        border: none !important; height: 1px !important;
+        background: rgba(0,0,0,0.07) !important; margin: 1.2rem 0 !important;
     }
-    
-    [data-testid="stSidebar"] [data-testid="stExpander"] details {
-        background-color: rgba(255, 255, 255, 0.05);
-        border-radius: 8px;
+
+    ::-webkit-scrollbar { width: 4px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(0,0,0,0.15); border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(107,92,231,0.35); }
+
+    /* Expanders (main area) */
+    [data-testid="stExpander"] {
+        background: rgba(255,255,255,0.70) !important;
+        border: none !important; border-radius: 14px !important;
+        box-shadow: 0 1px 8px rgba(0,0,0,0.06) !important;
     }
-    
-    section[data-testid="stSidebar"] {
-        min-width: 280px !important;
+
+    /* Streamlit status widget */
+    [data-testid="stStatusContainer"] {
+        background: rgba(255,255,255,0.75) !important;
+        border: none !important; border-radius: 14px !important;
+        box-shadow: 0 2px 12px rgba(0,0,0,0.07) !important;
     }
-    
-    section.main {
-        position: relative;
+
+    /* Selectbox / multiselect */
+    .stSelectbox > div > div, .stMultiSelect > div > div {
+        background: rgba(255,255,255,0.80) !important;
+        border: none !important; border-radius: 10px !important;
+        color: #1A1A1E !important;
+        box-shadow: 0 1px 6px rgba(0,0,0,0.07) !important;
     }
-    
-    .chat-input-fixed {
-        position: sticky;
-        bottom: 0;
-        background: linear-gradient(180deg, rgba(255,255,255,0) 0%, rgba(255,255,255,0.98) 15%, #ffffff 100%);
-        padding: 25px 0 15px 0;
-        margin-top: auto;
-        z-index: 100;
-        border-top: 1px solid #e5e7eb;
-        box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.08);
+
+    /* Tabs */
+    .stTabs [data-baseweb="tab-list"] {
+        background: rgba(0,0,0,0.04) !important;
+        border-radius: 12px !important; padding: 4px !important; gap: 4px !important;
     }
-    
-    .chat-messages-container {
-        flex: 1;
-        overflow-y: auto;
-        max-height: calc(100vh - 350px);
-        padding-right: 8px;
-        padding-bottom: 10px;
+    .stTabs [data-baseweb="tab"] {
+        background: transparent !important; color: #6E6E73 !important;
+        border-radius: 9px !important; padding: 6px 16px !important; font-size: 0.875rem !important;
     }
-    
-    .chat-messages-container::-webkit-scrollbar {
-        width: 6px;
+    .stTabs [aria-selected="true"] {
+        background: rgba(255,255,255,0.90) !important; color: #1A1A1E !important;
+        box-shadow: 0 1px 4px rgba(0,0,0,0.10) !important;
     }
-    
-    .chat-messages-container::-webkit-scrollbar-track {
-        background: #f1f5f9;
-        border-radius: 3px;
+
+    /* Dataframe */
+    [data-testid="stDataFrame"] {
+        border: none !important; border-radius: 12px !important;
+        box-shadow: 0 1px 8px rgba(0,0,0,0.07) !important;
     }
-    
-    .chat-messages-container::-webkit-scrollbar-thumb {
-        background: #cbd5e1;
-        border-radius: 3px;
+
+    /* Metrics widget */
+    [data-testid="stMetricValue"] { color: #1A1A1E !important; }
+    [data-testid="stMetricLabel"] { color: #8E8E93 !important; }
+
+    /* Caption */
+    .stCaption, [data-testid="stCaptionContainer"] { color: #AEAEB2 !important; }
+
+    /* Alerts */
+    .stAlert { border-radius: 12px !important; box-shadow: 0 1px 6px rgba(0,0,0,0.06) !important; }
+
+    /* ─────────────────────────────────────────
+       SIDEBAR COLLAPSE BUTTON
+    ───────────────────────────────────────── */
+    [data-testid="stSidebarCollapseButton"] span,
+    [data-testid="stSidebarNavCollapseButton"] span,
+    button[data-testid="stBaseButton-headerNoPadding"] span {
+        font-family: 'Material Icons Round', 'Material Icons' !important;
+        font-size: 20px !important; color: #8E8E93 !important;
+        font-style: normal; font-weight: normal; line-height: 1;
+        text-rendering: optimizeLegibility;
+        -webkit-font-feature-settings: 'liga';
     }
-    
-    .chat-messages-container::-webkit-scrollbar-thumb:hover {
-        background: #94a3b8;
+    [data-testid="stSidebarCollapseButton"] button,
+    [data-testid="stSidebarNavCollapseButton"] button,
+    button[data-testid="stBaseButton-headerNoPadding"] {
+        background: rgba(0,0,0,0.05) !important;
+        border: none !important; border-radius: 8px !important;
+        width: 32px !important; height: 32px !important;
+        display: flex !important; align-items: center !important; justify-content: center !important;
+        padding: 0 !important; cursor: pointer !important;
+        transition: background 0.12s ease !important;
+        box-shadow: none !important; transform: none !important;
     }
-    
-    .chat-layout-wrapper {
-        display: flex;
-        flex-direction: column;
-        min-height: calc(100vh - 280px);
+    [data-testid="stSidebarCollapseButton"] button:hover,
+    button[data-testid="stBaseButton-headerNoPadding"]:hover {
+        background: rgba(107,92,231,0.12) !important;
+        transform: none !important; box-shadow: none !important;
     }
-    
-    .scroll-to-bottom {
-        scroll-behavior: smooth;
+
+
+    /* ─────────────────────────────────────────
+       LIGHT-THEME GLOBAL FIXES
+       Force every dark Streamlit default to light
+    ───────────────────────────────────────── */
+
+    /* ── Root / body override (Streamlit dark-mode guard) ── */
+    body, .stApp { color-scheme: light !important; }
+
+    /* ── File uploader dropzone ── */
+    [data-testid="stFileUploader"],
+    [data-testid="stFileUploaderDropzone"],
+    section[data-testid="stFileUploadDropzone"] {
+        background: rgba(255,255,255,0.75) !important;
+        border: 1.5px dashed rgba(107,92,231,0.28) !important;
+        border-radius: 14px !important;
+        box-shadow: none !important;
     }
+    [data-testid="stFileUploaderDropzone"] label,
+    [data-testid="stFileUploaderDropzone"] p,
+    [data-testid="stFileUploaderDropzone"] span,
+    section[data-testid="stFileUploadDropzone"] span,
+    section[data-testid="stFileUploadDropzone"] p {
+        color: #8E8E93 !important;
+    }
+    /* "Browse files" button inside uploader */
+    [data-testid="stFileUploaderDropzone"] button,
+    section[data-testid="stFileUploadDropzone"] button {
+        background: rgba(107,92,231,0.10) !important;
+        color: #6B5CE7 !important;
+        border: 1px solid rgba(107,92,231,0.28) !important;
+        border-radius: 8px !important;
+        box-shadow: none !important;
+    }
+    [data-testid="stFileUploaderDropzone"] button:hover,
+    section[data-testid="stFileUploadDropzone"] button:hover {
+        background: rgba(107,92,231,0.18) !important;
+    }
+
+    /* ── All Streamlit native button variants ── */
+    button[kind="secondary"],
+    button[kind="primary"],
+    button[kind="tertiary"],
+    button[kind="borderless"],
+    button[data-testid="stBaseButton-secondary"],
+    button[data-testid="stBaseButton-primary"],
+    button[data-testid="stBaseButton-tertiary"],
+    button[data-testid="stBaseButton-borderless"] {
+        background: rgba(255,255,255,0.80) !important;
+        color: #3A3A3E !important;
+        border: none !important;
+        border-radius: 10px !important;
+        box-shadow: 0 1px 6px rgba(0,0,0,0.09) !important;
+    }
+    button[kind="secondary"]:hover,
+    button[kind="primary"]:hover,
+    button[kind="tertiary"]:hover,
+    button[kind="borderless"]:hover,
+    button[data-testid="stBaseButton-secondary"]:hover,
+    button[data-testid="stBaseButton-primary"]:hover {
+        background: rgba(255,255,255,0.96) !important;
+        box-shadow: 0 2px 12px rgba(0,0,0,0.12) !important;
+    }
+
+    /* ── Download button ── */
+    [data-testid="stDownloadButton"] button {
+        background: rgba(255,255,255,0.80) !important;
+        color: #3A3A3E !important;
+        border: none !important;
+        border-radius: 10px !important;
+        box-shadow: 0 1px 6px rgba(0,0,0,0.09) !important;
+    }
+
+    /* ── Number input ── */
+    .stNumberInput input {
+        background: rgba(255,255,255,0.90) !important;
+        border: none !important;
+        border-radius: 10px !important;
+        color: #1A1A1E !important;
+        box-shadow: 0 1px 6px rgba(0,0,0,0.08) !important;
+    }
+    .stNumberInput [data-testid="stNumberInputContainer"] {
+        background: rgba(255,255,255,0.90) !important;
+        border: none !important;
+        border-radius: 10px !important;
+        box-shadow: 0 1px 6px rgba(0,0,0,0.08) !important;
+    }
+    /* +/- stepper buttons */
+    .stNumberInput button {
+        background: transparent !important;
+        color: #6E6E73 !important;
+        border: none !important;
+        box-shadow: none !important;
+    }
+
+    /* ── Select box dropdown ── */
+    .stSelectbox [data-baseweb="select"] > div,
+    .stSelectbox [data-baseweb="select"] input,
+    [data-baseweb="popover"],
+    [data-baseweb="menu"] {
+        background: rgba(255,255,255,0.95) !important;
+        border: none !important;
+        border-radius: 10px !important;
+        color: #1A1A1E !important;
+        box-shadow: 0 4px 20px rgba(0,0,0,0.12) !important;
+    }
+    [data-baseweb="option"] { color: #1A1A1E !important; background: transparent !important; }
+    [data-baseweb="option"]:hover { background: rgba(107,92,231,0.08) !important; }
+
+    /* ── Multiselect tags ── */
+    [data-baseweb="tag"] {
+        background: rgba(107,92,231,0.12) !important;
+        color: #6B5CE7 !important;
+        border-radius: 6px !important;
+        border: none !important;
+    }
+
+    /* ── Slider ── */
+    [data-testid="stSlider"] [data-baseweb="slider"] [data-testid="stThumbValue"] {
+        background: #6B5CE7 !important; color: white !important;
+    }
+
+    /* ── Streamlit block containers (prevent dark backgrounds) ── */
+    [data-testid="stVerticalBlock"],
+    [data-testid="stHorizontalBlock"],
+    [data-testid="element-container"],
+    [data-testid="stColumn"] {
+        background: transparent !important;
+    }
+
+    /* ── Streamlit form ── */
+    [data-testid="stForm"] {
+        background: rgba(255,255,255,0.60) !important;
+        border: none !important;
+        border-radius: 14px !important;
+        box-shadow: 0 1px 8px rgba(0,0,0,0.06) !important;
+        padding: 1rem !important;
+    }
+
+    /* ── Streamlit info/success/warning/error alerts ── */
+    [data-testid="stAlert"][data-baseweb="notification"] {
+        background: rgba(255,255,255,0.75) !important;
+        border-radius: 12px !important;
+        border: none !important;
+        box-shadow: 0 1px 6px rgba(0,0,0,0.07) !important;
+    }
+    .stSuccess { background: rgba(52,199,89,0.10) !important; color: #1A6B32 !important; }
+    .stInfo    { background: rgba(107,92,231,0.08) !important; color: #3A3059 !important; }
+    .stWarning { background: rgba(255,149,0,0.10) !important;  color: #7A4800 !important; }
+    .stError   { background: rgba(255,59,48,0.08) !important;  color: #8B1A14 !important; }
+
+    /* ── Streamlit spinner ── */
+    .stSpinner > div { border-top-color: #6B5CE7 !important; }
+
+    /* ── Checkbox / radio ── */
+    [data-testid="stCheckbox"] label,
+    [data-testid="stRadio"] label { color: #3A3A3E !important; }
+
+    /* ── Dataframe header ── */
+    [data-testid="stDataFrame"] th {
+        background: rgba(242,242,247,1) !important;
+        color: #6E6E73 !important;
+    }
+    [data-testid="stDataFrame"] td { color: #1A1A1E !important; background: white !important; }
+
+    /* ── stMarkdown links ── */
+    a { color: #6B5CE7 !important; }
+    a:hover { color: #5A4DD6 !important; }
+
+    /* ── Caption / small text ── */
+    small, .stCaption { color: #AEAEB2 !important; }
+
+    /* ── Streamlit progress bar ── */
+    [data-testid="stProgressBar"] > div { background: #6B5CE7 !important; }
+    [data-testid="stProgressBar"] { background: rgba(107,92,231,0.12) !important; border-radius: 99px !important; }
+
+
+    section.main { position: relative; }
     </style>
-    
+
     <script>
-    function scrollToBottom() {
-        const containers = document.querySelectorAll('.chat-messages-container');
-        containers.forEach(container => {
-            container.scrollTop = container.scrollHeight;
-        });
-    }
-    
-    setTimeout(scrollToBottom, 100);
+    setTimeout(function() { window.scrollTo(0, document.body.scrollHeight); }, 150);
     </script>
 """, unsafe_allow_html=True)
 
@@ -369,29 +692,33 @@ def display_message(message: dict):
 
     if role == "user":
         # 用户消息：右对齐，图标在右侧
-        col_msg, col_icon = st.columns([0.88, 0.12])
+        col_msg, _spacer = st.columns([0.82, 0.18])
         with col_msg:
             st.markdown(
-                f"<div style='text-align:right; font-size:0.82em; color:#94a3b8; margin-bottom:2px;'>"
-                f"你 · {timestamp}</div>",
+                f"<div style='text-align:right;font-size:0.75rem;color:#AEAEB2;margin-bottom:3px;padding-right:2px;'>你 · {timestamp}</div>",
                 unsafe_allow_html=True
             )
             st.markdown(f"<div class='user-message'>{content}</div>", unsafe_allow_html=True)
-        with col_icon:
-            st.markdown("<div style='padding-top:20px; text-align:center;'>👤</div>", unsafe_allow_html=True)
 
     elif role == "assistant":
         # 助手消息：左对齐，图标在左侧
-        col_icon, col_msg = st.columns([0.08, 0.92])
+        col_icon, col_msg = st.columns([0.06, 0.94])
         with col_icon:
-            st.markdown("<div style='padding-top:20px; text-align:center;'>🤖</div>", unsafe_allow_html=True)
-        with col_msg:
-            label = "**OpsMind 助手**"
-            if intent:
-                label += f" · **【{intent}】**"
-            label += f" · {timestamp}"
             st.markdown(
-                f"<div style='font-size:0.82em; color:#94a3b8; margin-bottom:2px;'>{label}</div>",
+                "<div style='width:28px;height:28px;border-radius:50%;"
+                "background:linear-gradient(135deg,#7c3aed,#4f46e5);"
+                "display:flex;align-items:center;justify-content:center;"
+                "font-size:0.72rem;color:white;margin-top:4px;font-weight:700;"
+                "box-shadow:0 2px 8px rgba(124,58,237,0.40);'>O</div>",
+                unsafe_allow_html=True
+            )
+        with col_msg:
+            meta = "OpsMind"
+            if intent:
+                meta += f" · {intent}"
+            meta += f" · {timestamp}"
+            st.markdown(
+                f"<div style='font-size:0.75rem;color:#AEAEB2;margin-bottom:4px;font-weight:400;'>{meta}</div>",
                 unsafe_allow_html=True
             )
             st.markdown(f"<div class='assistant-message'>{content}</div>", unsafe_allow_html=True)
@@ -449,13 +776,18 @@ def handle_query(query: str):
         status.update(label="✅ 分析完成", state="complete")
 
     # ── 阶段 2：流式输出最终回答（在 status 框下方）─────────────────────────
-    col_icon, col_msg = st.columns([0.08, 0.92])
+    col_icon, col_msg = st.columns([0.06, 0.94])
     with col_icon:
-        st.markdown("<div style='padding-top:20px; text-align:center;'>🤖</div>", unsafe_allow_html=True)
+        st.markdown(
+            "<div style='width:26px;height:26px;border-radius:50%;background:#6B5CE7;"
+            "display:flex;align-items:center;justify-content:center;"
+            "font-size:0.72rem;color:white;margin-top:4px;font-weight:600;"
+            "box-shadow:0 1px 6px rgba(107,92,231,0.30);'>O</div>",
+            unsafe_allow_html=True
+        )
     with col_msg:
         st.markdown(
-            f"<div style='font-size:0.82em; color:#94a3b8; margin-bottom:2px;'>"
-            f"**OpsMind 助手** · {format_timestamp()}</div>",
+            f"<div style='font-size:0.75rem;color:#AEAEB2;margin-bottom:4px;font-weight:400;'>OpsMind · {format_timestamp()}</div>",
             unsafe_allow_html=True
         )
         response_area = st.empty()
@@ -553,10 +885,10 @@ def create_new_session():
     switch_to_session(session_id)
 
 
-def delete_current_session():
-    """删除当前会话"""
-    current_id = st.session_state.current_session_id
-    st.session_state.core.delete_session(current_id)
+def delete_current_session(session_id: str = None):
+    """删除指定会话（默认删除当前会话）"""
+    target_id = session_id or st.session_state.current_session_id
+    st.session_state.core.delete_session(target_id)
     sessions = st.session_state.core.list_sessions()
     if sessions:
         switch_to_session(sessions[0]["session_id"])
@@ -567,62 +899,124 @@ def delete_current_session():
 def render_session_list():
     """渲染会话列表（含重命名功能）"""
     sessions = st.session_state.core.list_sessions()
+    current_sid = st.session_state.current_session_id
 
-    st.markdown("### 💬 会话列表")
+    st.markdown("### 💬 会话")
 
-    if st.button("➕ 新建会话", use_container_width=True, key="new_session_btn"):
+    if st.button("＋  新建会话", use_container_width=True, key="new_session_btn"):
         create_new_session()
 
-    st.divider()
+    if not sessions:
+        st.markdown(
+            '<p style="color:#718096;font-size:0.78rem;'
+            'text-align:center;padding:16px 0;margin:0;">暂无会话</p>',
+            unsafe_allow_html=True,
+        )
+        return
+
+    st.markdown('<div style="height:4px;"></div>', unsafe_allow_html=True)
 
     for session in sessions:
         sid = session["session_id"]
-        is_active = sid == st.session_state.current_session_id
+        is_active = sid == current_sid
         is_renaming = st.session_state.renaming_session == sid
-        title_display = session["title"][:22] + ("…" if len(session["title"]) > 22 else "")
+        title = session["title"]
+        title_display = title[:22] + ("…" if len(title) > 22 else "")
+
+        # Compact timestamp: "MM-DD HH:MM"
+        raw_ts = session.get("updated_at", "") or ""
+        short_ts = raw_ts[5:16] if len(raw_ts) >= 16 else raw_ts[:10]
+
+        # File name only (no full path)
+        raw_fp = session.get("file_path", "") or ""
+        file_name = Path(raw_fp).name if raw_fp else ""
 
         if is_renaming:
-            # 重命名输入框
             new_title = st.text_input(
                 "新名称",
-                value=session["title"],
+                value=title,
                 key=f"rename_input_{sid}",
                 max_chars=50,
                 label_visibility="collapsed",
             )
-            col_ok, col_cancel = st.columns(2)
-            with col_ok:
+            c1, c2 = st.columns(2)
+            with c1:
                 if st.button("✓ 确认", key=f"rename_ok_{sid}", use_container_width=True):
                     if new_title.strip():
                         st.session_state.core.rename_session(sid, new_title.strip())
                     st.session_state.renaming_session = None
                     st.rerun()
-            with col_cancel:
+            with c2:
                 if st.button("✗ 取消", key=f"rename_cancel_{sid}", use_container_width=True):
                     st.session_state.renaming_session = None
                     st.rerun()
-        else:
-            col_title, col_rename, col_del = st.columns([0.72, 0.14, 0.14])
-            with col_title:
-                label = f"{'▶ ' if is_active else ''}{title_display}"
-                if st.button(label, key=f"session_{sid}", use_container_width=True):
-                    if not is_active:
-                        switch_to_session(sid)
-            with col_rename:
-                if st.button("✏️", key=f"rename_{sid}", help="重命名会话"):
-                    st.session_state.renaming_session = sid
-                    st.rerun()
-            with col_del:
-                if is_active:
-                    if st.button("🗑️", key=f"del_{sid}", help="删除会话"):
-                        delete_current_session()
-                else:
-                    st.write("")
+            continue
 
-        if is_active and not is_renaming:
-            st.caption(
-                f"📁 {session.get('file_path', '')[-30:] if session.get('file_path') else '无关联文件'}"
+        # Hidden marker — JS reads data-active to apply gradient highlight
+        st.markdown(
+            f'<div class="session-marker" data-sid="{sid}" '
+            f'data-active="{"true" if is_active else "false"}" '
+            f'style="height:0;overflow:hidden;margin:0;padding:0;"></div>',
+            unsafe_allow_html=True,
+        )
+
+        # Session row: title button + icon actions
+        col_t, col_e, col_d = st.columns([0.70, 0.15, 0.15])
+        with col_t:
+            if st.button(title_display, key=f"session_{sid}", use_container_width=True):
+                if not is_active:
+                    switch_to_session(sid)
+        with col_e:
+            if st.button("✏", key=f"rename_{sid}", help="重命名", use_container_width=True):
+                st.session_state.renaming_session = sid
+                st.rerun()
+        with col_d:
+            if st.button("✕", key=f"del_{sid}", help="删除", use_container_width=True):
+                delete_current_session(sid)
+
+        # Metadata: timestamp · filename
+        meta_parts = []
+        if short_ts:
+            meta_parts.append(f'<span class="meta-date">{short_ts}</span>')
+        if file_name:
+            meta_parts.append(f'<span class="meta-file">⌁ {file_name}</span>')
+        if meta_parts:
+            st.markdown(
+                '<div class="session-meta-row">'
+                + '<span class="meta-sep"> · </span>'.join(meta_parts)
+                + '</div>',
+                unsafe_allow_html=True,
             )
+
+    # JS: apply active-session gradient highlight after Streamlit renders
+    st.markdown("""
+        <script>
+        (function applyActiveStyles() {
+            document.querySelectorAll('.session-marker[data-active="true"]').forEach(function(m) {
+                var ec = m.closest('[data-testid="element-container"]');
+                if (!ec) return;
+                var next = ec.nextElementSibling;
+                if (!next) return;
+                var hb = next.querySelector('[data-testid="stHorizontalBlock"]');
+                if (!hb) return;
+                var btn = hb.querySelector('[data-testid="stColumn"]:first-child button');
+                if (btn) {
+                    btn.style.setProperty('background',
+                        'rgba(255, 255, 255, 0.05)',
+                        'important');
+                    btn.style.setProperty('border-left',
+                        '3px solid #805ad5', 'important');
+                    btn.style.setProperty('border-radius', '0 8px 8px 0', 'important');
+                    btn.style.setProperty('margin-left', '-3px', 'important');
+                    btn.style.setProperty('color', '#d6bcfa', 'important');
+                    btn.style.setProperty('font-weight', '500', 'important');
+                    btn.style.setProperty('padding-left', '10px', 'important');
+                }
+            });
+        })();
+        [120, 400, 900].forEach(function(t) { setTimeout(applyActiveStyles, t); });
+        </script>
+    """, unsafe_allow_html=True)
 
 
 def show_structure_ui(detection: dict, df: pd.DataFrame):
@@ -824,11 +1218,12 @@ def render_sidebar():
     with st.sidebar:
         render_session_list()
         
+        st.markdown("<div style='margin-top:24px;'></div>", unsafe_allow_html=True)
         st.divider()
-        st.title("⚙️ 系统设置")
+        st.markdown("<div style=\"font-size:0.95rem;font-weight:600;color:#1A1A1E;letter-spacing:-0.01em;margin:0.4rem 0 1rem;padding-bottom:0.5rem;border-bottom:1px solid rgba(0,0,0,0.07)\">设置</div>", unsafe_allow_html=True)
         
-        st.subheader("📤 数据导入")
-        st.markdown("**支持格式:** xlsx, xls, csv")
+        st.markdown("<div style=\"font-size:0.72rem;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;color:#AEAEB2;margin:1rem 0 0.4rem\">数据导入</div>", unsafe_allow_html=True)
+        st.markdown("<div style=\"font-size:0.8rem;color:#AEAEB2;margin-bottom:8px;\">xlsx · xls · csv</div>", unsafe_allow_html=True)
         
         uploaded_file = st.file_uploader(
             "选择文件",
@@ -867,8 +1262,9 @@ def render_sidebar():
         
         if st.session_state.uploaded_file:
             st.divider()
-            st.subheader("📁 当前文件")
-            st.caption(st.session_state.uploaded_file.split("/")[-1])
+            st.markdown("<div style=\"font-size:0.72rem;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;color:#AEAEB2;margin-bottom:6px;\">当前文件</div>", unsafe_allow_html=True)
+            fname = st.session_state.uploaded_file.split("/")[-1]
+            st.markdown(f"<div style=\"font-size:0.82rem;color:#3A3A3E;background:rgba(255,255,255,0.75);border-radius:8px;padding:8px 12px;word-break:break-all;box-shadow:0 1px 4px rgba(0,0,0,0.07);\">\U0001f4c4 {fname}</div>", unsafe_allow_html=True)
             
             if st.button("🗑️ 清除文件", use_container_width=True):
                 st.session_state.core.clear_uploaded_file(st.session_state.current_session_id)
@@ -876,8 +1272,8 @@ def render_sidebar():
                 st.rerun()
         
         st.divider()
-        st.subheader("📊 图表设置")
-        st.markdown("**配置图表保存位置**")
+        st.markdown("<div style=\"font-size:0.72rem;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;color:#AEAEB2;margin-bottom:4px;\">图表设置</div>", unsafe_allow_html=True)
+        st.markdown("<div style=\"font-size:0.8rem;color:#AEAEB2;margin-bottom:8px;\">配置图表保存位置</div>", unsafe_allow_html=True)
         
         st.caption(f"当前路径: `{st.session_state.chart_save_path}`")
         
@@ -909,7 +1305,7 @@ def render_sidebar():
                 st.info(f"图表将保存到: {st.session_state.chart_save_path}")
         
         st.divider()
-        st.subheader("💬 对话管理")
+        st.markdown("<div style=\"font-size:0.72rem;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;color:#AEAEB2;margin-bottom:8px;\">对话管理</div>", unsafe_allow_html=True)
         col1, col2 = st.columns(2)
         
         with col1:
@@ -933,7 +1329,7 @@ def render_sidebar():
                 )
         
         st.divider()
-        st.subheader("ℹ️ 系统状态")
+        st.markdown("<div style=\"font-size:0.72rem;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;color:#AEAEB2;margin-bottom:8px;\">系统状态</div>", unsafe_allow_html=True)
         
         col1, col2 = st.columns(2)
         with col1:
@@ -957,45 +1353,30 @@ def render_sidebar():
 def render_main():
     """渲染主界面"""
     st.markdown("""
-        <div style="text-align: center; margin-bottom: 2rem;">
-            <div class="main-title">🚀 OpsMind</div>
-            <div class="subtitle">智能运营决策中枢</div>
+        <div style='margin-bottom:1.2rem;padding:0 0 1.6rem;border-bottom:1px solid rgba(0,0,0,0.07);'>
+            <div style='font-size:1.9rem;font-weight:700;letter-spacing:-0.04em;line-height:1.1;color:#1A1A1E;'>OpsMind</div>
+            <div style='font-size:0.875rem;color:#8E8E93;margin-top:5px;font-weight:400;'>智能运营决策中枢</div>
         </div>
     """, unsafe_allow_html=True)
     
-    col1, col2, col3 = st.columns(3)
-    
-    core_status = st.session_state.core.get_status()
-    
-    with col1:
-        st.markdown("""
-            <div class="metric-card">
-                <div class="metric-label">当前模型</div>
-                <div class="metric-value">DeepSeek</div>
-            </div>
-        """, unsafe_allow_html=True)
-    
-    with col2:
-        st.markdown("""
-            <div class="metric-card">
-                <div class="metric-label">知识库状态</div>
-                <div class="metric-value">✓ 就绪</div>
-            </div>
-        """, unsafe_allow_html=True)
-    
-    with col3:
-        file_status = "✓ 已加载" if st.session_state.uploaded_file else "— 未加载"
-        st.markdown(f"""
-            <div class="metric-card">
-                <div class="metric-label">数据文件</div>
-                <div class="metric-value">{file_status}</div>
-            </div>
-        """, unsafe_allow_html=True)
-    
-    st.divider()
+    _has_file = bool(st.session_state.uploaded_file)
+    _file_label = st.session_state.uploaded_file.split('/')[-1] if _has_file else '未加载'
+    _file_dot_cls = 'accent' if _has_file else 'inactive'
+    st.markdown(f"""
+        <div class='status-bar'>
+            <div class='s-item'><span class='s-dot accent'></span><span class='s-text'>DeepSeek</span></div>
+            <span class='s-sep'>·</span>
+            <div class='s-item'><span class='s-dot'></span><span class='s-text'>知识库就绪</span></div>
+            <span class='s-sep'>·</span>
+            <div class='s-item'><span class='s-dot {_file_dot_cls}'></span><span class='s-text'>数据 {_file_label}</span></div>
+        </div>
+    """, unsafe_allow_html=True)
     
     current_session = st.session_state.core.get_current_session()
-    st.subheader(f"💬 对话框 - {current_session.title}")
+    st.markdown(
+        f"<div style='font-size:0.95rem;font-weight:600;color:#3A3A3E;margin:0.4rem 0 1.2rem;letter-spacing:-0.01em;'>{current_session.title}</div>",
+        unsafe_allow_html=True
+    )
     
     st.markdown('<div class="message-scroll-container" id="message-container">', unsafe_allow_html=True)
     

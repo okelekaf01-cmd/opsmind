@@ -163,7 +163,9 @@ class OpsMindAgent:
             file_path: Optional[str] = None,
             session_messages: Optional[List[Dict]] = None,
             domain: Optional[str] = None,
-            logic: Optional[str] = None) -> Dict[str, Any]:
+            logic: Optional[str] = None,
+            context_summary: Optional[str] = None,
+            prev_analysis_hint: Optional[str] = None) -> Dict[str, Any]:
         """
         执行 ReAct 循环，返回最终结果
 
@@ -184,14 +186,18 @@ class OpsMindAgent:
         tools_used: List[str] = []
 
         # ── 构建初始 messages ────────────────────────────────────────────────
-        system_prompt = self._build_system_prompt(file_path, domain=domain, logic=logic)
+        system_prompt = self._build_system_prompt(
+            file_path, domain=domain, logic=logic,
+            context_summary=context_summary, prev_analysis_hint=prev_analysis_hint
+        )
         # 只保留 role/content 字段，去除数据库附加字段（id, session_id, metadata 等）
-        raw_history = (session_messages or [])[-10:]
+        raw_history = (session_messages or [])
         history = [
             {"role": m["role"], "content": m.get("content") or ""}
             for m in raw_history
             if m.get("role") in ("user", "assistant", "system") and m.get("content")
         ]
+        history = self._trim_history_by_tokens(history, budget_chars=6000)
 
         messages: List[Dict] = [
             {"role": "system", "content": system_prompt},
@@ -294,7 +300,9 @@ class OpsMindAgent:
                       file_path: Optional[str] = None,
                       session_messages: Optional[List[Dict]] = None,
                       domain: Optional[str] = None,
-                      logic: Optional[str] = None):
+                      logic: Optional[str] = None,
+                      context_summary: Optional[str] = None,
+                      prev_analysis_hint: Optional[str] = None):
         """
         run() 的生成器版本，支持实时进度 + 逐词流式回答。
 
@@ -315,13 +323,17 @@ class OpsMindAgent:
         tool_calls_log: List[Dict] = []
         tools_used: List[str] = []
 
-        system_prompt = self._build_system_prompt(file_path, domain=domain, logic=logic)
-        raw_history = (session_messages or [])[-10:]
+        system_prompt = self._build_system_prompt(
+            file_path, domain=domain, logic=logic,
+            context_summary=context_summary, prev_analysis_hint=prev_analysis_hint
+        )
+        raw_history = (session_messages or [])
         history = [
             {"role": m["role"], "content": m.get("content") or ""}
             for m in raw_history
             if m.get("role") in ("user", "assistant", "system") and m.get("content")
         ]
+        history = self._trim_history_by_tokens(history, budget_chars=6000)
         messages: List[Dict] = [
             {"role": "system", "content": system_prompt},
             *history,
@@ -591,10 +603,32 @@ class OpsMindAgent:
     # 辅助方法
     # ─────────────────────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _trim_history_by_tokens(history: List[Dict], budget_chars: int = 6000) -> List[Dict]:
+        """
+        按字符数预算裁剪对话历史，保留最近的消息。
+        system 消息始终保留，dialog 消息从最新向最旧保留直到超出预算。
+        budget_chars=6000 ≈ 1500 tokens，为 system prompt + tool results + 最终回答留有余量。
+        """
+        system_msgs = [m for m in history if m.get("role") == "system"]
+        dialog_msgs = [m for m in history if m.get("role") != "system"]
+        used = sum(len(m.get("content", "")) for m in system_msgs)
+        kept = []
+        for msg in reversed(dialog_msgs):
+            length = len(msg.get("content", ""))
+            if used + length > budget_chars and kept:
+                break
+            kept.append(msg)
+            used += length
+        kept.reverse()
+        return system_msgs + kept
+
     def _build_system_prompt(self,
                              file_path: Optional[str],
                              domain: Optional[str] = None,
-                             logic: Optional[str] = None) -> str:
+                             logic: Optional[str] = None,
+                             context_summary: Optional[str] = None,
+                             prev_analysis_hint: Optional[str] = None) -> str:
         """构建 System Prompt，可注入路由器预判的 domain/logic 上下文"""
         file_hint = ""
         if file_path and os.path.exists(file_path):
@@ -613,6 +647,15 @@ class OpsMindAgent:
                 parts.append(f"分析逻辑：{LOGIC_CONTEXT[logic]}")
             if parts:
                 intent_hint = "\n\n【意图预判（路由器已识别）】\n" + "\n".join(parts)
+
+        if context_summary:
+            intent_hint += f"\n\n【历史对话摘要】\n{context_summary}"
+
+        if prev_analysis_hint:
+            intent_hint += (
+                f"\n\n【上轮分析结果】{prev_analysis_hint}\n"
+                "如用户追问图表或数据，无需重新分析，直接引用已有结果。"
+            )
 
         return (
             "你是 OpsMind 企业智能助手，专注于企业数据分析与知识问答。\n\n"
