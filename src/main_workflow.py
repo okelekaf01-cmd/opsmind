@@ -19,7 +19,7 @@ if project_root not in sys.path:
     sys.path.insert(0, project_root)
 
 from src.router import get_intent, route_query, classify_query, IntentResult, Domain, LogicPattern
-from src.services import MaxKBEngine, DataAnalysisEngine
+from src.services import ChromaKBEngine, DataAnalysisEngine
 from src.services.context_manager import ContextManager, SessionContext, get_context_manager
 from src.agent import OpsMindAgent
 
@@ -74,7 +74,7 @@ class OpsMindCore:
         self.charts_path = charts_path
         self.timeout = timeout
         
-        self.kb_engine = MaxKBEngine(timeout=timeout)
+        self.kb_engine = ChromaKBEngine()
         self.data_engine = DataAnalysisEngine(
             save_charts=True,
             charts_path=charts_path

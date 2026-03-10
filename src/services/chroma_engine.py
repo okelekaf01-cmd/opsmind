@@ -1,0 +1,253 @@
+"""
+Chroma 本地知识库引擎
+替代 MaxKBEngine，基于 Chroma 向量数据库 + Embedding + DeepSeek Chat 实现本地 RAG
+
+接口与 MaxKBEngine.ask_knowledge_base() 完全兼容，上层调用方无需修改。
+
+embedding_mode:
+    "local" - 使用本地 sentence-transformers（免 API，普通用户默认）
+    "api"   - 使用外部 Embedding API（OpenAI 兼容，预留给会员功能）
+"""
+
+import os
+import logging
+from typing import Dict, List, Optional, Any
+
+from openai import OpenAI
+from dotenv import load_dotenv
+
+load_dotenv()
+
+logger = logging.getLogger(__name__)
+
+
+class ChromaKBEngine:
+    """
+    本地 RAG 引擎（Chroma + Embedding + DeepSeek Chat）
+
+    流程：
+        query → Embedding（local 或 api） → Chroma 相似度检索 → 拼 RAG Prompt → DeepSeek Chat → answer
+
+    配置项（.env）：
+        CHROMA_PERSIST_PATH      本地持久化目录，默认 ./data/chroma_db
+        LOCAL_EMBEDDING_MODEL    本地模型名，默认 all-MiniLM-L6-v2
+        DEEPSEEK_EMBEDDING_MODEL API embedding 模型名，默认 text-embedding-v3
+        DEEPSEEK_API_KEY         DeepSeek API Key（Chat 始终使用）
+        DEEPSEEK_API_BASE        DeepSeek API Base URL
+        EMBEDDING_API_KEY        外部 Embedding API Key（api 模式专用）
+        EMBEDDING_API_BASE       外部 Embedding API Base URL（api 模式专用）
+    """
+
+    def __init__(self,
+                 persist_path: Optional[str] = None,
+                 collection_name: str = "opsmind_kb",
+                 embedding_mode: str = "local",
+                 embedding_model: Optional[str] = None,
+                 chat_model: str = "deepseek-chat"):
+        """
+        Args:
+            embedding_mode: "local"（sentence-transformers）或 "api"（外部 Embedding API）
+        """
+        import chromadb
+
+        self.persist_path = persist_path or os.getenv("CHROMA_PERSIST_PATH", "./data/chroma_db")
+        self.embedding_mode = embedding_mode
+        self.chat_model = chat_model
+
+        # 两种模式使用不同集合名，避免向量维度冲突
+        self.collection_name = f"{collection_name}_{embedding_mode}"
+
+        # ── Chat 客户端（始终使用 DeepSeek）────────────────────────────────────
+        self.llm_client = OpenAI(
+            api_key=os.getenv("DEEPSEEK_API_KEY"),
+            base_url=os.getenv("DEEPSEEK_API_BASE")
+        )
+
+        # ── Embedding 初始化 ────────────────────────────────────────────────────
+        if embedding_mode == "local":
+            from sentence_transformers import SentenceTransformer
+            model_name = os.getenv("LOCAL_EMBEDDING_MODEL", "all-MiniLM-L6-v2")
+            self.embedding_model = model_name
+            self._st_model = SentenceTransformer(model_name)
+            self._embed_client = None
+            logger.info(f"本地 Embedding 模型加载完成: {model_name}")
+        else:
+            self.embedding_model = embedding_model or os.getenv(
+                "DEEPSEEK_EMBEDDING_MODEL", "text-embedding-v3"
+            )
+            self._st_model = None
+            # api 模式优先使用专用 embedding key，回退到 DeepSeek key
+            embed_key = os.getenv("EMBEDDING_API_KEY") or os.getenv("DEEPSEEK_API_KEY")
+            embed_base = os.getenv("EMBEDDING_API_BASE") or os.getenv("DEEPSEEK_API_BASE")
+            self._embed_client = OpenAI(api_key=embed_key, base_url=embed_base)
+
+        # ── Chroma 集合 ─────────────────────────────────────────────────────────
+        os.makedirs(self.persist_path, exist_ok=True)
+        self.chroma_client = chromadb.PersistentClient(path=self.persist_path)
+        self.collection = self.chroma_client.get_or_create_collection(
+            name=self.collection_name,
+            metadata={"hnsw:space": "cosine"}
+        )
+
+        logger.info(
+            f"ChromaKBEngine 初始化完成，路径: {self.persist_path}，"
+            f"集合: {self.collection_name}，模式: {embedding_mode}，"
+            f"已有文档块: {self.collection.count()}"
+        )
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # 核心接口（与 MaxKBEngine 兼容）
+    # ─────────────────────────────────────────────────────────────────────────
+
+    def ask_knowledge_base(self,
+                           query: str,
+                           knowledge_base_id: Optional[str] = None,
+                           top_k: int = 5) -> Dict[str, Any]:
+        """
+        向知识库提问，返回格式与 MaxKBEngine.ask_knowledge_base() 完全一致
+        """
+        try:
+            logger.info(f"Chroma 知识库查询: {query}")
+
+            if self.collection.count() == 0:
+                return {
+                    "status": "success",
+                    "query": query,
+                    "answer": "知识库中暂无文档，请先通过侧边栏上传文档后再查询。",
+                    "sources": []
+                }
+
+            # 向量检索
+            query_embedding = self._embed(query)
+            results = self.collection.query(
+                query_embeddings=[query_embedding],
+                n_results=min(top_k, self.collection.count()),
+                include=["documents", "metadatas", "distances"]
+            )
+
+            docs = results.get("documents", [[]])[0]
+            metas = results.get("metadatas", [[]])[0]
+            distances = results.get("distances", [[]])[0]
+
+            if not docs:
+                return {
+                    "status": "success",
+                    "query": query,
+                    "answer": "知识库中未找到相关内容。",
+                    "sources": []
+                }
+
+            # 过滤相关性太低的块（cosine distance > 0.7 视为不相关）
+            relevant = [
+                (d, m) for d, m, dist in zip(docs, metas, distances) if dist <= 0.7
+            ]
+            if not relevant:
+                relevant = [(docs[0], metas[0])]
+
+            context = "\n\n---\n\n".join(d for d, _ in relevant)
+            sources = list({m.get("source", "") for _, m in relevant if m.get("source")})
+
+            prompt = (
+                "你是企业知识库助手。请根据以下参考内容回答用户的问题。\n"
+                "如果参考内容中没有相关信息，请明确告知用户，不要编造。\n\n"
+                f"【参考内容】\n{context}\n\n"
+                f"【用户问题】{query}"
+            )
+            chat_response = self.llm_client.chat.completions.create(
+                model=self.chat_model,
+                messages=[{"role": "user", "content": prompt}],
+                temperature=0.1,
+                max_tokens=800
+            )
+            answer = chat_response.choices[0].message.content or ""
+
+            logger.info(f"Chroma RAG 完成，检索 {len(relevant)} 块，来源: {sources}")
+            return {
+                "status": "success",
+                "query": query,
+                "answer": answer,
+                "sources": sources,
+                "retrieved_chunks": len(relevant)
+            }
+
+        except Exception as e:
+            logger.error(f"Chroma 知识库查询失败: {e}", exc_info=True)
+            return {
+                "status": "error",
+                "query": query,
+                "answer": None,
+                "error": str(e)
+            }
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # 文档管理
+    # ─────────────────────────────────────────────────────────────────────────
+
+    def add_documents(self,
+                      texts: List[str],
+                      metadatas: Optional[List[Dict]] = None,
+                      ids: Optional[List[str]] = None) -> int:
+        """向知识库添加文档块（供 KBIngestor 调用）"""
+        if not texts:
+            return 0
+
+        metadatas = metadatas or [{}] * len(texts)
+        base_idx = self.collection.count()
+        ids = ids or [f"doc_{base_idx + i}" for i in range(len(texts))]
+
+        embeddings = [self._embed(t) for t in texts]
+        self.collection.add(
+            embeddings=embeddings,
+            documents=texts,
+            metadatas=metadatas,
+            ids=ids
+        )
+        logger.info(f"添加 {len(texts)} 个文档块，集合总量: {self.collection.count()}")
+        return len(texts)
+
+    def clear_collection(self) -> None:
+        """清空当前集合中的所有文档"""
+        self.chroma_client.delete_collection(self.collection_name)
+        self.collection = self.chroma_client.get_or_create_collection(
+            name=self.collection_name,
+            metadata={"hnsw:space": "cosine"}
+        )
+        logger.info(f"已清空集合: {self.collection_name}")
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # 运维接口
+    # ─────────────────────────────────────────────────────────────────────────
+
+    def health_check(self) -> bool:
+        """检查 Chroma 是否可访问"""
+        try:
+            _ = self.collection.count()
+            return True
+        except Exception:
+            return False
+
+    def get_stats(self) -> Dict:
+        """返回知识库基本统计"""
+        return {
+            "collection": self.collection_name,
+            "persist_path": self.persist_path,
+            "document_chunks": self.collection.count(),
+            "embedding_mode": self.embedding_mode,
+            "embedding_model": self.embedding_model,
+            "chat_model": self.chat_model
+        }
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # 内部方法
+    # ─────────────────────────────────────────────────────────────────────────
+
+    def _embed(self, text: str) -> List[float]:
+        """生成文本向量，根据 embedding_mode 分发"""
+        if self.embedding_mode == "local":
+            return self._st_model.encode(text, normalize_embeddings=True).tolist()
+        else:
+            response = self._embed_client.embeddings.create(
+                model=self.embedding_model,
+                input=text
+            )
+            return response.data[0].embedding

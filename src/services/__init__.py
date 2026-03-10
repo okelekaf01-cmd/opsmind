@@ -4,7 +4,8 @@ Services 模块初始化
 """
 
 from .data_engine import DataAnalysisEngine, analyze_data
-from .knowledge_engine import MaxKBEngine, ask_knowledge_base, search_documents
+from .chroma_engine import ChromaKBEngine
+from .kb_ingestor import KBIngestor
 from .context_manager import ContextManager, SessionContext, get_context_manager
 from .interactive_charts import InteractiveChartGenerator, ChartTheme, create_chart_generator
 from .chart_recommender import ChartRecommender, create_recommender, ChartRecommendation, TableRecommendation
@@ -12,9 +13,8 @@ from .chart_recommender import ChartRecommender, create_recommender, ChartRecomm
 __all__ = [
     'DataAnalysisEngine',
     'analyze_data',
-    'MaxKBEngine',
-    'ask_knowledge_base',
-    'search_documents',
+    'ChromaKBEngine',
+    'KBIngestor',
     'ContextManager',
     'SessionContext',
     'get_context_manager',

@@ -176,6 +176,8 @@ class OpsMindAgent:
         self._last_analysis_result = None
         tool_calls_log: List[Dict] = []
         tools_used: List[str] = []
+        # 方案 A：重复调用指纹集合，key = (tool_name, sorted_args_json)
+        call_fingerprints: set = set()
 
         # ── 构建初始 messages ────────────────────────────────────────────────
         system_prompt = self._build_system_prompt(file_path)
@@ -243,13 +245,30 @@ class OpsMindAgent:
 
                 logger.info(f"[Agent] 调用工具: {tool_name}, 参数: {args}")
 
-                tool_result = self._execute_tool(tool_name, args, file_path)
+                # 方案 A：重复调用检测，相同 (工具名, 参数) 直接拦截，不实际执行
+                fingerprint = (tool_name, json.dumps(args, sort_keys=True))
+                if fingerprint in call_fingerprints:
+                    logger.warning(f"[Agent] 重复调用拦截: {tool_name}，参数与上次完全相同，跳过执行")
+                    tool_result = json.dumps(
+                        {"error": "已重复调用相同参数，本次跳过。请换用不同参数或直接给出结论。"},
+                        ensure_ascii=False
+                    )
+                else:
+                    call_fingerprints.add(fingerprint)
+                    tool_result = self._execute_tool(tool_name, args, file_path)
+
+                # 方案 B：修复 status 判断，兼容 {"success": false} 和 {"error": ...} 两种格式
+                try:
+                    _rd = json.loads(tool_result) if tool_result else {}
+                except json.JSONDecodeError:
+                    _rd = {}
+                _is_error = bool(_rd.get("error")) or (_rd.get("success") is False)
 
                 # 记录审计日志
                 log_entry = {
                     "name": tool_name,
                     "args": args,
-                    "status": "success" if not tool_result.startswith('{"error"') else "error"
+                    "status": "error" if _is_error else "success"
                 }
                 tool_calls_log.append(log_entry)
                 if tool_name not in tools_used:
@@ -264,9 +283,38 @@ class OpsMindAgent:
 
         # 超过最大迭代次数，强制最后一次调用（不带工具）
         logger.warning(f"[Agent] 达到最大迭代次数 {self.max_iterations}，强制终止")
+
+        # 方案 D：压缩 messages 中的 tool result 噪声，提取成功/失败摘要，避免 LLM 在嘈杂上下文中生成低质量结论
+        tool_summaries = []
+        for m in messages:
+            if m.get("role") != "tool":
+                continue
+            try:
+                c = json.loads(m.get("content", "{}"))
+            except json.JSONDecodeError:
+                c = {}
+            if c.get("error"):
+                tool_summaries.append(f"[失败] {c['error']}")
+            elif c.get("success") is False:
+                tool_summaries.append(f"[失败] {c.get('error', '工具执行失败')}")
+            else:
+                parts = []
+                if c.get("insight_summary"):
+                    parts.append(c["insight_summary"][:300])
+                if c.get("answer"):
+                    parts.append(c["answer"][:300])
+                if c.get("status") == "success" and not parts:
+                    parts.append("工具执行成功")
+                if parts:
+                    tool_summaries.append(f"[成功] {''.join(parts)}")
+
+        summary_text = "\n".join(tool_summaries) if tool_summaries else "无有效工具结果"
         messages.append({
             "role": "user",
-            "content": "请根据以上工具执行结果，给出最终的综合分析回答。"
+            "content": (
+                f"工具执行摘要如下：\n{summary_text}\n\n"
+                "请基于成功的结果给出最终综合回答，对失败项向用户说明原因，不要重试任何工具。"
+            )
         })
 
         final_response = self.client.chat.completions.create(

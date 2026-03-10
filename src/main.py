@@ -6,6 +6,7 @@ OpsMind - 美化版 Streamlit Web 应用
 
 import os
 import sys
+import json
 import streamlit as st
 from datetime import datetime
 from pathlib import Path
@@ -16,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from src.main_workflow import OpsMindCore
 from src.utils.database import ChatDatabase
 from src.ui.chart_components import render_interactive_chart, render_recommendations, render_chart_gallery
+from src.services.kb_ingestor import KBIngestor
 
 
 st.set_page_config(
@@ -329,24 +331,97 @@ def init_session_state():
         st.session_state.refresh_sessions = False
     if "table_config" not in st.session_state:
         st.session_state.table_config = None
+    if "kb_ingested_files" not in st.session_state:
+        # 记录本次会话已入库的文件名，防止 Streamlit rerun 时重复入库
+        st.session_state.kb_ingested_files = set()
+    if "kb_startup_ingested" not in st.session_state:
+        st.session_state.kb_startup_ingested = False
 
 
 init_session_state()
 
 
 def get_data_dir():
-    """获取数据目录"""
+    """获取数据文件目录"""
     data_dir = Path("./data/uploads")
     data_dir.mkdir(parents=True, exist_ok=True)
     return data_dir
 
 
+def get_kb_docs_dir():
+    """获取知识库文档目录"""
+    kb_dir = Path("./data/kb_docs")
+    kb_dir.mkdir(parents=True, exist_ok=True)
+    return kb_dir
+
+
+_MANIFEST_PATH = Path("./data/kb_docs/.ingested_manifest.json")
+_KB_SUPPORTED_EXTS = {".txt", ".md", ".pdf", ".docx"}
+
+
+def _load_manifest() -> dict:
+    """读取已入库文件清单"""
+    if _MANIFEST_PATH.exists():
+        try:
+            return json.loads(_MANIFEST_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+    return {}
+
+
+def _save_manifest(manifest: dict):
+    """持久化已入库文件清单"""
+    _MANIFEST_PATH.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+
+def auto_ingest_kb_docs():
+    """启动时扫描 ./data/kb_docs/，将未入库或已变更的文件写入向量库"""
+    kb_dir = get_kb_docs_dir()
+    manifest = _load_manifest()
+    kb_engine = st.session_state.core.kb_engine
+    ingestor = KBIngestor(kb_engine)
+    changed = False
+
+    for fpath in sorted(kb_dir.iterdir()):
+        if fpath.suffix.lower() not in _KB_SUPPORTED_EXTS:
+            continue
+        fname = fpath.name
+        stat = fpath.stat()
+        prev = manifest.get(fname, {})
+        # 文件未变化则只补充到 session set，跳过入库
+        if prev.get("size") == stat.st_size and prev.get("mtime") == stat.st_mtime:
+            st.session_state.kb_ingested_files.add(fname)
+            continue
+        # 新文件或已变更，重新入库
+        try:
+            ingestor.ingest_file(str(fpath))
+            manifest[fname] = {"size": stat.st_size, "mtime": stat.st_mtime}
+            st.session_state.kb_ingested_files.add(fname)
+            changed = True
+        except Exception:
+            pass  # 不阻断启动流程
+
+    if changed:
+        _save_manifest(manifest)
+
+
 def save_uploaded_file(uploaded_file):
-    """保存上传的文件"""
+    """保存数据文件到 uploads 目录"""
     if uploaded_file is None:
         return None
     data_dir = get_data_dir()
     file_path = data_dir / uploaded_file.name
+    with open(file_path, "wb") as f:
+        f.write(uploaded_file.getbuffer())
+    return str(file_path)
+
+
+def save_kb_file(uploaded_file):
+    """保存知识库文档到 kb_docs 目录"""
+    kb_dir = get_kb_docs_dir()
+    file_path = kb_dir / uploaded_file.name
     with open(file_path, "wb") as f:
         f.write(uploaded_file.getbuffer())
     return str(file_path)
@@ -812,12 +887,53 @@ def render_sidebar():
             st.divider()
             st.subheader("📁 当前文件")
             st.caption(st.session_state.uploaded_file.split("/")[-1])
-            
+
             if st.button("🗑️ 清除文件", use_container_width=True):
                 st.session_state.core.clear_uploaded_file(st.session_state.current_session_id)
                 st.session_state.uploaded_file = None
                 st.rerun()
-        
+
+        # ── 知识库管理 ────────────────────────────────────────────────────────
+        st.divider()
+        st.subheader("📚 知识库管理")
+
+        kb_engine = st.session_state.core.kb_engine
+        kb_stats = kb_engine.get_stats()
+        st.caption(f"当前文档块：{kb_stats['document_chunks']} 个 | 路径：`./data/kb_docs/`")
+
+        kb_file = st.file_uploader(
+            "上传知识库文档",
+            type=["txt", "md", "pdf", "docx"],
+            label_visibility="collapsed",
+            key="kb_file_uploader",
+        )
+
+        if kb_file is not None and kb_file.name not in st.session_state.kb_ingested_files:
+            file_path = save_kb_file(kb_file)
+            try:
+                ingestor = KBIngestor(kb_engine)
+                count = ingestor.ingest_file(file_path)
+                st.session_state.kb_ingested_files.add(kb_file.name)
+                # 同步更新 manifest，下次启动不重复入库
+                fpath_obj = Path(file_path)
+                stat = fpath_obj.stat()
+                manifest = _load_manifest()
+                manifest[kb_file.name] = {"size": stat.st_size, "mtime": stat.st_mtime}
+                _save_manifest(manifest)
+                st.success(f"✓ 已入库：{kb_file.name}（{count} 块）")
+                st.rerun()
+            except Exception as e:
+                st.error(f"入库失败：{e}")
+        elif kb_file is not None:
+            st.info(f"「{kb_file.name}」本次会话已入库，无需重复导入。")
+
+        if kb_stats["document_chunks"] > 0:
+            if st.button("🗑️ 清空知识库", use_container_width=True, key="clear_kb_btn"):
+                kb_engine.clear_collection()
+                st.session_state.kb_ingested_files.clear()
+                st.success("知识库已清空")
+                st.rerun()
+
         st.divider()
         st.subheader("📊 图表设置")
         st.markdown("**配置图表保存位置**")
@@ -995,6 +1111,9 @@ def render_main():
 
 def main():
     """主函数"""
+    if not st.session_state.kb_startup_ingested:
+        auto_ingest_kb_docs()
+        st.session_state.kb_startup_ingested = True
     render_sidebar()
     render_main()
 
