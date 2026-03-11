@@ -65,12 +65,12 @@ class ChromaKBEngine:
 
         # ── Embedding 初始化 ────────────────────────────────────────────────────
         if embedding_mode == "local":
-            from sentence_transformers import SentenceTransformer
-            model_name = os.getenv("LOCAL_EMBEDDING_MODEL", "all-MiniLM-L6-v2")
-            self.embedding_model = model_name
-            self._st_model = SentenceTransformer(model_name)
+            from chromadb.utils.embedding_functions import DefaultEmbeddingFunction
+            self.embedding_model = "chroma-onnx-all-MiniLM-L6-v2"
+            self._local_ef = DefaultEmbeddingFunction()
+            self._st_model = None
             self._embed_client = None
-            logger.info(f"本地 Embedding 模型加载完成: {model_name}")
+            logger.info("本地 ONNX Embedding 初始化完成（ChromaDB DefaultEmbeddingFunction）")
         else:
             self.embedding_model = embedding_model or os.getenv(
                 "DEEPSEEK_EMBEDDING_MODEL", "text-embedding-v3"
@@ -244,7 +244,7 @@ class ChromaKBEngine:
     def _embed(self, text: str) -> List[float]:
         """生成文本向量，根据 embedding_mode 分发"""
         if self.embedding_mode == "local":
-            return self._st_model.encode(text, normalize_embeddings=True).tolist()
+            return self._local_ef([text])[0]
         else:
             response = self._embed_client.embeddings.create(
                 model=self.embedding_model,

@@ -4,6 +4,12 @@ OpsMind - 美化版 Streamlit Web 应用
 支持多会话管理和上下文保持
 """
 
+# ── 必须在 numpy/pandas 之前加载，避免 HNSW DLL 冲突（Windows）──────────────
+import chromadb as _chroma
+_chroma.PersistentClient(path="./data/chroma_db")
+del _chroma
+# ─────────────────────────────────────────────────────────────────────────────
+
 import os
 import sys
 import json

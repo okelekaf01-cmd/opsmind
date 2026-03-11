@@ -74,7 +74,7 @@ class OpsMindCore:
         self.charts_path = charts_path
         self.timeout = timeout
         
-        self.kb_engine = ChromaKBEngine()
+        self.kb_engine = ChromaKBEngine(embedding_mode="api")
         self.data_engine = DataAnalysisEngine(
             save_charts=True,
             charts_path=charts_path
