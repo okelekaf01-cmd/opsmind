@@ -2,14 +2,9 @@
 
 import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
+import type { ToolCall } from '@/types'
 
 // ── 类型定义 ─────────────────────────────────────────────────────────────────
-
-export interface ToolCall {
-  name:      string
-  status:    'running' | 'done' | 'error'
-  errorMsg?: string
-}
 
 interface ToolCallCardProps {
   tools:        ToolCall[]
