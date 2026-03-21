@@ -1,6 +1,6 @@
 """
 文件上传 & 图表静态资源路由
-POST /api/upload
+POST /api/files/upload
 GET  /api/charts/{filename}
 """
 import shutil
@@ -21,7 +21,7 @@ CHARTS_DIR = Path("./data/exports/charts")
 ALLOWED_EXTENSIONS = {".xlsx", ".xls", ".csv"}
 
 
-@router.post("/upload", response_model=UploadResponse)
+@router.post("/files/upload", response_model=UploadResponse)
 async def upload_file(
     file: UploadFile = File(...),
     session_id: str = Form(...),

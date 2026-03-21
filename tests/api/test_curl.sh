@@ -57,7 +57,7 @@ echo "$RESP" | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['su
 echo ""
 echo "5. POST /api/upload (跳过，如需测试请放 test.csv 到项目根目录)"
 if [ -f "test.csv" ]; then
-  RESP=$(curl -sf -X POST "$BASE/api/upload" \
+  RESP=$(curl -sf -X POST "$BASE/api/files/upload" \
     -F "file=@test.csv" \
     -F "session_id=$SESSION_ID")
   echo "$RESP" | python3 -m json.tool
