@@ -60,14 +60,17 @@ class UploadResponse(BaseModel):
 
 class ChartItem(BaseModel):
     """charts 事件中单张图表的描述"""
-    filename: str       # 文件名，如 chart_20260321_bar.html
+    filename: str       # 文件名，如 chart_20260321_bar.html / chart_20260321_bar.png
     url: str            # 可直接访问的路径，如 /api/charts/chart_20260321_bar.html
+    type: str           # 文件类型："html"（Plotly 交互图）或 "png"（matplotlib 静态图）
+    chart_type: str     # 图表种类，如 "bar" / "scatter" / "population_pyramid"
 
 
 class TableItem(BaseModel):
-    """tables 事件中单张表格的描述（HTML 已落盘为静态文件）"""
+    """tables 事件中单张表格的描述（xlsx 已转换为 HTML 静态文件）"""
     filename: str       # 文件名，如 table_20260321_0.html
     url: str            # 可直接访问的路径，如 /api/charts/table_20260321_0.html
+    table_type: str     # 表格种类，如 "groupby" / "pivot" / "basic_stats"
 
 
 class ChatRequest(BaseModel):
