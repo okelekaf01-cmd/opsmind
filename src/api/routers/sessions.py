@@ -10,6 +10,8 @@ from src.api.schemas import (
     CreateSessionRequest,
     CreateSessionResponse,
     DeleteSessionResponse,
+    MessageItem,
+    MessagesResponse,
     RenameSessionRequest,
     RenameSessionResponse,
     SessionInfo,
@@ -53,6 +55,18 @@ def delete_session(
     if not success:
         raise HTTPException(status_code=404, detail="会话不存在")
     return DeleteSessionResponse(success=True)
+
+
+@router.get("/sessions/{session_id}/messages", response_model=MessagesResponse)
+def get_messages(
+    session_id: str,
+    core: OpsMindCore = Depends(get_opsmind_core),
+):
+    raw = core.context_manager.get_messages(session_id)
+    if raw is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    messages = [MessageItem(**m) for m in raw]
+    return MessagesResponse(session_id=session_id, messages=messages)
 
 
 @router.patch("/sessions/{session_id}", response_model=RenameSessionResponse)

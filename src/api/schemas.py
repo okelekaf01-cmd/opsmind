@@ -56,6 +56,22 @@ class UploadResponse(BaseModel):
     preview: List[Dict[str, Any]]
 
 
+# ── 历史消息 ────────────────────────────────────────────────────────────────
+
+class MessageItem(BaseModel):
+    id: int
+    role: str                       # "user" | "assistant"
+    content: str
+    timestamp: Optional[str] = None
+    intent: Optional[str] = None
+    metadata: Optional[Dict[str, Any]] = None
+
+
+class MessagesResponse(BaseModel):
+    session_id: str
+    messages: List[MessageItem]
+
+
 # ── 流式对话 SSE 数据结构 ───────────────────────────────────────────────────
 
 class ChartItem(BaseModel):
