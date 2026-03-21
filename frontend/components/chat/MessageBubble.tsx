@@ -4,6 +4,7 @@ import type { Message } from '@/types'
 import { IntentBadge }   from '@/components/chat/IntentBadge'
 import { ToolCallCard }  from '@/components/chat/ToolCallCard'
 import { ChartViewer }   from '@/components/visualization/ChartViewer'
+import { TableViewer }   from '@/components/visualization/TableViewer'
 
 interface MessageBubbleProps {
   message: Message
@@ -88,19 +89,7 @@ export function MessageBubble({ message }: MessageBubbleProps) {
       {tables && tables.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
           {tables.map(t => (
-            <iframe
-              key={t.filename}
-              src={t.url}
-              sandbox="allow-scripts"
-              title={`表格：${t.filename}`}
-              style={{
-                width:        '100%',
-                height:       '300px',
-                border:       '1px solid var(--border)',
-                borderRadius: 'var(--radius-lg)',
-                background:   'var(--surface)',
-              }}
-            />
+            <TableViewer key={t.filename} table={t} />
           ))}
         </div>
       )}
