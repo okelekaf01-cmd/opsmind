@@ -7,7 +7,11 @@ import { NewChatButton }  from './NewChatButton'
 import { SessionItem }    from './SessionItem'
 import { FileUploadZone } from './FileUploadZone'
 
-export function Sidebar() {
+interface SidebarProps {
+  onClose?: () => void
+}
+
+export function Sidebar({ onClose }: SidebarProps = {}) {
   const { state, dispatch } = useAppContext()
   const { sessions, activeSessionId } = state
 
@@ -62,7 +66,28 @@ export function Sidebar() {
           fontSize:      '16px',
           color:         'var(--text)',
           letterSpacing: '-0.02em',
+          flex:           1,
         }}>OpsMind</span>
+
+        {onClose && (
+          <button
+            onClick={onClose}
+            title="收起侧边栏"
+            style={{
+              background:   'none',
+              border:       'none',
+              color:        'var(--text-muted)',
+              cursor:       'pointer',
+              padding:      '4px',
+              lineHeight:   1,
+              fontSize:     '16px',
+              borderRadius: 'var(--radius)',
+              flexShrink:   0,
+            }}
+          >
+            ✕
+          </button>
+        )}
       </div>
 
       {/* New Chat */}
