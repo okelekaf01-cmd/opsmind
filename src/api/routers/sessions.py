@@ -1,0 +1,67 @@
+"""
+会话管理路由
+GET/POST /api/sessions
+DELETE/PATCH /api/sessions/{session_id}
+"""
+from fastapi import APIRouter, Depends, HTTPException
+
+from src.api.deps import get_opsmind_core
+from src.api.schemas import (
+    CreateSessionRequest,
+    CreateSessionResponse,
+    DeleteSessionResponse,
+    RenameSessionRequest,
+    RenameSessionResponse,
+    SessionInfo,
+    SessionListResponse,
+)
+from src.main_workflow import OpsMindCore
+
+router = APIRouter()
+
+
+@router.get("/sessions", response_model=SessionListResponse)
+def list_sessions(core: OpsMindCore = Depends(get_opsmind_core)):
+    raw = core.list_sessions()
+    sessions = [
+        SessionInfo(
+            id=s["session_id"],
+            name=s["title"],
+            created_at=s["created_at"],
+            has_file=s.get("file_path") is not None,
+        )
+        for s in raw
+    ]
+    return SessionListResponse(sessions=sessions)
+
+
+@router.post("/sessions", response_model=CreateSessionResponse)
+def create_session(
+    body: CreateSessionRequest,
+    core: OpsMindCore = Depends(get_opsmind_core),
+):
+    session_id = core.create_session(body.name)
+    return CreateSessionResponse(session_id=session_id, name=body.name)
+
+
+@router.delete("/sessions/{session_id}", response_model=DeleteSessionResponse)
+def delete_session(
+    session_id: str,
+    core: OpsMindCore = Depends(get_opsmind_core),
+):
+    success = core.delete_session(session_id)
+    if not success:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    return DeleteSessionResponse(success=True)
+
+
+@router.patch("/sessions/{session_id}", response_model=RenameSessionResponse)
+def rename_session(
+    session_id: str,
+    body: RenameSessionRequest,
+    core: OpsMindCore = Depends(get_opsmind_core),
+):
+    success = core.context_manager.db.update_session(session_id, title=body.name)
+    if not success:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    return RenameSessionResponse(success=True)

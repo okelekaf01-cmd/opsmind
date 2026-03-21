@@ -396,7 +396,7 @@ class OpsMindCore:
                 "session_id": session_id
             }
     
-    def process_query(self, query: str, session_id: str = None) -> Dict[str, Any]:
+    def process_query(self, query: str, session_id: str = None, status_callback=None) -> Dict[str, Any]:
         """
         处理用户查询的主流程（委托给 ReAct Agent）
 
@@ -420,6 +420,9 @@ class OpsMindCore:
         try:
             logger.info(f"开始处理查询: {query} (会话: {session_id})")
             self.current_state = WorkflowState.PROCESSING
+
+            if status_callback:
+                status_callback("status", {"message": "正在处理..."})
 
             # 保存用户消息
             self.context_manager.add_message(
