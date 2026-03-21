@@ -1,14 +1,5 @@
 'use client'
 
-/**
- * StreamingMessage — 流式进行中的 assistant 消息
- *
- * 依赖 C 的 ErrorBanner.tsx，该组件 props 接口需更新为：
- *   interface ErrorBannerProps { onRetry: () => void }
- * 当前 C 的实现是 { message, onDismiss? }，存在类型不兼容。
- * TODO: C 更新 ErrorBanner 后移除此注释及下方 @ts-expect-error。
- */
-
 import { ErrorBanner }   from '@/components/ui/ErrorBanner'
 import { IntentBadge }   from '@/components/chat/IntentBadge'
 import { ToolCallCard }  from '@/components/chat/ToolCallCard'
@@ -102,7 +93,6 @@ export function StreamingMessage({
         </div>
       )}
 
-      {/* 断线错误提示 — C 需更新 ErrorBanner props 为 { onRetry: () => void } */}
       {error && (
         <ErrorBanner onRetry={onRetry} />
       )}
