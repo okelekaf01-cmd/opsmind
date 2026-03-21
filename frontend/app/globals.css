@@ -1,0 +1,53 @@
+@import "tailwindcss";
+
+/* ── 设计 Token ─────────────────────────────────────────────── */
+:root {
+  --brand:        #8B53FF;
+  --brand-hover:  #7A44EE;
+  --brand-light:  rgba(139, 83, 255, 0.12);
+  --bg:           #0F0F13;
+  --surface:      #1A1A24;
+  --surface-high: #222230;
+  --border:       #2A2A3A;
+  --text:         #E8E8F0;
+  --text-muted:   #8888AA;
+  --success:      #34D399;
+  --error:        #F87171;
+  --warning:      #FBBF24;
+  --radius:       8px;
+  --radius-lg:    12px;
+
+  /* Next.js background/foreground 变量对齐深色主题 */
+  --background: var(--bg);
+  --foreground: var(--text);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground:  var(--foreground);
+  --font-sans:         var(--font-inter);
+  --font-display:      var(--font-red-hat-display);
+}
+
+/* ── 全局基础样式 ──────────────────────────────────────────── */
+html,
+body {
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+}
+
+body {
+  font-family: var(--font-inter), system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* 滚动条深色主题适配 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+*::-webkit-scrollbar        { width: 6px; height: 6px; }
+*::-webkit-scrollbar-thumb  { background: var(--border); border-radius: 3px; }
+*::-webkit-scrollbar-track  { background: transparent; }

@@ -1,0 +1,87 @@
+// ─────────────────────────────────────────────────────────────
+//  types/index.ts — 全局类型定义（PM 定稿，不得自行修改）
+// ─────────────────────────────────────────────────────────────
+
+export type MessageRole = 'user' | 'assistant' | 'info' | 'error'
+export type IntentType  = 'RAG' | 'DATA' | 'MIXED'
+
+// ── 会话 ──────────────────────────────────────────────────────
+
+export interface Session {
+  id:         string
+  name:       string
+  created_at: string
+  has_file:   boolean
+}
+
+// ── 上传文件信息 ───────────────────────────────────────────────
+
+export interface FileInfo {
+  name:      string
+  rows:      number
+  columns:   number
+  sessionId: string
+}
+
+// ── 可视化产物 ────────────────────────────────────────────────
+// 与后端 schemas.py ChartItem / TableItem 对齐：只有 filename + url
+
+export interface ChartItem {
+  filename: string   // e.g. "chart_20260321_143022_bar.html"
+  url:      string   // "/api/charts/chart_20260321_143022_bar.html"
+}
+
+export interface TableItem {
+  filename: string   // e.g. "table_20260321_143022_0.html"
+  url:      string   // "/api/charts/table_20260321_143022_0.html"
+}
+
+// ── 工具调用（ToolCallCard 使用）─────────────────────────────
+
+export interface ToolCall {
+  name:      string
+  status:    'running' | 'done' | 'error'
+  errorMsg?: string
+}
+
+// ── 消息 ──────────────────────────────────────────────────────
+
+export interface Message {
+  id:          string                       // 前端生成 UUID
+  session_id:  string
+  role:        MessageRole
+  content:     string                       // 主文本（流式拼接目标）
+  timestamp:   string                       // "HH:MM"
+  intent?:     IntentType
+  logic?:      string                       // e.g. "TREND"
+  domain?:     string                       // e.g. "FINANCE"
+  charts?:     ChartItem[]
+  tables?:     TableItem[]
+  tools?:      ToolCall[]                   // 降级方案合成的工具调用列表
+  isStreaming?: boolean                     // 流式进行中标记
+  error?:      boolean                      // 断线/失败态
+  metadata?:   Record<string, unknown>
+}
+
+// ── API 响应 ─────────────────────────────────────────────────
+
+export interface SessionListResponse {
+  sessions: Session[]
+}
+
+export interface CreateSessionResponse {
+  session_id: string
+  name:       string
+}
+
+export interface UploadResponse {
+  success:  boolean
+  filename: string
+  rows:     number
+  columns:  number
+  preview:  Record<string, unknown>[]
+}
+
+export interface HistoryResponse {
+  messages: Message[]
+}
