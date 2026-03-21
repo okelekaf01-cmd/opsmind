@@ -844,6 +844,7 @@ export interface FileInfo {
 | v1.1 | 2026-03-21 | P0 完成：补充接口层实现说明，修正 SSE 事件格式，新增历史消息接口 |
 | v1.2 | 2026-03-21 | 团队 QA 澄清：修正 charts/tables SSE 格式为完整对象，TableViewer 改 iframe，sandbox 去除 allow-same-origin，tool 事件降级为 P3，确认 Framer Motion 替代 AOS，新增 ErrorBanner 归属、响应式断点、类型定稿（附录 C） |
 | v1.3 | 2026-03-21 | P1 完成：Next.js 骨架交付，TypeScript 零错误，Exit Gate 通过，B 进入 P2 |
+| v1.4 | 2026-03-21 | 修复上传接口路径：/api/upload → /api/files/upload（files.py 装饰器，9a861c1）；图表接口 /api/charts/{filename} 不变 |
 
 ---
 

@@ -1,6 +1,6 @@
 'use client'
 
-import { SidebarShell } from '@/components/sidebar/SidebarShell'
+import { Sidebar } from '@/components/sidebar/Sidebar'
 
 export default function ChatLayout({
   children,
@@ -10,7 +10,7 @@ export default function ChatLayout({
   return (
     <div style={{ display: 'flex', height: '100%', overflow: 'hidden' }}>
       {/* 左侧栏：固定宽度 260px */}
-      <SidebarShell />
+      <Sidebar />
 
       {/* 主区域：自适应 */}
       <main
