@@ -1,6 +1,7 @@
 import type { Metadata } from 'next'
 import { Inter, Red_Hat_Display } from 'next/font/google'
-import { AppProvider } from '@/lib/context'
+import { AppProvider }    from '@/lib/context'
+import { ErrorBoundary }  from '@/components/ui/ErrorBoundary'
 import './globals.css'
 
 const inter = Inter({
@@ -27,7 +28,9 @@ export default function RootLayout({
       className={`${inter.variable} ${redHatDisplay.variable} h-full`}
     >
       <body className="h-full antialiased">
-        <AppProvider>{children}</AppProvider>
+        <ErrorBoundary>
+          <AppProvider>{children}</AppProvider>
+        </ErrorBoundary>
       </body>
     </html>
   )
