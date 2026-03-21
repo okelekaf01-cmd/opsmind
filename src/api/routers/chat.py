@@ -6,14 +6,16 @@ SSE 事件规范：
   event: status   data: {"message": "..."}
   event: intent   data: {"primary": "DATA", "logic": "TREND", "domain": "FINANCE"}
   event: token    data: {"content": "..."}       ← 模拟流式，按 CHUNK_SIZE 切割
-  event: charts   data: {"files": ["chart_xxx.html"]}
-  event: tables   data: {"html": ["<table>...</table>"]}
+  event: charts   data: {"files": [{"filename": "chart_xxx.html", "url": "/api/charts/chart_xxx.html"}]}
+  event: tables   data: {"files": [{"filename": "table_xxx.html", "url": "/api/charts/table_xxx.html"}]}
   event: done     data: {"session_id": "abc123"}
   event: error    data: {"message": "..."}
 """
 import asyncio
 import json
 import os
+from datetime import datetime
+from pathlib import Path
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
@@ -24,8 +26,8 @@ from src.main_workflow import OpsMindCore
 
 router = APIRouter()
 
-# 每个 token 事件携带的字符数（模拟打字效果）
-TOKEN_CHUNK_SIZE = 20
+TOKEN_CHUNK_SIZE = 20  # 每个 token 事件携带的字符数（模拟打字效果）
+CHARTS_DIR = Path("./data/exports/charts")
 
 
 @router.post("/chat/stream")
@@ -103,16 +105,26 @@ async def stream_chat(
         for i in range(0, max(len(answer), 1), TOKEN_CHUNK_SIZE):
             yield _sse("token", {"content": answer[i: i + TOKEN_CHUNK_SIZE]})
 
-        # 图表文件列表（只发文件名，前端拼接 /api/charts/{filename}）
+        # 图表文件列表 → ChartItem 对象列表
         chart_files = result.get("chart_files", [])
         if chart_files:
-            names = [os.path.basename(f) for f in chart_files]
-            yield _sse("charts", {"files": names})
+            chart_items = [
+                {"filename": os.path.basename(f), "url": f"/api/charts/{os.path.basename(f)}"}
+                for f in chart_files
+            ]
+            yield _sse("charts", {"files": chart_items})
 
-        # 表格 HTML 列表
+        # 表格 HTML 落盘为静态文件 → TableItem 对象列表
         tables = result.get("tables", [])
         if tables:
-            yield _sse("tables", {"html": tables})
+            CHARTS_DIR.mkdir(parents=True, exist_ok=True)
+            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            table_items = []
+            for idx, html_content in enumerate(tables):
+                fname = f"table_{ts}_{idx}.html"
+                (CHARTS_DIR / fname).write_text(html_content, encoding="utf-8")
+                table_items.append({"filename": fname, "url": f"/api/charts/{fname}"})
+            yield _sse("tables", {"files": table_items})
 
         yield _sse("done", {"session_id": body.session_id})
 

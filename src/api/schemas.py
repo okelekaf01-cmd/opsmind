@@ -56,7 +56,19 @@ class UploadResponse(BaseModel):
     preview: List[Dict[str, Any]]
 
 
-# ── 流式对话 ────────────────────────────────────────────────────────────────
+# ── 流式对话 SSE 数据结构 ───────────────────────────────────────────────────
+
+class ChartItem(BaseModel):
+    """charts 事件中单张图表的描述"""
+    filename: str       # 文件名，如 chart_20260321_bar.html
+    url: str            # 可直接访问的路径，如 /api/charts/chart_20260321_bar.html
+
+
+class TableItem(BaseModel):
+    """tables 事件中单张表格的描述（HTML 已落盘为静态文件）"""
+    filename: str       # 文件名，如 table_20260321_0.html
+    url: str            # 可直接访问的路径，如 /api/charts/table_20260321_0.html
+
 
 class ChatRequest(BaseModel):
     session_id: str
