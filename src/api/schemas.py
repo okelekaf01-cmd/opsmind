@@ -92,3 +92,33 @@ class TableItem(BaseModel):
 class ChatRequest(BaseModel):
     session_id: str
     query: str
+
+
+# ── 文件清除 ────────────────────────────────────────────────────────────────
+
+class ClearFileResponse(BaseModel):
+    success: bool
+
+
+# ── 图表路径设置 ─────────────────────────────────────────────────────────────
+
+class ChartsPathRequest(BaseModel):
+    path: str
+
+
+class ChartsPathResponse(BaseModel):
+    success: bool
+    path: str
+
+
+# ── 系统状态 ────────────────────────────────────────────────────────────────
+
+class StatusResponse(BaseModel):
+    state: str
+    intent: Optional[str]
+    has_file: bool
+    file_path: Optional[str]
+    session_id: str
+    session_title: Optional[str]
+    message_count: int
+    timestamp: str

@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from src.api.deps import get_opsmind_core
 from src.api.schemas import (
+    ClearFileResponse,
     CreateSessionRequest,
     CreateSessionResponse,
     DeleteSessionResponse,
@@ -67,6 +68,16 @@ def get_messages(
         raise HTTPException(status_code=404, detail="会话不存在")
     messages = [MessageItem(**m) for m in raw]
     return MessagesResponse(session_id=session_id, messages=messages)
+
+
+@router.delete("/sessions/{session_id}/file", response_model=ClearFileResponse)
+def clear_session_file(
+    session_id: str,
+    core: OpsMindCore = Depends(get_opsmind_core),
+):
+    """清除会话关联的上传文件（不删除文件本身，只解除绑定）。"""
+    core.clear_uploaded_file(session_id)
+    return ClearFileResponse(success=True)
 
 
 @router.patch("/sessions/{session_id}", response_model=RenameSessionResponse)

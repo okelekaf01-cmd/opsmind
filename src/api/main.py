@@ -23,7 +23,7 @@ except Exception:
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from src.api.routers import chat, files, sessions
+from src.api.routers import chat, files, sessions, settings, status
 
 app = FastAPI(
     title="OpsMind API",
@@ -42,6 +42,8 @@ app.add_middleware(
 app.include_router(sessions.router, prefix="/api")
 app.include_router(chat.router, prefix="/api")
 app.include_router(files.router, prefix="/api")
+app.include_router(settings.router, prefix="/api")
+app.include_router(status.router, prefix="/api")
 
 
 @app.get("/api/health")
