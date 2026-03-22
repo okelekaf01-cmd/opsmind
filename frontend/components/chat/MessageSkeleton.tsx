@@ -5,10 +5,10 @@ import { motion } from 'framer-motion'
 function SkeletonLine({ width = '100%' }: { width?: string | number }) {
   return (
     <motion.div
-      animate={{ opacity: [0.35, 0.65, 0.35] }}
-      transition={{ duration: 1.4, repeat: Infinity, ease: 'easeInOut' }}
+      animate={{ opacity: [0.2, 0.45, 0.2] }}
+      transition={{ duration: 1.6, repeat: Infinity, ease: 'easeInOut' }}
       style={{
-        height:       '13px',
+        height:       '12px',
         borderRadius: '6px',
         background:   'var(--surface-high)',
         width,
@@ -25,14 +25,14 @@ function SkeletonBubble({ align = 'left' }: { align?: 'left' | 'right' }) {
       padding:        '4px 0',
     }}>
       <div style={{
-        width:         align === 'right' ? '42%' : '68%',
+        width:         align === 'right' ? '40%' : '65%',
         display:       'flex',
         flexDirection: 'column',
         gap:           '8px',
       }}>
         <SkeletonLine />
-        <SkeletonLine width="80%" />
-        {align === 'left' && <SkeletonLine width="55%" />}
+        <SkeletonLine width="75%" />
+        {align === 'left' && <SkeletonLine width="50%" />}
       </div>
     </div>
   )
@@ -41,17 +41,22 @@ function SkeletonBubble({ align = 'left' }: { align?: 'left' | 'right' }) {
 export function MessageSkeleton() {
   return (
     <div style={{
-      flex:          1,
-      display:       'flex',
-      flexDirection: 'column',
-      gap:           '20px',
-      padding:       '20px 24px',
-      overflowY:     'hidden',
+      flex:      1,
+      overflowY: 'hidden',
+      padding:   '32px 24px 12px',
     }}>
-      <SkeletonBubble align="right" />
-      <SkeletonBubble align="left" />
-      <SkeletonBubble align="right" />
-      <SkeletonBubble align="left" />
+      <div style={{
+        maxWidth:      'var(--chat-width)',
+        margin:        '0 auto',
+        display:       'flex',
+        flexDirection: 'column',
+        gap:           '24px',
+      }}>
+        <SkeletonBubble align="right" />
+        <SkeletonBubble align="left" />
+        <SkeletonBubble align="right" />
+        <SkeletonBubble align="left" />
+      </div>
     </div>
   )
 }

@@ -10,8 +10,8 @@ interface MessageInputProps {
 }
 
 export function MessageInput({ isStreaming, disabled, onSend, onStop }: MessageInputProps) {
-  const [value, setValue]   = useState('')
-  const textareaRef         = useRef<HTMLTextAreaElement>(null)
+  const [value, setValue] = useState('')
+  const textareaRef       = useRef<HTMLTextAreaElement>(null)
 
   const canSend = value.trim().length > 0 && !isStreaming && !disabled
 
@@ -41,90 +41,92 @@ export function MessageInput({ isStreaming, disabled, onSend, onStop }: MessageI
     ? '请先选择或新建一个对话'
     : isStreaming
     ? '正在处理中...'
-    : '输入问题，回车发送（Shift+Enter 换行）'
+    : '向 OpsMind 提问…'
 
   return (
     <div style={{
-      padding:    '10px 16px 14px',
-      borderTop:  '1px solid var(--border)',
+      padding:    '12px 24px 22px',
       background: 'var(--bg)',
-      flexShrink:  0,
+      flexShrink: 0,
     }}>
-      <div style={{
-        display:      'flex',
-        gap:          '10px',
-        alignItems:   'flex-end',
-        background:   'var(--surface)',
-        border:       '1px solid var(--border)',
-        borderRadius: 'var(--radius-lg)',
-        padding:      '10px 12px',
-        transition:   'border-color 0.15s',
-      }}>
-        <textarea
-          ref={textareaRef}
-          value={value}
-          onChange={handleChange}
-          onKeyDown={handleKeyDown}
-          placeholder={placeholder}
-          disabled={disabled || isStreaming}
-          rows={1}
-          style={{
-            flex:        1,
-            background:  'none',
-            border:      'none',
-            outline:     'none',
-            color:       'var(--text)',
-            fontSize:    '14px',
-            lineHeight:  '1.5',
-            resize:      'none',
-            minHeight:   '22px',
-            maxHeight:   '160px',
-            overflow:    'auto',
-            fontFamily:  'var(--font-inter)',
-          }}
-        />
+      <div style={{ maxWidth: 'var(--chat-width)', margin: '0 auto' }}>
+        <div style={{
+          display:      'flex',
+          gap:          '10px',
+          alignItems:   'flex-end',
+          background:   'var(--surface)',
+          border:       '1px solid var(--input-border)',
+          borderRadius: 'var(--radius-xl)',
+          padding:      '12px 14px 12px 20px',
+          boxShadow:    'var(--shadow-input)',
+          transition:   'border-color 0.15s',
+        }}>
+          <textarea
+            ref={textareaRef}
+            value={value}
+            onChange={handleChange}
+            onKeyDown={handleKeyDown}
+            placeholder={placeholder}
+            disabled={disabled || isStreaming}
+            rows={1}
+            style={{
+              flex:       1,
+              background: 'none',
+              border:     'none',
+              outline:    'none',
+              color:      'var(--text-bright)',
+              fontSize:   '16px',
+              lineHeight: '1.6',
+              resize:     'none',
+              minHeight:  '22px',
+              maxHeight:  '160px',
+              overflow:   'auto',
+              fontFamily: 'var(--font-inter)',
+            }}
+          />
 
-        {isStreaming ? (
-          <button
-            onClick={onStop}
-            title="停止生成"
-            style={{
-              flexShrink:     0,
-              width:          '32px',
-              height:         '32px',
-              borderRadius:   'var(--radius)',
-              background:     'rgba(248,113,113,0.15)',
-              border:         '1px solid var(--error)',
-              color:          'var(--error)',
-              cursor:         'pointer',
-              fontSize:       '13px',
-              display:        'flex',
-              alignItems:     'center',
-              justifyContent: 'center',
-            }}
-          >■</button>
-        ) : (
-          <button
-            onClick={handleSend}
-            disabled={!canSend}
-            title="发送（Enter）"
-            style={{
-              flexShrink:     0,
-              width:          '32px',
-              height:         '32px',
-              borderRadius:   'var(--radius)',
-              background:     canSend ? 'var(--brand)' : 'var(--surface-high)',
-              border:         'none',
-              color:          canSend ? '#fff' : 'var(--text-muted)',
-              cursor:         canSend ? 'pointer' : 'default',
-              fontSize:       '18px',
-              display:        'flex',
-              alignItems:     'center',
-              justifyContent: 'center',
-              transition:     'background 0.15s',
-            }}
-          >↑</button>
-        )}
+          {isStreaming ? (
+            <button
+              onClick={onStop}
+              title="停止生成"
+              style={{
+                flexShrink:     0,
+                width:          '30px',
+                height:         '30px',
+                borderRadius:   '50%',
+                background:     'rgba(248,113,113,0.12)',
+                border:         '1px solid rgba(248,113,113,0.3)',
+                color:          'var(--error)',
+                cursor:         'pointer',
+                fontSize:       '10px',
+                display:        'flex',
+                alignItems:     'center',
+                justifyContent: 'center',
+              }}
+            >■</button>
+          ) : (
+            <button
+              onClick={handleSend}
+              disabled={!canSend}
+              title="发送（Enter）"
+              style={{
+                flexShrink:     0,
+                width:          '30px',
+                height:         '30px',
+                borderRadius:   '50%',
+                background:     canSend ? 'var(--text)' : 'rgba(255,255,255,0.07)',
+                border:         'none',
+                color:          canSend ? 'var(--bg)' : 'var(--text-subtle)',
+                cursor:         canSend ? 'pointer' : 'default',
+                fontSize:       '15px',
+                display:        'flex',
+                alignItems:     'center',
+                justifyContent: 'center',
+                transition:     'background 0.15s, color 0.15s',
+              }}
+            >↑</button>
+          )}
+        </div>
       </div>
     </div>
   )

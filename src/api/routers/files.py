@@ -4,6 +4,7 @@ POST /api/files/upload
 GET  /api/charts/{filename}
 """
 import shutil
+import traceback
 from pathlib import Path
 
 import pandas as pd
@@ -11,8 +12,9 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
 from src.api.deps import get_opsmind_core
-from src.api.schemas import UploadResponse
+from src.api.schemas import StructureInfo, UploadResponse
 from src.main_workflow import OpsMindCore
+from src.services.data_preprocessor import DataPreprocessor
 
 router = APIRouter()
 
@@ -27,6 +29,8 @@ async def upload_file(
     session_id: str = Form(...),
     core: OpsMindCore = Depends(get_opsmind_core),
 ):
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="文件名不能为空")
     ext = Path(file.filename).suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(status_code=400, detail=f"不支持的文件类型: {ext}，仅支持 .xlsx/.xls/.csv")
@@ -45,14 +49,43 @@ async def upload_file(
         file_path.unlink(missing_ok=True)
         raise HTTPException(status_code=422, detail=f"无法解析文件: {e}")
 
-    core.set_uploaded_file(str(file_path), session_id)
+    try:
+        core.set_uploaded_file(str(file_path), session_id)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"set_uploaded_file 失败: {traceback.format_exc()}")
+
+    try:
+        preview_df = df.head(5).fillna("")
+        preview_df.columns = preview_df.columns.astype(str)
+        preview = preview_df.to_dict(orient="records")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"preview 生成失败: {e}")
+
+    # 宽表结构检测
+    structure: StructureInfo | None = None
+    try:
+        preprocessor = DataPreprocessor()
+        raw = preprocessor.detect_structure(df)
+        structure = StructureInfo(
+            needs_attention=raw["needs_attention"],
+            format=raw["format"],
+            year_cols=[str(c) for c in raw.get("year_cols", [])],
+            text_cols=[str(c) for c in raw.get("text_cols", [])],
+            nan_cols=[str(c) for c in raw.get("nan_cols", [])],
+            unnamed_cols=[str(c) for c in raw.get("unnamed_cols", [])],
+            inferred_names={str(k): str(v) for k, v in raw.get("inferred_names", {}).items()},
+            suggested_config=raw.get("suggested_config"),
+        )
+    except Exception:
+        pass  # 检测失败不影响上传成功
 
     return UploadResponse(
         success=True,
-        filename=file.filename,
+        filename=file.filename or "unknown",
         rows=len(df),
         columns=len(df.columns),
-        preview=df.head(5).to_dict(orient="records"),
+        preview=preview,
+        structure=structure,
     )
 
 

@@ -4,27 +4,21 @@ import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import type { ToolCall } from '@/types'
 
-// ── 类型定义 ─────────────────────────────────────────────────────────────────
-
 interface ToolCallCardProps {
-  tools:        ToolCall[]
-  streamDone:   boolean   // true = 收到 SSE done 事件
-  disconnected?: boolean  // true = SSE 断开且未收到 done
+  tools:         ToolCall[]
+  streamDone:    boolean
+  disconnected?: boolean
 }
 
-// ── 工具元信息（写死，本期只有 3 个工具）─────────────────────────────────────
-
-const TOOL_META: Record<string, { label: string; icon: string }> = {
-  query_knowledge_base: { label: '查询知识库',   icon: '📚' },
-  get_data_info:        { label: '读取数据结构', icon: '🔍' },
-  analyze_data:         { label: '分析数据',     icon: '📊' },
+const TOOL_META: Record<string, { label: string }> = {
+  query_knowledge_base: { label: '查询知识库'   },
+  get_data_info:        { label: '读取数据结构' },
+  analyze_data:         { label: '分析数据'     },
 }
 
 function getMeta(name: string) {
-  return TOOL_META[name] ?? { label: name, icon: '⚙️' }
+  return TOOL_META[name] ?? { label: name }
 }
-
-// ── 主组件 ────────────────────────────────────────────────────────────────────
 
 export function ToolCallCard({ tools, streamDone, disconnected = false }: ToolCallCardProps) {
   const hasError   = tools.some(t => t.status === 'error')
@@ -33,7 +27,6 @@ export function ToolCallCard({ tools, streamDone, disconnected = false }: ToolCa
 
   const [isExpanded, setIsExpanded] = useState(true)
 
-  // 全部成功 + done 事件到达 → 800ms 后自动折叠
   useEffect(() => {
     if (streamDone && !hasError && !disconnected) {
       const t = setTimeout(() => setIsExpanded(false), 800)
@@ -43,11 +36,10 @@ export function ToolCallCard({ tools, streamDone, disconnected = false }: ToolCa
 
   if (tools.length === 0) return null
 
-  // 折叠栏摘要文字和颜色
   const summaryText = disconnected
-    ? '连接中断，部分步骤未完成'
+    ? '连接中断'
     : !streamDone
-    ? '正在处理...'
+    ? '处理中…'
     : hasError
     ? `${doneCount} 步完成 · ${errorCount} 步失败`
     : `${doneCount} 步完成`
@@ -56,45 +48,41 @@ export function ToolCallCard({ tools, streamDone, disconnected = false }: ToolCa
     ? 'var(--error)'
     : streamDone
     ? 'var(--success)'
-    : 'var(--text-muted)'
+    : 'var(--text-subtle)'
 
   return (
     <div style={{
       borderRadius: 'var(--radius-lg)',
-      border: '1px solid var(--border)',
-      background: 'var(--surface)',
-      overflow: 'hidden',
-      fontSize: '13px',
+      background:   'var(--card-bg)',
+      border:       '1px solid var(--card-border)',
+      overflow:     'hidden',
+      fontSize:     '13px',
     }}>
-
-      {/* Header — 始终可见，点击切换展开/折叠 */}
       <button
         onClick={() => setIsExpanded(prev => !prev)}
         style={{
-          width: '100%',
-          display: 'flex',
+          width:      '100%',
+          display:    'flex',
           alignItems: 'center',
-          gap: '8px',
-          padding: '10px 14px',
+          gap:        '8px',
+          padding:    '9px 14px',
           background: 'none',
-          border: 'none',
-          cursor: 'pointer',
-          color: 'var(--text)',
-          textAlign: 'left',
+          border:     'none',
+          cursor:     'pointer',
+          color:      'var(--text)',
+          textAlign:  'left',
         }}
       >
-        <span style={{ fontSize: '15px' }}>⚙️</span>
-        <span style={{ flex: 1, color: summaryColor }}>{summaryText}</span>
+        <span style={{ color: summaryColor, flex: 1, fontSize: '12px' }}>{summaryText}</span>
         <motion.span
           animate={{ rotate: isExpanded ? 0 : 180 }}
-          transition={{ duration: 0.2 }}
-          style={{ color: 'var(--text-muted)', display: 'inline-block' }}
+          transition={{ duration: 0.18 }}
+          style={{ color: 'var(--text-subtle)', display: 'inline-block', fontSize: '11px' }}
         >
           ▾
         </motion.span>
       </button>
 
-      {/* 可折叠体 */}
       <AnimatePresence initial={false}>
         {isExpanded && (
           <motion.div
@@ -102,15 +90,15 @@ export function ToolCallCard({ tools, streamDone, disconnected = false }: ToolCa
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: 'auto', opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.22, ease: 'easeInOut' }}
+            transition={{ duration: 0.2, ease: 'easeInOut' }}
             style={{ overflow: 'hidden' }}
           >
             <div style={{
-              padding: '10px 14px 12px',
-              borderTop: '1px solid var(--border)',
-              display: 'flex',
+              padding:       '8px 14px 12px',
+              borderTop:     '1px solid var(--layer-border)',
+              display:       'flex',
               flexDirection: 'column',
-              gap: '10px',
+              gap:           '8px',
             }}>
               {tools.map((tool, idx) => (
                 <ToolRow key={idx} tool={tool} />
@@ -118,68 +106,49 @@ export function ToolCallCard({ tools, streamDone, disconnected = false }: ToolCa
 
               {disconnected && (
                 <div style={{
-                  color: 'var(--error)',
-                  fontSize: '12px',
-                  padding: '6px 8px',
-                  background: 'rgba(248, 113, 113, 0.08)',
+                  color:        'var(--error)',
+                  fontSize:     '12px',
+                  padding:      '5px 8px',
+                  background:   'rgba(248,113,113,0.06)',
                   borderRadius: 'var(--radius)',
                 }}>
-                  ⚠ SSE 连接已断开，以上未完成步骤状态不可靠
+                  SSE 连接已断开，以上未完成步骤状态不可靠
                 </div>
               )}
             </div>
           </motion.div>
         )}
       </AnimatePresence>
-
     </div>
   )
 }
 
-// ── 单行工具记录 ──────────────────────────────────────────────────────────────
-
 function ToolRow({ tool }: { tool: ToolCall }) {
   const meta = getMeta(tool.name)
 
-  const statusNode = {
+  const statusEl = {
     running: <Spinner />,
-    done:    <span style={{ color: 'var(--success)' }}>✓</span>,
-    error:   <span style={{ color: 'var(--error)' }}>✗</span>,
-  }[tool.status]
-
-  const statusLabel = {
-    running: '进行中...',
-    done:    '完成',
-    error:   '失败',
+    done:    <span style={{ color: 'var(--success)', fontSize: '12px' }}>✓</span>,
+    error:   <span style={{ color: 'var(--error)',   fontSize: '12px' }}>✗</span>,
   }[tool.status]
 
   return (
     <div>
       <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-        <span>{meta.icon}</span>
-        <span style={{ flex: 1, color: 'var(--text)' }}>{meta.label}</span>
-        <span style={{
-          fontSize: '12px',
-          color: tool.status === 'error' ? 'var(--error)' : 'var(--text-muted)',
-        }}>
-          {statusLabel}
-        </span>
-        <span style={{ width: '18px', textAlign: 'center', lineHeight: 1 }}>
-          {statusNode}
-        </span>
+        <span style={{ flex: 1, color: 'var(--text-muted)', fontSize: '12px' }}>{meta.label}</span>
+        <span style={{ width: '16px', textAlign: 'center', lineHeight: 1 }}>{statusEl}</span>
       </div>
 
-      {/* 错误详情展开 */}
       {tool.status === 'error' && tool.errorMsg && (
         <div style={{
-          marginTop: '5px',
-          marginLeft: '26px',
-          padding: '5px 8px',
-          background: 'rgba(248, 113, 113, 0.08)',
+          marginTop:    '4px',
+          marginLeft:   '0',
+          padding:      '4px 8px',
+          background:   'rgba(248,113,113,0.06)',
           borderRadius: 'var(--radius)',
-          color: 'var(--error)',
-          fontSize: '12px',
-          lineHeight: 1.5,
+          color:        'var(--error)',
+          fontSize:     '11px',
+          lineHeight:   1.5,
         }}>
           {tool.errorMsg}
         </div>
@@ -188,14 +157,12 @@ function ToolRow({ tool }: { tool: ToolCall }) {
   )
 }
 
-// ── 旋转 loading 图标 ─────────────────────────────────────────────────────────
-
 function Spinner() {
   return (
     <motion.span
       animate={{ rotate: 360 }}
-      transition={{ duration: 1, repeat: Infinity, ease: 'linear' }}
-      style={{ display: 'inline-block', color: 'var(--brand)', lineHeight: 1 }}
+      transition={{ duration: 1.2, repeat: Infinity, ease: 'linear' }}
+      style={{ display: 'inline-block', color: 'var(--text-subtle)', lineHeight: 1, fontSize: '13px' }}
     >
       ↻
     </motion.span>

@@ -1,10 +1,11 @@
 'use client'
 
 import type { Message } from '@/types'
-import { IntentBadge }   from '@/components/chat/IntentBadge'
-import { ToolCallCard }  from '@/components/chat/ToolCallCard'
-import { ChartViewer }   from '@/components/visualization/ChartViewer'
-import { TableViewer }   from '@/components/visualization/TableViewer'
+import { IntentBadge }     from '@/components/chat/IntentBadge'
+import { ToolCallCard }    from '@/components/chat/ToolCallCard'
+import { ChartViewer }     from '@/components/visualization/ChartViewer'
+import { TableViewer }     from '@/components/visualization/TableViewer'
+import { MarkdownContent } from '@/components/chat/MarkdownContent'
 
 interface MessageBubbleProps {
   message: Message
@@ -16,15 +17,17 @@ export function MessageBubble({ message }: MessageBubbleProps) {
   // ── 用户消息 ────────────────────────────────────────────────
   if (role === 'user') {
     return (
-      <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '4px 0' }}>
+      <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '2px 0' }}>
         <div style={{
-          maxWidth:     '70%',
-          padding:      '10px 14px',
-          borderRadius: 'var(--radius-lg)',
-          background:   'var(--brand)',
-          color:        '#fff',
-          fontSize:     '14px',
-          lineHeight:   '1.6',
+          maxWidth:     '72%',
+          padding:      '11px 18px',
+          borderRadius: 'var(--radius-xl)',
+          background:   'var(--user-bubble)',
+          border:       '1px solid var(--user-bubble-border)',
+          boxShadow:    'var(--shadow-user)',
+          color:        'var(--text-bright)',
+          fontSize:     '16px',
+          lineHeight:   '1.65',
           whiteSpace:   'pre-wrap',
           wordBreak:    'break-word',
         }}>
@@ -40,19 +43,19 @@ export function MessageBubble({ message }: MessageBubbleProps) {
       <div style={{
         padding:      '10px 14px',
         borderRadius: 'var(--radius)',
-        background:   'rgba(248,113,113,0.08)',
-        border:       '1px solid var(--error)',
+        background:   'rgba(248,113,113,0.06)',
+        border:       '1px solid rgba(248,113,113,0.2)',
         color:        'var(--error)',
         fontSize:     '14px',
       }}>
-        ⚠ {content}
+        {content}
       </div>
     )
   }
 
   // ── Assistant 消息 ──────────────────────────────────────────
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', padding: '4px 0' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', padding: '2px 0' }}>
 
       {intent && (
         <IntentBadge primary={intent} logic={logic} domain={domain} />
@@ -67,14 +70,8 @@ export function MessageBubble({ message }: MessageBubbleProps) {
       )}
 
       {content && (
-        <div style={{
-          fontSize:   '14px',
-          lineHeight: '1.7',
-          color:      'var(--text)',
-          whiteSpace: 'pre-wrap',
-          wordBreak:  'break-word',
-        }}>
-          {content}
+        <div style={{ fontSize: '16px' }}>
+          <MarkdownContent content={content} />
         </div>
       )}
 
@@ -94,7 +91,7 @@ export function MessageBubble({ message }: MessageBubbleProps) {
         </div>
       )}
 
-      <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{timestamp}</span>
+      <span style={{ fontSize: '11px', color: 'var(--text-subtle)' }}>{timestamp}</span>
     </div>
   )
 }

@@ -3,9 +3,14 @@
 import { useEffect } from 'react'
 import { getSessions } from '@/lib/api'
 import { useAppContext } from '@/lib/context'
-import { NewChatButton }  from './NewChatButton'
-import { SessionItem }    from './SessionItem'
-import { FileUploadZone } from './FileUploadZone'
+import { Separator } from '@/components/ui/separator'
+import { NewChatButton }        from './NewChatButton'
+import { SessionItem }          from './SessionItem'
+import { FileUploadZone }       from './FileUploadZone'
+import { SidebarChartSettings } from './SidebarChartSettings'
+import { SidebarSessionTools }  from './SidebarSessionTools'
+import { SidebarSystemStatus }  from './SidebarSystemStatus'
+import { ThemeToggle }          from '@/components/ui/ThemeToggle'
 
 interface SidebarProps {
   onClose?: () => void
@@ -15,7 +20,6 @@ export function Sidebar({ onClose }: SidebarProps = {}) {
   const { state, dispatch } = useAppContext()
   const { sessions, activeSessionId } = state
 
-  // 挂载时拉取会话列表
   useEffect(() => {
     getSessions()
       .then(list => {
@@ -30,11 +34,11 @@ export function Sidebar({ onClose }: SidebarProps = {}) {
 
   return (
     <aside style={{
-      width:         '260px',
+      width:         '288px',
       flexShrink:    0,
       height:        '100%',
       background:    'var(--surface)',
-      borderRight:   '1px solid var(--border)',
+      borderRight:   '1px solid var(--layer-border)',
       display:       'flex',
       flexDirection: 'column',
       overflow:      'hidden',
@@ -42,31 +46,30 @@ export function Sidebar({ onClose }: SidebarProps = {}) {
 
       {/* Brand */}
       <div style={{
-        padding:      '18px 16px 14px',
-        borderBottom: '1px solid var(--border)',
-        display:      'flex',
-        alignItems:   'center',
-        gap:          '10px',
-        flexShrink:    0,
+        padding:    '20px 18px 14px',
+        display:    'flex',
+        alignItems: 'center',
+        gap:        '10px',
+        flexShrink: 0,
       }}>
         <span style={{
-          width:          '28px',
-          height:         '28px',
-          borderRadius:   '8px',
+          width:          '26px',
+          height:         '26px',
+          borderRadius:   '7px',
           background:     'var(--brand)',
           display:        'flex',
           alignItems:     'center',
           justifyContent: 'center',
-          fontSize:       '14px',
-          flexShrink:      0,
+          fontSize:       '13px',
+          flexShrink:     0,
         }}>⚡</span>
         <span style={{
           fontFamily:    'var(--font-red-hat-display)',
           fontWeight:    700,
-          fontSize:      '16px',
-          color:         'var(--text)',
+          fontSize:      '15px',
+          color:         '#e4e4e7',
           letterSpacing: '-0.02em',
-          flex:           1,
+          flex:          1,
         }}>OpsMind</span>
 
         {onClose && (
@@ -80,18 +83,16 @@ export function Sidebar({ onClose }: SidebarProps = {}) {
               cursor:       'pointer',
               padding:      '4px',
               lineHeight:   1,
-              fontSize:     '16px',
+              fontSize:     '14px',
               borderRadius: 'var(--radius)',
               flexShrink:   0,
             }}
-          >
-            ✕
-          </button>
+          >✕</button>
         )}
       </div>
 
       {/* New Chat */}
-      <div style={{ padding: '12px 12px 6px', flexShrink: 0 }}>
+      <div style={{ padding: '0 12px 10px', flexShrink: 0 }}>
         <NewChatButton />
       </div>
 
@@ -99,18 +100,18 @@ export function Sidebar({ onClose }: SidebarProps = {}) {
       <div style={{
         flex:          1,
         overflowY:     'auto',
-        padding:       '0 8px',
+        padding:       '2px 8px',
         display:       'flex',
         flexDirection: 'column',
-        gap:           '2px',
+        gap:           '1px',
       }}>
         {sessions.length === 0 && (
           <p style={{
-            color:     'var(--text-muted)',
-            fontSize:  '12px',
-            padding:   '16px 8px',
-            textAlign: 'center',
-            lineHeight: 1.6,
+            color:      'var(--text-muted)',
+            fontSize:   '13px',
+            padding:    '24px 10px',
+            textAlign:  'center',
+            lineHeight: 1.7,
           }}>
             暂无对话<br />点击「新建对话」开始
           </p>
@@ -124,20 +125,38 @@ export function Sidebar({ onClose }: SidebarProps = {}) {
         ))}
       </div>
 
-      {/* File Upload */}
+      {/* 底部工具栏 */}
       <div style={{
-        padding:      '12px',
-        borderTop:    '1px solid var(--border)',
-        flexShrink:    0,
+        borderTop:  '1px solid var(--layer-border)',
+        overflowY:  'auto',
+        flexShrink: 0,
+        maxHeight:  '52vh',
       }}>
-        <p style={{
-          fontSize:     '11px',
-          color:        'var(--text-muted)',
-          marginBottom: '6px',
-          fontWeight:   500,
-          letterSpacing: '0.04em',
-        }}>数据文件</p>
-        <FileUploadZone />
+        <div style={{ padding: '14px 14px 10px' }}>
+          <p style={{
+            fontSize:      '10px',
+            color:         'var(--text-muted)',
+            marginBottom:  '8px',
+            fontWeight:    600,
+            letterSpacing: '0.07em',
+            textTransform: 'uppercase',
+          }}>数据文件</p>
+          <FileUploadZone />
+        </div>
+
+        <Separator style={{ background: 'var(--layer-border)' }} />
+        <SidebarChartSettings />
+
+        <Separator style={{ background: 'var(--layer-border)' }} />
+        <SidebarSessionTools />
+
+        <Separator style={{ background: 'var(--layer-border)' }} />
+        <SidebarSystemStatus />
+
+        <Separator style={{ background: 'var(--layer-border)' }} />
+        <div style={{ padding: '4px 6px 10px' }}>
+          <ThemeToggle />
+        </div>
       </div>
 
     </aside>

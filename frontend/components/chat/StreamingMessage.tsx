@@ -1,10 +1,11 @@
 'use client'
 
-import { ErrorBanner }   from '@/components/ui/ErrorBanner'
-import { IntentBadge }   from '@/components/chat/IntentBadge'
-import { ToolCallCard }  from '@/components/chat/ToolCallCard'
-import { ChartViewer }   from '@/components/visualization/ChartViewer'
-import { TableViewer }   from '@/components/visualization/TableViewer'
+import { ErrorBanner }     from '@/components/ui/ErrorBanner'
+import { IntentBadge }     from '@/components/chat/IntentBadge'
+import { ToolCallCard }    from '@/components/chat/ToolCallCard'
+import { ChartViewer }     from '@/components/visualization/ChartViewer'
+import { TableViewer }     from '@/components/visualization/TableViewer'
+import { MarkdownContent } from '@/components/chat/MarkdownContent'
 import type { ChartItem, TableItem, ToolCall } from '@/types'
 
 export interface StreamingState {
@@ -34,38 +35,32 @@ export function StreamingMessage({
   onRetry,
 }: StreamingMessageProps) {
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', padding: '4px 0' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', padding: '2px 0' }}>
 
       {intent && <IntentBadge primary={intent} logic={logic} domain={domain} />}
 
       {tools.length > 0 && (
-        <ToolCallCard
-          tools={tools}
-          streamDone={false}
-          disconnected={error}
-        />
+        <ToolCallCard tools={tools} streamDone={false} disconnected={error} />
       )}
 
-      {/* 流式文本 + 光标 */}
-      <div style={{
-        fontSize:   '14px',
-        lineHeight: '1.7',
-        color:      'var(--text)',
-        whiteSpace: 'pre-wrap',
-        wordBreak:  'break-word',
-      }}>
-        {content || <span style={{ color: 'var(--text-muted)', fontSize: '13px' }}>正在生成...</span>}
-        {!error && (
-          <span style={{
-            display:       'inline-block',
-            width:         '2px',
-            height:        '15px',
-            background:    'var(--brand)',
-            marginLeft:    '1px',
-            verticalAlign: 'text-bottom',
-            animation:     'cursor-blink 1s step-start infinite',
-          }} />
-        )}
+      <div style={{ fontSize: '16px' }}>
+        {content
+          ? <MarkdownContent content={content} showCursor={!error} />
+          : <span style={{ color: 'var(--text-subtle)', fontSize: '14px' }}>
+              正在生成…
+              {!error && (
+                <span style={{
+                  display:       'inline-block',
+                  width:         '2px',
+                  height:        '13px',
+                  background:    'var(--text-muted)',
+                  marginLeft:    '2px',
+                  verticalAlign: 'text-bottom',
+                  animation:     'cursor-blink 1s step-start infinite',
+                }} />
+              )}
+            </span>
+        }
       </div>
 
       {charts.length > 0 && (
@@ -80,9 +75,7 @@ export function StreamingMessage({
         </div>
       )}
 
-      {error && (
-        <ErrorBanner onRetry={onRetry} />
-      )}
+      {error && <ErrorBanner onRetry={onRetry} />}
 
     </div>
   )

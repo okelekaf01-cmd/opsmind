@@ -48,12 +48,29 @@ class RenameSessionResponse(BaseModel):
 
 # ── 文件上传 ────────────────────────────────────────────────────────────────
 
+class StructureInfo(BaseModel):
+    """宽表结构检测结果"""
+    needs_attention: bool
+    format: str                            # "wide_year" | "wide_date" | "normal"
+    year_cols: List[str]
+    text_cols: List[str]
+    nan_cols: List[str]
+    unnamed_cols: List[str]
+    inferred_names: Dict[str, str]
+    suggested_config: Optional[Dict[str, Any]]
+
+
 class UploadResponse(BaseModel):
     success: bool
     filename: str
     rows: int
     columns: int
     preview: List[Dict[str, Any]]
+    structure: Optional[StructureInfo] = None
+
+
+class TableConfigRequest(BaseModel):
+    config: Optional[Dict[str, Any]]      # None = 保持原格式；否则为 melt config
 
 
 # ── 历史消息 ────────────────────────────────────────────────────────────────
@@ -92,3 +109,33 @@ class TableItem(BaseModel):
 class ChatRequest(BaseModel):
     session_id: str
     query: str
+
+
+# ── 文件清除 ────────────────────────────────────────────────────────────────
+
+class ClearFileResponse(BaseModel):
+    success: bool
+
+
+# ── 图表路径设置 ─────────────────────────────────────────────────────────────
+
+class ChartsPathRequest(BaseModel):
+    path: str
+
+
+class ChartsPathResponse(BaseModel):
+    success: bool
+    path: str
+
+
+# ── 系统状态 ────────────────────────────────────────────────────────────────
+
+class StatusResponse(BaseModel):
+    state: str
+    intent: Optional[str]
+    has_file: bool
+    file_path: Optional[str]
+    session_id: str
+    session_title: Optional[str]
+    message_count: int
+    timestamp: str

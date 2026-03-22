@@ -21,7 +21,6 @@ export function ChatPanel({ streaming, onRetry }: ChatPanelProps) {
   const bottomRef           = useRef<HTMLDivElement>(null)
   const [isLoading, setIsLoading] = useState(false)
 
-  // 切换会话时拉取历史消息
   useEffect(() => {
     if (!activeSessionId) return
     setIsLoading(true)
@@ -31,19 +30,16 @@ export function ChatPanel({ streaming, onRetry }: ChatPanelProps) {
       .finally(() => setIsLoading(false))
   }, [activeSessionId, dispatch])
 
-  // 新消息到达时滚动到底部
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages.length, streaming?.content])
 
-  // ── 骨架屏（会话切换加载中）────────────────────────────────
   if (isLoading) return <MessageSkeleton />
 
-  // ── 空状态 ────────────────────────────────────────────────
   if (!activeSessionId) {
     return (
       <motion.div
-        initial={{ opacity: 0, y: 12 }}
+        initial={{ opacity: 0, y: 10 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.3 }}
         style={{
@@ -52,13 +48,12 @@ export function ChatPanel({ streaming, onRetry }: ChatPanelProps) {
           alignItems:     'center',
           justifyContent: 'center',
           flexDirection:  'column',
-          gap:            '12px',
-          color:          'var(--text-muted)',
-          fontSize:       '14px',
+          gap:            '6px',
         }}
       >
-        <span style={{ fontSize: '40px' }}>💬</span>
-        <span>从左侧选择或新建对话</span>
+        <span style={{ fontSize: '15px', color: 'var(--text-muted)', fontWeight: 500 }}>
+          从左侧选择或新建对话
+        </span>
       </motion.div>
     )
   }
@@ -66,7 +61,7 @@ export function ChatPanel({ streaming, onRetry }: ChatPanelProps) {
   if (messages.length === 0 && !streaming) {
     return (
       <motion.div
-        initial={{ opacity: 0, y: 12 }}
+        initial={{ opacity: 0, y: 10 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.3 }}
         style={{
@@ -76,49 +71,62 @@ export function ChatPanel({ streaming, onRetry }: ChatPanelProps) {
           justifyContent: 'center',
           flexDirection:  'column',
           gap:            '10px',
-          color:          'var(--text-muted)',
-          fontSize:       '14px',
         }}
       >
-        <span style={{ fontSize: '40px' }}>🔍</span>
-        <span>上传数据文件，然后输入你的问题</span>
+        <span style={{
+          fontSize:      '24px',
+          fontWeight:    600,
+          color:         'var(--text-bright)',
+          letterSpacing: '-0.03em',
+          fontFamily:    'var(--font-red-hat-display)',
+        }}>
+          有什么我可以帮你的？
+        </span>
+        <span style={{ fontSize: '14px', color: 'var(--text-muted)' }}>
+          上传数据文件，然后输入你的问题
+        </span>
       </motion.div>
     )
   }
 
   return (
     <div style={{
-      flex:          1,
-      overflowY:     'auto',
-      padding:       '20px 24px',
-      display:       'flex',
-      flexDirection: 'column',
-      gap:           '16px',
+      flex:      1,
+      overflowY: 'auto',
+      padding:   '32px 24px 12px',
     }}>
-      <AnimatePresence initial={false}>
-        {messages.map(msg => (
+      <div style={{
+        maxWidth:      'var(--chat-width)',
+        margin:        '0 auto',
+        display:       'flex',
+        flexDirection: 'column',
+        gap:           '24px',
+      }}>
+        <AnimatePresence initial={false}>
+          {messages.map(msg => (
+            <motion.div
+              key={msg.id}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.22 }}
+            >
+              <MessageBubble message={msg} />
+            </motion.div>
+          ))}
+        </AnimatePresence>
+
+        {streaming && (
           <motion.div
-            key={msg.id}
-            initial={{ opacity: 0, y: 8 }}
+            initial={{ opacity: 0, y: 6 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.25 }}
+            transition={{ duration: 0.18 }}
           >
-            <MessageBubble message={msg} />
+            <StreamingMessage {...streaming} onRetry={onRetry} />
           </motion.div>
-        ))}
-      </AnimatePresence>
+        )}
 
-      {streaming && (
-        <motion.div
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.2 }}
-        >
-          <StreamingMessage {...streaming} onRetry={onRetry} />
-        </motion.div>
-      )}
-
-      <div ref={bottomRef} />
+        <div ref={bottomRef} />
+      </div>
     </div>
   )
 }
