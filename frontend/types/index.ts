@@ -85,3 +85,14 @@ export interface UploadResponse {
 export interface HistoryResponse {
   messages: Message[]
 }
+
+export interface SystemStatus {
+  state:          string          // "success" | "error" | "idle"
+  intent:         string | null
+  has_file:       boolean
+  file_path:      string | null
+  session_id:     string
+  session_title:  string | null
+  message_count:  number
+  timestamp:      string
+}

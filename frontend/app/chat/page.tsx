@@ -6,6 +6,7 @@ import { useSSE }                         from '@/lib/useSSE'
 import type { ChartItem, TableItem, ToolCall } from '@/types'
 import { ChatPanel }                      from '@/components/chat/ChatPanel'
 import { MessageInput }                   from '@/components/chat/MessageInput'
+import { StatusBar }                      from '@/components/chat/StatusBar'
 import type { StreamingState }            from '@/components/chat/StreamingMessage'
 
 // ── helpers ───────────────────────────────────────────────────
@@ -173,6 +174,7 @@ export default function ChatPage() {
       flexDirection: 'column',
       overflow:      'hidden',
     }}>
+      <StatusBar />
       <ChatPanel
         streaming={streaming}
         onRetry={handleRetry}
