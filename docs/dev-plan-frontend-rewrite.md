@@ -595,6 +595,23 @@ P0──────┬───────P1──────┬────�
 
 **✅ P1 已完成（2026-03-21）** — TypeScript 零错误，Exit Gate 通过，B 进入 P2。
 
+### P2 完成情况
+
+**✅ P2 已完成（2026-03-21，commit 2b9d389，11 文件，960 行）**
+
+待解锁：C 交付 `ErrorBanner.tsx`（`{ onRetry: () => void }`）后，B 做最终联调验证。
+
+**⚠ 联调阻塞（已修复，45c2f27）**：Windows hnswlib/numpy native 库加载顺序冲突导致 OpsMindCore 初始化 segfault。修复：`api/main.py` 顶部预热 chromadb collection 确保 hnswlib 优先初始化。B 可继续联调。
+
+**✅ P2 联调全部通过（2026-03-22）** — 7/7 接口验证通过，SSE 事件序列完整，会话切换历史消息正常。进入 P3。
+
+**✅ P3 正式关闭（2026-03-22）** — B 完成 MessageBubble 嵌入（704ff85），C 交付全部 5 个组件（ErrorBanner/ChartViewer/TableViewer/IntentBadge/FileUploadZone，commits: 8d5f0d4, 1a8f582, 4e6550f），tsc 零错误，StreamingMessage 断线处理完整闭环。进入 P4。
+
+**P4 进度（2026-03-22）**
+- B ✅ 自测通过（完整 SSE 流程 status→intent→token×16→done）
+- C ✅ 342d99e — Framer Motion 动效（消息淡入/Sidebar 滑动/Empty State）+ 4 断点响应式 + Loading Skeleton
+- D ⏳ pytest / Playwright / Lighthouse 待交付
+
 ---
 
 ### 6.4 P2 — 核心交互（Week 2，约 4 天）

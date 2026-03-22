@@ -20,8 +20,11 @@ except Exception:
     pass  # 预热失败不阻断启动，最坏情况退化到原有行为
 # ────────────────────────────────────────────────────────────────────────────
 
-from fastapi import FastAPI
+import traceback as _traceback
+
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from src.api.routers import chat, files, sessions, settings, status
 
@@ -30,6 +33,13 @@ app = FastAPI(
     description="OpsMind 智能分析平台后端接口",
     version="0.6.0",
 )
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    """捕获所有未处理异常，返回详细错误信息（仅开发环境）。"""
+    detail = f"{type(exc).__name__}: {exc}\n{_traceback.format_exc()}"
+    return JSONResponse(status_code=500, content={"detail": detail})
 
 app.add_middleware(
     CORSMiddleware,

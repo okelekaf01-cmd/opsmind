@@ -12,9 +12,10 @@ interface SessionItemProps {
 
 export function SessionItem({ session, isActive }: SessionItemProps) {
   const { dispatch } = useAppContext()
-  const [isEditing,      setIsEditing]      = useState(false)
-  const [nameInput,      setNameInput]      = useState(session.name)
-  const [confirmDelete,  setConfirmDelete]  = useState(false)
+  const [isEditing,     setIsEditing]     = useState(false)
+  const [nameInput,     setNameInput]     = useState(session.name)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [hovered,       setHovered]       = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
 
   const handleSelect = () => {
@@ -56,23 +57,34 @@ export function SessionItem({ session, isActive }: SessionItemProps) {
     setConfirmDelete(false)
   }
 
+  const showActions = (hovered || confirmDelete) && !isEditing
+
+  // 背景：选中 > hover > 透明
+  const bg = isActive
+    ? 'var(--session-active-bg)'
+    : hovered
+    ? 'var(--session-hover-bg)'
+    : 'transparent'
+
+  const textColor = isActive ? 'var(--text-bright)' : 'var(--text)'
+
   return (
     <div
       onClick={handleSelect}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => { setHovered(false); setConfirmDelete(false) }}
       style={{
-        padding:      '7px 10px',
-        borderRadius: 'var(--radius)',
-        background:   isActive ? 'var(--brand-light)' : 'transparent',
-        border:       `1px solid ${isActive ? 'rgba(139,83,255,0.25)' : 'transparent'}`,
+        padding:      '9px 14px',
+        borderRadius: '10px',
+        background:   bg,
         cursor:       isEditing ? 'default' : 'pointer',
         display:      'flex',
         alignItems:   'center',
-        gap:          '6px',
+        gap:          '8px',
         transition:   'background 0.1s',
+        minHeight:    '38px',
       }}
     >
-      <span style={{ fontSize: '13px', flexShrink: 0 }}>💬</span>
-
       {isEditing ? (
         <input
           ref={inputRef}
@@ -87,12 +99,12 @@ export function SessionItem({ session, isActive }: SessionItemProps) {
           autoFocus
           style={{
             flex:         1,
-            background:   'var(--surface-high)',
-            border:       '1px solid var(--brand)',
-            borderRadius: '4px',
-            color:        'var(--text)',
-            fontSize:     '13px',
-            padding:      '2px 6px',
+            background:   'var(--card-bg)',
+            border:       '1px solid var(--card-border)',
+            borderRadius: '6px',
+            color:        '#e4e4e7',
+            fontSize:     '14px',
+            padding:      '3px 8px',
             outline:      'none',
             minWidth:     0,
           }}
@@ -100,31 +112,33 @@ export function SessionItem({ session, isActive }: SessionItemProps) {
       ) : (
         <span style={{
           flex:         1,
-          fontSize:     '13px',
-          color:        isActive ? 'var(--text)' : 'var(--text-muted)',
+          fontSize:     '14px',
+          lineHeight:   '1.45',
+          color:        textColor,
           overflow:     'hidden',
           textOverflow: 'ellipsis',
           whiteSpace:   'nowrap',
           minWidth:     0,
+          fontWeight:   isActive ? 500 : 400,
         }}>
           {session.name}
         </span>
       )}
 
-      {!isEditing && (
+      {showActions && (
         <div
-          style={{ display: 'flex', gap: '2px', flexShrink: 0 }}
+          style={{ display: 'flex', gap: '1px', flexShrink: 0 }}
           onClick={e => e.stopPropagation()}
         >
           {confirmDelete ? (
             <>
-              <button onClick={handleDelete}  title="确认删除" style={actionBtn('#F87171')}>确认</button>
-              <button onClick={cancelDelete}  title="取消"     style={actionBtn()}>取消</button>
+              <button onClick={handleDelete} title="确认删除" style={actionBtn('var(--error)')}>确认</button>
+              <button onClick={cancelDelete} title="取消"     style={actionBtn()}>取消</button>
             </>
           ) : (
             <>
-              <button onClick={startEdit}     title="重命名"   style={actionBtn()}>✎</button>
-              <button onClick={handleDelete}  title="删除"     style={actionBtn()}>✕</button>
+              <button onClick={startEdit}    title="重命名"   style={actionBtn()}>✎</button>
+              <button onClick={handleDelete} title="删除"     style={actionBtn()}>✕</button>
             </>
           )}
         </div>
@@ -140,7 +154,7 @@ function actionBtn(color = 'var(--text-muted)'): React.CSSProperties {
     cursor:       'pointer',
     color,
     fontSize:     '12px',
-    padding:      '2px 4px',
+    padding:      '2px 5px',
     borderRadius: '4px',
     lineHeight:   1,
   }

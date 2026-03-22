@@ -17,6 +17,7 @@ from src.api.schemas import (
     RenameSessionResponse,
     SessionInfo,
     SessionListResponse,
+    TableConfigRequest,
 )
 from src.main_workflow import OpsMindCore
 
@@ -78,6 +79,22 @@ def clear_session_file(
     """清除会话关联的上传文件（不删除文件本身，只解除绑定）。"""
     core.clear_uploaded_file(session_id)
     return ClearFileResponse(success=True)
+
+
+@router.patch("/sessions/{session_id}/table-config")
+def set_table_config(
+    session_id: str,
+    body: TableConfigRequest,
+    core: OpsMindCore = Depends(get_opsmind_core),
+):
+    """存储用户确认的宽表转换配置（melt config）到 session metadata。"""
+    session = core.context_manager.db.get_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    meta = session.get("metadata") or {}
+    meta["table_config"] = body.config
+    core.context_manager.db.update_session(session_id, metadata=meta)
+    return {"success": True, "config": body.config}
 
 
 @router.patch("/sessions/{session_id}", response_model=RenameSessionResponse)

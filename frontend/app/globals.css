@@ -1,37 +1,153 @@
 @import "tailwindcss";
 
-/* ── 设计 Token ─────────────────────────────────────────────── */
+/* ═══════════════════════════════════════════════════════════
+   设计 Token — 暗色模式（默认）
+   ═══════════════════════════════════════════════════════════ */
 :root {
-  --brand:        #8B53FF;
-  --brand-hover:  #7A44EE;
-  --brand-light:  rgba(139, 83, 255, 0.12);
-  --bg:           #0F0F13;
-  --surface:      #1A1A24;
-  --surface-high: #222230;
-  --border:       #2A2A3A;
-  --text:         #E8E8F0;
-  --text-muted:   #8888AA;
-  --success:      #34D399;
-  --error:        #F87171;
-  --warning:      #FBBF24;
-  --radius:       8px;
-  --radius-lg:    12px;
+  /* 品牌色（两种模式共用，仅用于 accent，不大面积填充） */
+  --brand:       #8B53FF;
+  --brand-hover: #7A44EE;
+  --brand-light: rgba(139, 83, 255, 0.10);
 
-  /* Next.js background/foreground 变量对齐深色主题 */
+  /* ── 背景层级 ─────────────────────────────────────── */
+  --bg:           #09090b;   /* zinc-950 — 主内容区 */
+  --surface:      #18181b;   /* zinc-900 — 侧边栏 */
+  --surface-high: #27272a;   /* zinc-800 — 悬停/卡片 */
+  --border:       #3f3f46;   /* zinc-700 */
+
+  /* ── 文字层级 ─────────────────────────────────────── */
+  --text:         #a1a1aa;   /* zinc-400 — AI 正文，避免视觉疲劳 */
+  --text-bright:  #e4e4e7;   /* zinc-200 — 标题/用户气泡/激活菜单 */
+  --text-muted:   #71717a;   /* zinc-500 — 次要信息 */
+  --text-subtle:  #3f3f46;   /* zinc-700 — 极淡辅助 */
+
+  /* ── 用户气泡 ─────────────────────────────────────── */
+  --user-bubble:        #27272a;
+  --user-bubble-border: transparent;
+  --shadow-user:        none;
+
+  /* ── 会话列表交互 ─────────────────────────────────── */
+  --session-active-bg: rgba(255,255,255,0.11);
+  --session-hover-bg:  rgba(255,255,255,0.055);
+
+  /* ── 新建对话按钮 ─────────────────────────────────── */
+  --newchat-bg:     rgba(255,255,255,0.06);
+  --newchat-border: rgba(255,255,255,0.08);
+
+  /* ── 极淡分隔线 ───────────────────────────────────── */
+  --layer-border: rgba(255,255,255,0.04);
+
+  /* ── 卡片（ToolCallCard 等） ─────────────────────── */
+  --card-bg:     rgba(255,255,255,0.03);
+  --card-border: rgba(255,255,255,0.06);
+
+  /* ── 标签（IntentBadge） ─────────────────────────── */
+  --badge-bg: rgba(39,39,42,0.6);
+
+  /* ── 输入框 ───────────────────────────────────────── */
+  --input-border:  rgba(255,255,255,0.06);
+  --shadow-input:  0 4px 24px rgba(0,0,0,0.5);
+
+  /* ── 代码块 ───────────────────────────────────────── */
+  --code-bg:     rgba(255,255,255,0.04);
+  --code-border: rgba(255,255,255,0.07);
+
+  /* ── 滚动条 ───────────────────────────────────────── */
+  --scrollbar-thumb: #27272a;
+
+  /* ── 布局约束 ─────────────────────────────────────── */
+  --radius:      8px;
+  --radius-lg:   14px;
+  --radius-xl:   22px;
+  --chat-width:  760px;
+
+  /* Next.js / shadcn 变量映射 */
+  --background:           var(--bg);
+  --foreground:           var(--text-bright);
+  --primary:              var(--brand);
+  --primary-foreground:   #ffffff;
+  --secondary:            var(--surface-high);
+  --secondary-foreground: var(--text);
+  --accent:               var(--surface-high);
+  --accent-foreground:    var(--text);
+  --destructive:          #F87171;
+  --destructive-foreground: #ffffff;
+  --muted:                var(--surface);
+  --muted-foreground:     var(--text-muted);
+  --input:                var(--border);
+  --ring:                 var(--brand);
+  --success:              #34D399;
+  --error:                #F87171;
+  --warning:              #FBBF24;
+}
+
+/* ═══════════════════════════════════════════════════════════
+   浅色模式覆盖 — html.light
+   ═══════════════════════════════════════════════════════════ */
+html.light {
+  color-scheme: light;
+
+  /* 背景层级 */
+  --bg:           #f8f8f8;   /* 接近 zinc-50，拒绝纯白主区 */
+  --surface:      #ffffff;   /* 侧边栏纯白 */
+  --surface-high: #f4f4f5;   /* zinc-100 — hover/卡片 */
+  --border:       #e4e4e7;   /* zinc-200 */
+
+  /* 文字层级 */
+  --text:         #52525b;   /* zinc-600 — AI 正文/非激活菜单项 */
+  --text-bright:  #18181b;   /* zinc-900 — 标题/激活菜单 */
+  --text-muted:   #71717a;   /* zinc-500 — 次要信息（时间戳、标签） */
+  --text-subtle:  #a1a1aa;   /* zinc-400 — 极淡占位 */
+
+  /* 用户气泡：白底 + 轻阴影 */
+  --user-bubble:        #ffffff;
+  --user-bubble-border: rgba(0,0,0,0.08);
+  --shadow-user:        0 1px 4px rgba(0,0,0,0.07), 0 0 0 1px rgba(0,0,0,0.05);
+
+  /* 会话列表交互 */
+  --session-active-bg: rgba(0,0,0,0.07);
+  --session-hover-bg:  rgba(0,0,0,0.04);
+
+  /* 新建对话按钮 */
+  --newchat-bg:     rgba(0,0,0,0.04);
+  --newchat-border: rgba(0,0,0,0.08);
+
+  /* 极淡分隔线 */
+  --layer-border: rgba(0,0,0,0.06);
+
+  /* 卡片 */
+  --card-bg:     rgba(0,0,0,0.02);
+  --card-border: rgba(0,0,0,0.07);
+
+  /* 标签 */
+  --badge-bg: rgba(0,0,0,0.05);
+
+  /* 输入框 */
+  --input-border: rgba(0,0,0,0.08);
+  --shadow-input: 0 2px 16px rgba(0,0,0,0.07), 0 0 0 1px rgba(0,0,0,0.06);
+
+  /* 代码块 */
+  --code-bg:     rgba(0,0,0,0.04);
+  --code-border: rgba(0,0,0,0.07);
+
+  /* 滚动条 */
+  --scrollbar-thumb: #d4d4d8;
+
+  /* shadcn 覆盖 */
   --background: var(--bg);
-  --foreground: var(--text);
+  --foreground: var(--text-bright);
+  --muted:      var(--surface-high);
 }
 
 @theme inline {
   --color-background: var(--background);
-  --color-foreground:  var(--foreground);
-  --font-sans:         var(--font-inter);
-  --font-display:      var(--font-red-hat-display);
+  --color-foreground: var(--foreground);
+  --font-sans:        var(--font-inter);
+  --font-display:     var(--font-red-hat-display);
 }
 
 /* ── 全局基础样式 ──────────────────────────────────────────── */
-html,
-body {
+html, body {
   height: 100%;
   background: var(--bg);
   color: var(--text);
@@ -43,17 +159,20 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* 流式光标动画 */
+/* 流式光标 */
 @keyframes cursor-blink {
   0%, 100% { opacity: 1; }
   50%       { opacity: 0; }
 }
 
-/* 滚动条深色主题适配 */
+/* placeholder */
+::placeholder { color: var(--text-subtle); }
+
+/* 滚动条 */
 * {
   scrollbar-width: thin;
-  scrollbar-color: var(--border) transparent;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
-*::-webkit-scrollbar        { width: 6px; height: 6px; }
-*::-webkit-scrollbar-thumb  { background: var(--border); border-radius: 3px; }
-*::-webkit-scrollbar-track  { background: transparent; }
+*::-webkit-scrollbar       { width: 4px; height: 4px; }
+*::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border-radius: 4px; }
+*::-webkit-scrollbar-track { background: transparent; }

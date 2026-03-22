@@ -48,12 +48,29 @@ class RenameSessionResponse(BaseModel):
 
 # ── 文件上传 ────────────────────────────────────────────────────────────────
 
+class StructureInfo(BaseModel):
+    """宽表结构检测结果"""
+    needs_attention: bool
+    format: str                            # "wide_year" | "wide_date" | "normal"
+    year_cols: List[str]
+    text_cols: List[str]
+    nan_cols: List[str]
+    unnamed_cols: List[str]
+    inferred_names: Dict[str, str]
+    suggested_config: Optional[Dict[str, Any]]
+
+
 class UploadResponse(BaseModel):
     success: bool
     filename: str
     rows: int
     columns: int
     preview: List[Dict[str, Any]]
+    structure: Optional[StructureInfo] = None
+
+
+class TableConfigRequest(BaseModel):
+    config: Optional[Dict[str, Any]]      # None = 保持原格式；否则为 melt config
 
 
 # ── 历史消息 ────────────────────────────────────────────────────────────────

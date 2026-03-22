@@ -21,6 +21,8 @@ export interface FileInfo {
   rows:      number
   columns:   number
   sessionId: string
+  preview?:  Record<string, unknown>[]
+  structure?: StructureInfo | null
 }
 
 // ── 可视化产物 ────────────────────────────────────────────────
@@ -74,12 +76,34 @@ export interface CreateSessionResponse {
   name:       string
 }
 
+export interface StructureInfo {
+  needs_attention:  boolean
+  format:           'wide_year' | 'wide_date' | 'normal'
+  year_cols:        string[]
+  text_cols:        string[]
+  nan_cols:         string[]
+  unnamed_cols:     string[]
+  inferred_names:   Record<string, string>
+  suggested_config: TableMeltConfig | null
+}
+
+export interface TableMeltConfig {
+  action:       'melt'
+  id_vars:      string[]
+  value_vars:   string[]
+  var_name:     string
+  value_name:   string
+  rename_id_var?: string
+  drop_cols:    string[]
+}
+
 export interface UploadResponse {
-  success:  boolean
-  filename: string
-  rows:     number
-  columns:  number
-  preview:  Record<string, unknown>[]
+  success:   boolean
+  filename:  string
+  rows:      number
+  columns:   number
+  preview:   Record<string, unknown>[]
+  structure: StructureInfo | null
 }
 
 export interface HistoryResponse {

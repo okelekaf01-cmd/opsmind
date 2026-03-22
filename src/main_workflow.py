@@ -366,6 +366,11 @@ class OpsMindCore:
             domain = ir.domain if ir else None
             logic  = ir.logic  if ir else None
 
+            # 从 session metadata 读取用户确认的宽表转换配置
+            session_meta = self.context_manager.db.get_session(session_id)
+            table_config = (session_meta or {}).get("metadata") or {}
+            self.data_engine.set_table_config(table_config.get("table_config"))
+
             logger.info(f"分析文件: {uploaded_file} (domain={domain}, logic={logic})")
             result = self.data_engine.analyze(uploaded_file, query, domain=domain, logic=logic)
             

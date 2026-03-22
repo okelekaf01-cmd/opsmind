@@ -70,11 +70,11 @@ export default function ChatLayout({ children }: { children: React.ReactNode }) 
       {isDrawer ? (
         // md：固定抽屉，不占文档流
         <motion.div
-          animate={{ x: isOpen ? 0 : -260 }}
+          animate={{ x: isOpen ? 0 : -288 }}
           transition={{ type: 'spring', stiffness: 320, damping: 32 }}
           style={{
             position: 'fixed', top: 0, left: 0,
-            width: '260px', height: '100%', zIndex: 40,
+            width: '288px', height: '100%', zIndex: 40,
           }}
         >
           <Sidebar onClose={() => setIsOpen(false)} />
@@ -82,11 +82,11 @@ export default function ChatLayout({ children }: { children: React.ReactNode }) 
       ) : (
         // xl/lg：推入模式，动画宽度撑开布局
         <motion.div
-          animate={{ width: isOpen ? 260 : 0 }}
+          animate={{ width: isOpen ? 288 : 0 }}
           transition={{ type: 'spring', stiffness: 320, damping: 32 }}
           style={{ flexShrink: 0, overflow: 'hidden', height: '100%' }}
         >
-          <div style={{ width: '260px', height: '100%' }}>
+          <div style={{ width: '288px', height: '100%' }}>
             <Sidebar onClose={canToggle ? () => setIsOpen(false) : undefined} />
           </div>
         </motion.div>

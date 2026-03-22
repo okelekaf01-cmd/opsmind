@@ -1,37 +1,45 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { Separator }           from '@/components/ui/separator'
-import { StatusCard }          from '@/components/ui/StatusCard'
-import type { StatusCardVariant } from '@/components/ui/StatusCard'
 import { getStatus }           from '@/lib/api'
 import { useAppContext }        from '@/lib/context'
 import type { SystemStatus }   from '@/types'
 
-const POLL_INTERVAL = 8000   // ms — 后台轮询，不需要太频繁
+const POLL_INTERVAL = 8000
 
-function fileVariant(status: SystemStatus | null): StatusCardVariant {
-  if (!status) return 'neutral'
-  return status.has_file ? 'ok' : 'warn'
-}
-
-function fileValue(status: SystemStatus | null, uploadedFile: { name: string } | null): string {
-  if (uploadedFile) return uploadedFile.name.slice(0, 18) + (uploadedFile.name.length > 18 ? '…' : '')
+function fileLabel(status: SystemStatus | null, uploadedFile: { name: string } | null): string {
+  if (uploadedFile) {
+    const n = uploadedFile.name
+    return n.length > 20 ? n.slice(0, 18) + '…' : n
+  }
   if (status?.has_file && status.file_path) {
-    const name = status.file_path.split(/[\\/]/).pop() ?? status.file_path
-    return name.slice(0, 18) + (name.length > 18 ? '…' : '')
+    const n = status.file_path.split(/[\\/]/).pop() ?? status.file_path
+    return n.length > 20 ? n.slice(0, 18) + '…' : n
   }
   return '未加载'
 }
 
+interface DotProps { color: string }
+function Dot({ color }: DotProps) {
+  return (
+    <span style={{
+      display:      'inline-block',
+      width:        '5px',
+      height:       '5px',
+      borderRadius: '50%',
+      background:   color,
+      flexShrink:   0,
+    }} />
+  )
+}
+
 export function StatusBar() {
   const { state } = useAppContext()
-  const [status, setStatus]   = useState<SystemStatus | null>(null)
-  const [error,  setError]    = useState(false)
+  const [status, setStatus] = useState<SystemStatus | null>(null)
+  const [error,  setError]  = useState(false)
 
   useEffect(() => {
     let cancelled = false
-
     async function poll() {
       if (!state.activeSessionId) return
       try {
@@ -41,46 +49,44 @@ export function StatusBar() {
         if (!cancelled) setError(true)
       }
     }
-
     poll()
     const id = setInterval(poll, POLL_INTERVAL)
     return () => { cancelled = true; clearInterval(id) }
   }, [state.activeSessionId])
 
-  // 知识库状态目前后端不单独暴露，固定为就绪（ChromaDB 常驻）
-  const kbVariant: StatusCardVariant = error ? 'warn' : 'ok'
-  const kbValue                      = error ? '连接异常' : '就绪'
+  const kbOk   = !error
+  const fileOk = status?.has_file || !!state.uploadedFile
 
   return (
-    <div className="shrink-0 px-4 pt-3 pb-0">
-      <div className="flex items-stretch gap-2">
-        <StatusCard
-          label="当前模型"
-          value="DeepSeek"
-          variant="neutral"
-          tooltip="通过 OpenAI 兼容接口调用 DeepSeek 系列模型"
-        />
+    <div style={{
+      display:    'flex',
+      alignItems: 'center',
+      gap:        '20px',
+      padding:    '10px 28px',
+      borderBottom: '1px solid var(--layer-border)',
+      flexShrink: 0,
+    }}>
+      <StatusItem dot="var(--text-subtle)" label="模型" value="DeepSeek" />
+      <StatusItem
+        dot={kbOk ? 'var(--success)' : 'var(--warning)'}
+        label="知识库"
+        value={kbOk ? '就绪' : '异常'}
+      />
+      <StatusItem
+        dot={fileOk ? 'var(--success)' : 'var(--text-subtle)'}
+        label="数据"
+        value={fileLabel(status, state.uploadedFile)}
+      />
+    </div>
+  )
+}
 
-        <StatusCard
-          label="知识库状态"
-          value={kbValue}
-          variant={kbVariant}
-          tooltip="ChromaDB 向量知识库 — 常驻内存"
-        />
-
-        <StatusCard
-          label="数据文件"
-          value={fileValue(status, state.uploadedFile)}
-          variant={fileVariant(status)}
-          tooltip={
-            status?.has_file
-              ? `消息数：${status.message_count}　意图：${status.intent ?? '—'}`
-              : '请在左侧上传 Excel / CSV 文件'
-          }
-        />
-      </div>
-
-      <Separator className="mt-3 bg-[var(--border)]" />
+function StatusItem({ dot, label, value }: { dot: string; label: string; value: string }) {
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
+      <Dot color={dot} />
+      <span style={{ fontSize: '11px', color: 'var(--text-muted)', letterSpacing: '0.01em' }}>{label}</span>
+      <span style={{ fontSize: '11px', color: 'var(--text-muted)', opacity: 0.6 }}>{value}</span>
     </div>
   )
 }

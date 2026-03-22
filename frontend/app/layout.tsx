@@ -26,8 +26,18 @@ export default function RootLayout({
     <html
       lang="zh-CN"
       className={`${inter.variable} ${redHatDisplay.variable} h-full`}
+      suppressHydrationWarning
     >
-      <body className="h-full antialiased">
+      {/* 在 React 水合前应用主题，避免闪烁 */}
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: `
+          try {
+            var t = localStorage.getItem('opsmind-theme') || 'dark';
+            if (t === 'light') document.documentElement.classList.add('light');
+          } catch(e) {}
+        `}} />
+      </head>
+      <body className="h-full antialiased" suppressHydrationWarning>
         <ErrorBoundary>
           <AppProvider>{children}</AppProvider>
         </ErrorBoundary>

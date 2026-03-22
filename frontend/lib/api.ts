@@ -10,6 +10,7 @@ import type {
   UploadResponse,
   HistoryResponse,
   SystemStatus,
+  TableMeltConfig,
 } from '@/types'
 
 const BASE = ''   // next.config.ts 的 rewrite 已将 /api/* 代理到 FastAPI
@@ -67,6 +68,16 @@ export async function getMessages(sessionId: string): Promise<HistoryResponse> {
 
 export async function clearFile(sessionId: string): Promise<void> {
   await request(`/api/sessions/${sessionId}/file`, { method: 'DELETE' })
+}
+
+export async function setTableConfig(
+  sessionId: string,
+  config: TableMeltConfig | null,
+): Promise<void> {
+  await request(`/api/sessions/${sessionId}/table-config`, {
+    method: 'PATCH',
+    body: JSON.stringify({ config }),
+  })
 }
 
 // ── 系统设置 ──────────────────────────────────────────────────
