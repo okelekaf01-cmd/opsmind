@@ -66,6 +66,10 @@ export async function getMessages(sessionId: string): Promise<HistoryResponse> {
 
 // ── 文件管理 ──────────────────────────────────────────────────
 
+export async function getFileInfo(sessionId: string): Promise<UploadResponse> {
+  return request(`/api/files/${sessionId}/info`)
+}
+
 export async function clearFile(sessionId: string): Promise<void> {
   await request(`/api/sessions/${sessionId}/file`, { method: 'DELETE' })
 }

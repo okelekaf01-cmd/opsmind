@@ -29,8 +29,10 @@ export interface FileInfo {
 // 与后端 schemas.py ChartItem / TableItem 对齐：只有 filename + url
 
 export interface ChartItem {
-  filename: string   // e.g. "chart_20260321_143022_bar.html"
-  url:      string   // "/api/charts/chart_20260321_143022_bar.html"
+  filename:   string              // e.g. "chart_20260321_143022_bar.html"
+  url:        string              // "/api/charts/chart_20260321_143022_bar.html"
+  type?:      'html' | 'png'     // html → Plotly 交互图；png → 下载
+  chart_type?: string            // e.g. "bar"
 }
 
 export interface TableItem {

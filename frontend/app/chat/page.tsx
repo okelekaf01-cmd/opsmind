@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { useAppContext }                  from '@/lib/context'
 import { useSSE }                         from '@/lib/useSSE'
 import type { ChartItem, TableItem, ToolCall } from '@/types'
@@ -34,13 +35,21 @@ export default function ChatPage() {
   const [currentQuery,  setCurrentQuery]  = useState('')
   const abortRef = useRef<AbortController | null>(null)
 
+  // 镜像 streaming 状态，供 finalize 在 updater 外部同步读取
+  const streamingRef = useRef<StreamingState | null>(null)
+  streamingRef.current = streaming
+
   // 标识当前正在流式的会话（防止跨会话污染）
   const streamingSessionRef = useRef<string | null>(null)
 
   // ── 发送消息 ─────────────────────────────────────────────────
   const handleSend = useCallback((query: string) => {
     const sid = state.activeSessionId
-    if (!sid || streaming) return
+    // streaming 为 null 或处于 error 态时允许发送（error 态发送按钮可见但旧代码会静默拦截）
+    if (!sid) return
+    if (streaming !== null && !streaming.error) return
+    // 清除上一次的 error 态，避免 StreamingMessage 遗留
+    if (streaming?.error) setStreaming(null)
 
     setCurrentQuery(query)
     streamingSessionRef.current = sid
@@ -120,32 +129,33 @@ export default function ChatPage() {
 
   // ── 流式完成 → 写入 context ──────────────────────────────────
   const finalize = useCallback((sid: string) => {
-    setStreaming(prev => {
-      if (!prev) return null
+    const prev = streamingRef.current
+    if (!prev) return
 
-      const tools: ToolCall[] = prev.tools.map(t =>
-        t.status === 'running' ? { ...t, status: 'done' as const } : t
-      )
+    const tools: ToolCall[] = prev.tools.map(t =>
+      t.status === 'running' ? { ...t, status: 'done' as const } : t
+    )
 
-      dispatch({
-        type: 'ADD_MESSAGE',
-        message: {
-          id:         crypto.randomUUID(),
-          session_id: sid,
-          role:       'assistant',
-          content:    prev.content,
-          timestamp:  nowHHMM(),
-          intent:     prev.intent as 'RAG' | 'DATA' | 'MIXED' | undefined,
-          logic:      prev.logic,
-          domain:     prev.domain,
-          tools:      tools.length > 0 ? tools : undefined,
-          charts:     prev.charts.length > 0 ? prev.charts : undefined,
-          tables:     prev.tables.length > 0 ? prev.tables : undefined,
-        },
-      })
-      dispatch({ type: 'SET_STREAMING', isStreaming: false })
-      return null
+    // 先用 flushSync 同步清除 streaming，确保 StreamingMessage 先从 DOM 移除，
+    // 再向 context 添加 MessageBubble，防止两者同时渲染导致答案重复
+    flushSync(() => setStreaming(null))
+    dispatch({
+      type: 'ADD_MESSAGE',
+      message: {
+        id:         crypto.randomUUID(),
+        session_id: sid,
+        role:       'assistant',
+        content:    prev.content,
+        timestamp:  nowHHMM(),
+        intent:     prev.intent as 'RAG' | 'DATA' | 'MIXED' | undefined,
+        logic:      prev.logic,
+        domain:     prev.domain,
+        tools:      tools.length > 0 ? tools : undefined,
+        charts:     prev.charts.length > 0 ? prev.charts : undefined,
+        tables:     prev.tables.length > 0 ? prev.tables : undefined,
+      },
     })
+    dispatch({ type: 'SET_STREAMING', isStreaming: false })
   }, [dispatch])
 
   // ── 停止生成 ─────────────────────────────────────────────────

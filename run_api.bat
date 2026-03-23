@@ -1,4 +1,14 @@
 @echo off
-rem 启动 OpsMind FastAPI 后端（开发模式）
+title OpsMind Backend (port 8000)
 cd /d "%~dp0"
-uvicorn src.api.main:app --reload --host 0.0.0.0 --port 8000
+
+echo ================================
+echo  OpsMind Backend API
+echo  http://localhost:8000
+echo  Docs: http://localhost:8000/docs
+echo ================================
+echo.
+
+D:\anaconda\envs\opmind\python.exe -m uvicorn src.api.main:app --reload --host 0.0.0.0 --port 8000
+
+pause

@@ -38,7 +38,7 @@ _PLOTLY_PRE = """\
 <html>
 <head>
 <meta charset="utf-8">
-<script src="https://cdn.plot.ly/plotly-2.24.1.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/plotly.js-dist@2.24.1/plotly.min.js"></script>
 <style>body{margin:0;padding:0;}</style>
 </head>
 <body>

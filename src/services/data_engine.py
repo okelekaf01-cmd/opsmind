@@ -3117,30 +3117,53 @@ class DataAnalysisEngine:
         
         return suggestions
 
-    def analyze(self, file_path: str, query: str,
-                domain: Optional[str] = None,
-                logic: Optional[str] = None) -> Dict[str, Any]:
+    def plan_analysis(self, file_path: str, query: str,
+                      domain: Optional[str] = None,
+                      logic: Optional[str] = None) -> Dict[str, Any]:
         """
-        执行数据分析
+        分析规划阶段（Plan A 第一步）
+
+        加载数据、预处理，然后通过 LLM 确定图表/表格类型和列映射配置。
+        不渲染任何图表或表格，只输出「分析计划」。
+
+        返回的 chart_plan / table_plan 可直接传给 execute_analysis()。
+        若部分图表列映射失败，skip_charts 中会列出原因，
+        Agent 可据此决定是否修改计划再执行。
 
         Args:
             file_path: 数据文件路径
             query: 用户查询/分析需求
-            domain: 业务领域（来自路由器 IntentResult.domain，可为 None）
-            logic: 分析逻辑模式（来自路由器 IntentResult.logic，可为 None）
+            domain: 业务领域（可选）
+            logic: 分析逻辑模式（可选）
 
         Returns:
-            包含分析结果的字典
+            {
+              "success": bool,
+              "data_shape": str,
+              "columns": List[str],
+              "ok_charts": List[str],        # 列映射验证通过的图表
+              "skip_charts": Dict[str, str], # 跳过的图表及原因
+              "ok_tables": List[str],
+              "chart_plan": {                # 传给 execute_analysis 的图表计划
+                  "chart_types": [...],
+                  "binned_columns": [...],
+                  "column_mappings": {...},
+                  "config_file": str|None,
+              },
+              "table_plan": {                # 传给 execute_analysis 的表格计划
+                  "table_types": [...],
+                  "column_mappings": {...},
+                  "config_file": str|None,
+              },
+            }
         """
         try:
-            logger.info(f"开始分析，查询: {query}, domain={domain}, logic={logic}")
-            
-            # 1. 加载数据
-            df = self.load_data(file_path)
+            logger.info(f"[plan_analysis] 开始规划，query={query}, domain={domain}, logic={logic}")
 
-            # 1.5 数据预处理：清洗 + 衍生属性生成
+            # 1. 加载 + 预处理
+            df = self.load_data(file_path)
             preprocess_report = self.preprocessor.diagnose(df)
-            logger.info(f"[预处理诊断] {preprocess_report['summary']}")
+            logger.info(f"[plan_analysis] 预处理诊断: {preprocess_report['summary']}")
             df, cleaning_report = self.preprocessor.prepare(
                 df, query=query,
                 table_config=getattr(self, "_table_config", None),
@@ -3148,7 +3171,7 @@ class DataAnalysisEngine:
 
             if len(df) == 0:
                 return {
-                    "status": "error",
+                    "success": False,
                     "error": (
                         "预处理后数据为空（宽表转换可能失败）。"
                         "请在侧边栏「表格结构配置」中确认展开列选择正确，或点击「保持原格式」后重试。"
@@ -3157,50 +3180,131 @@ class DataAnalysisEngine:
                     "cleaning_report": cleaning_report,
                 }
 
-            numeric_cols = df.select_dtypes(include=['number']).columns.tolist()
-            categorical_cols = df.select_dtypes(include=['object', 'category']).columns.tolist()
-            logger.info(f"数据特征 - 数值列: {numeric_cols}, 分类列: {categorical_cols}")
-            
-            # 2. 智能判断需要生成什么图表类型
+            # 2. 确定图表类型（LLM call 1）
             chart_result = self._determine_chart_types(query, df, domain=domain, logic=logic)
             chart_types = chart_result.get("chart_types", [])
             binned_columns = chart_result.get("binned_columns", [])
-            logger.info(f"确定的图表类型: {chart_types}, 分箱列: {binned_columns}")
 
-            # 2.5 关键词兜底：检测用户是否要求饼图/占比/结构分析
+            # 关键词兜底：饼图/占比
             pie_keywords = ['饼图', '饼状图', '占比', '结构', '比例', '分布情况', 'pie']
-            query_lower = query.lower()
-            needs_pie = any(kw in query_lower or kw in query for kw in pie_keywords)
+            if any(kw in query.lower() or kw in query for kw in pie_keywords):
+                if "pie" not in chart_types and "binned_pie" not in chart_types:
+                    chart_types.append("pie")
 
-            if needs_pie and "pie" not in chart_types and "binned_pie" not in chart_types:
-                chart_types.append("pie")
-                logger.info(f"关键词检测：用户要求饼图/占比分析，自动添加饼图类型。分类列: {categorical_cols}, 数值列: {numeric_cols}")
-
-            # 2.8 生成精确列映射配置并保存为 JSON 配置文件
-            logger.info(f"[chart_config] 开始生成列映射配置，图表类型: {chart_types}")
-            chart_config = self._generate_chart_config(
+            # 3. 生成图表列映射配置（LLM call 2，含重试）
+            chart_config_result = self._generate_chart_config(
                 query, df, chart_types, binned_columns, domain=domain, logic=logic
             )
-            column_mappings = chart_config.get("column_mappings", {})
-            config_file = chart_config.get("config_file", None)
-            # 收集跳过的图表，供 Agent 决策重试
+            column_mappings = chart_config_result.get("column_mappings", {})
+
+            # 4. 确定表格类型（LLM call 3）
+            table_types = self._determine_table_types(query, df)
+
+            # 5. 生成表格列映射配置（LLM call 4）
+            table_config_result = self._generate_table_config(query, df, table_types)
+            table_column_mappings = table_config_result.get("column_mappings", {})
+
+            # 汇总规划摘要（Agent 可据此决定是否继续 / 修改计划）
+            ok_charts = [
+                ct for ct, m in column_mappings.items()
+                if isinstance(m, dict) and m.get("status") == "ok"
+            ]
+            skip_charts = {
+                ct: m.get("reason", "列映射验证失败")
+                for ct, m in column_mappings.items()
+                if isinstance(m, dict) and m.get("status") == "skip"
+            }
+            ok_tables = [
+                tt for tt, m in table_column_mappings.items()
+                if isinstance(m, dict) and m.get("status") == "ok"
+            ]
+
+            logger.info(
+                f"[plan_analysis] 规划完成: ok_charts={ok_charts}, "
+                f"skip={list(skip_charts.keys())}, ok_tables={ok_tables}"
+            )
+
+            return {
+                "success": True,
+                "data_shape": f"{len(df)} 行 × {len(df.columns)} 列",
+                "columns": list(df.columns),
+                "ok_charts": ok_charts,
+                "skip_charts": skip_charts,
+                "ok_tables": ok_tables,
+                "chart_plan": {
+                    "chart_types": chart_types,
+                    "binned_columns": binned_columns,
+                    "column_mappings": column_mappings,
+                    "config_file": chart_config_result.get("config_file"),
+                },
+                "table_plan": {
+                    "table_types": table_types,
+                    "column_mappings": table_column_mappings,
+                    "config_file": table_config_result.get("config_file"),
+                },
+            }
+
+        except Exception as e:
+            logger.error(f"[plan_analysis] 失败: {e}", exc_info=True)
+            return {"success": False, "error": str(e)}
+
+    def execute_analysis(self, file_path: str, query: str,
+                         chart_plan: Dict[str, Any],
+                         table_plan: Dict[str, Any],
+                         domain: Optional[str] = None,
+                         logic: Optional[str] = None) -> Dict[str, Any]:
+        """
+        分析执行阶段（Plan A 第二步）
+
+        接收 plan_analysis() 的规划结果，渲染图表/表格，生成洞察文本。
+        此阶段不做 LLM 规划决策——图表类型和列映射已由 plan_analysis 确定。
+        唯一的 LLM 调用是最后一步的洞察撰写（_generate_chart_analysis）。
+
+        Args:
+            file_path: 数据文件路径
+            query: 用户查询/分析需求
+            chart_plan: 来自 plan_analysis 的 chart_plan 字段
+            table_plan: 来自 plan_analysis 的 table_plan 字段
+            domain: 业务领域（可选，用于洞察生成上下文）
+            logic: 分析逻辑模式（可选）
+
+        Returns:
+            与 analyze() 相同结构的结果字典
+        """
+        try:
+            logger.info(f"[execute_analysis] 开始执行，query={query}")
+
+            # 重新加载 + 预处理（成本低，避免跨调用传递 DataFrame）
+            df = self.load_data(file_path)
+            preprocess_report = self.preprocessor.diagnose(df)
+            df, cleaning_report = self.preprocessor.prepare(
+                df, query=query,
+                table_config=getattr(self, "_table_config", None),
+            )
+
+            if len(df) == 0:
+                return {
+                    "status": "error",
+                    "error": "预处理后数据为空，请检查宽表转换配置",
+                    "data_shape": "0行",
+                    "cleaning_report": cleaning_report,
+                }
+
+            # 从规划结果中取参数
+            chart_types        = chart_plan.get("chart_types", [])
+            binned_columns     = chart_plan.get("binned_columns", [])
+            column_mappings    = chart_plan.get("column_mappings", {})
+            config_file        = chart_plan.get("config_file")
+            table_types        = table_plan.get("table_types", [])
+            table_col_mappings = table_plan.get("column_mappings", {})
+            table_config_file  = table_plan.get("config_file")
+
             failed_charts = [
                 ct for ct, m in column_mappings.items()
                 if isinstance(m, dict) and m.get("status") == "skip"
             ]
-            logger.info(f"[chart_config] 列映射配置完成，配置文件: {config_file}")
-            
-            # 3. 智能判断需要生成什么表格
-            table_types = self._determine_table_types(query, df)
 
-            # 3.5 生成精确列映射配置（类比图表的 _generate_chart_config）
-            logger.info(f"[table_config] 开始生成列映射配置，表格类型: {table_types}")
-            table_config = self._generate_table_config(query, df, table_types)
-            table_column_mappings = table_config.get("column_mappings", {})
-            table_config_file     = table_config.get("config_file", None)
-            logger.info(f"[table_config] 列映射配置完成，配置文件: {table_config_file}")
-
-            # 4. 生成图表推荐（传入 logic_pattern 偏好加分）
+            # 图表推荐（rule-based，无 LLM）
             chart_recommendations = []
             try:
                 recommendations = self.chart_recommender.recommend_charts(df, query, logic_pattern=logic)
@@ -3209,20 +3313,18 @@ class DataAnalysisEngine:
                         "chart_type": r.chart_type,
                         "score": r.score,
                         "reason": r.reason,
-                        "suggested_columns": r.suggested_columns
+                        "suggested_columns": r.suggested_columns,
                     }
                     for r in recommendations
                 ]
-                logger.info(f"生成图表推荐: {len(chart_recommendations)} 个")
             except Exception as e:
-                logger.warning(f"图表推荐生成失败: {str(e)}")
-            
-            # 5. 生成交互式图表（传入 column_mappings 以使用 LLM 推断的列分配）
-            interactive_charts = {}
+                logger.warning(f"[execute_analysis] 图表推荐失败: {e}")
+
+            # 交互式图表渲染（Plotly，无 LLM）
+            interactive_charts: Dict[str, Any] = {}
             render_errors: List[str] = []
             try:
                 if chart_types:
-                    logger.info(f"开始生成交互式图表，类型: {chart_types}")
                     chart_result_data = self.interactive_chart_generator.generate_all_charts(
                         df, chart_types, export=False, column_mappings=column_mappings
                     )
@@ -3230,25 +3332,24 @@ class DataAnalysisEngine:
                         interactive_charts[chart_type] = self.interactive_chart_generator.figure_to_json(fig)
                     render_errors = chart_result_data.get("errors", [])
                     if render_errors:
-                        logger.warning(f"交互式图表生成错误: {render_errors}")
-                    logger.info(f"生成交互式图表: {len(interactive_charts)} 个")
-                else:
-                    logger.warning("没有图表类型需要生成")
+                        logger.warning(f"[execute_analysis] 渲染错误: {render_errors}")
             except Exception as e:
-                logger.error(f"交互式图表生成失败: {str(e)}", exc_info=True)
+                logger.error(f"[execute_analysis] 交互式图表生成失败: {e}", exc_info=True)
 
-            # 6. 生成静态图表文件（传入 column_mappings 以使用 LLM 推断的列分配）
-            logger.info(f"开始生成静态图表文件，类型: {chart_types}")
-            chart_files = self.generate_charts(df, chart_types, binned_columns, column_mappings=column_mappings)
-            logger.info(f"生成静态图表文件: {len(chart_files)} 个")
+            # 静态图表渲染（matplotlib，无 LLM）
+            chart_files = self.generate_charts(
+                df, chart_types, binned_columns, column_mappings=column_mappings
+            )
 
-            # 7. 生成表格（传入 LLM 精确列映射），同时保留内存中的 DataFrame 供分析使用
-            tables, table_dfs = self.generate_tables(df, table_types, column_mappings=table_column_mappings)
+            # 表格生成（pandas，无 LLM）
+            tables, table_dfs = self.generate_tables(
+                df, table_types, column_mappings=table_col_mappings
+            )
 
-            # 8. 创建数据摘要
+            # 数据摘要
             data_summary = self.create_smart_dataframe(df)
 
-            # 9. 基于生成的图表和表格，让 LLM 进行最终分析
+            # LLM 洞察撰写（唯一的 LLM 调用）
             result_text = self._generate_chart_analysis(
                 query, df, chart_files, tables, data_summary,
                 cleaning_report=cleaning_report,
@@ -3256,50 +3357,31 @@ class DataAnalysisEngine:
                 render_errors=render_errors,
                 table_dfs=table_dfs,
             )
-            
-            # 10. 如果图表分析失败，回退到基础分析
+
+            # 洞察生成失败时回退
             if not result_text:
-                analysis_prompt = f"""
-你是一个专业的数据分析师。请根据以下数据信息，回答用户的分析问题。
-
-【数据信息】
-- 行数: {data_summary['rows']}
-- 列数: {data_summary['columns']}
-- 列名: {', '.join(data_summary['column_names'])}
-- 数据类型: {json.dumps(data_summary['dtypes'], ensure_ascii=False)}
-
-【数据预览】
-{data_summary['preview']}
-
-【基本统计】
-{data_summary['basic_stats']}
-
-【用户问题】
-{query}
-
-请提供详细的分析结果，包括关键发现和建议。"""
-                
                 response = self.client.chat.completions.create(
                     model="deepseek-chat",
                     messages=[
-                        {
-                            "role": "system",
-                            "content": "你是一个专业的数据分析师，能够深入分析数据并提供有价值的见解。"
-                        },
-                        {
-                            "role": "user",
-                            "content": analysis_prompt
-                        }
+                        {"role": "system", "content": "你是一个专业的数据分析师，能够深入分析数据并提供有价值的见解。"},
+                        {"role": "user", "content": (
+                            f"数据概况：{data_summary['rows']}行×{data_summary['columns']}列，"
+                            f"列名：{', '.join(data_summary['column_names'])}\n"
+                            f"用户问题：{query}\n请提供详细的分析结果，包括关键发现和建议。"
+                        )},
                     ],
                     temperature=0.7,
-                    max_tokens=2000
+                    max_tokens=2000,
                 )
                 result_text = response.choices[0].message.content
-            
-            logger.info("分析完成")
-            
+
             chart_suggestions = self._generate_chart_suggestions(query, df, chart_files, tables)
-            
+
+            logger.info(
+                f"[execute_analysis] 完成: charts={len(interactive_charts)}, "
+                f"tables={len(tables)}, failed={failed_charts}"
+            )
+
             return {
                 "status": "success",
                 "query": query,
@@ -3322,7 +3404,60 @@ class DataAnalysisEngine:
                 "domain": domain,
                 "logic": logic,
             }
-        
+
+        except Exception as e:
+            logger.error(f"[execute_analysis] 失败: {e}", exc_info=True)
+            return {
+                "status": "error",
+                "query": query,
+                "error": str(e),
+                "response": None,
+                "chart_files": [],
+            }
+
+    def analyze(self, file_path: str, query: str,
+                domain: Optional[str] = None,
+                logic: Optional[str] = None) -> Dict[str, Any]:
+        """
+        执行数据分析（向后兼容接口）
+
+        内部调用 plan_analysis() + execute_analysis()，
+        保持返回结构与历史版本完全一致。
+
+        Args:
+            file_path: 数据文件路径
+            query: 用户查询/分析需求
+            domain: 业务领域（来自路由器 IntentResult.domain，可为 None）
+            logic: 分析逻辑模式（来自路由器 IntentResult.logic，可为 None）
+
+        Returns:
+            包含分析结果的字典
+        """
+        try:
+            logger.info(f"开始分析，查询: {query}, domain={domain}, logic={logic}")
+
+            plan = self.plan_analysis(file_path, query, domain=domain, logic=logic)
+
+            if not plan.get("success"):
+                return {
+                    "status": "error",
+                    "error": plan.get("error", "分析规划失败"),
+                    "data_shape": plan.get("data_shape", ""),
+                    "cleaning_report": plan.get("cleaning_report", {}),
+                    "query": query,
+                    "response": None,
+                    "chart_files": [],
+                }
+
+            return self.execute_analysis(
+                file_path=file_path,
+                query=query,
+                chart_plan=plan["chart_plan"],
+                table_plan=plan["table_plan"],
+                domain=domain,
+                logic=logic,
+            )
+
         except Exception as e:
             logger.error(f"分析失败: {str(e)}")
             return {

@@ -71,10 +71,13 @@ TOOLS: List[Dict] = [
     {
         "type": "function",
         "function": {
-            "name": "analyze_data",
+            "name": "plan_analysis",
             "description": (
-                "对数据文件执行完整的智能数据分析，包括统计洞察、图表生成、表格生成。"
-                "建议先调用 get_data_info 了解数据结构，再调用此工具。"
+                "制定数据分析计划：确定需要生成的图表/表格类型及列映射配置。"
+                "返回 chart_plan 和 table_plan，不渲染任何图表。"
+                "调用前请先调用 get_data_info 了解数据结构。"
+                "若 skip_charts 非空，说明部分图表因列映射失败被跳过，"
+                "可修改 chart_plan 后再调用 execute_analysis。"
             ),
             "parameters": {
                 "type": "object",
@@ -90,21 +93,61 @@ TOOLS: List[Dict] = [
                     "domain": {
                         "type": "string",
                         "description": (
-                            "业务领域（可选）。可选值：SALES（销售）、HR（人力资源）、"
-                            "FINANCE（财务）、OPERATIONS（运营）、QUALITY（质量）、GENERAL（通用）"
+                            "业务领域（可选）。可选值：FINANCE（财务）、GROWTH（增长）、"
+                            "HR（人力资源）、GOVT（政务）"
                         )
                     },
                     "logic": {
                         "type": "string",
                         "description": (
-                            "分析逻辑模式（可选）。可选值：ACHIEVING（达成进度）、"
-                            "COMPOSITION（结构占比）、FLOW（流转损耗）、DISTRIBUTION（分布集中）、"
-                            "TREND（趋势变化）、CORRELATION（关联对比）、COMPARISON（排名对比）、"
-                            "GEOSPATIAL（地理分布）、QUALITY（质量控制）、PROCESS（流程进度）"
+                            "分析逻辑模式（可选）。可选值：ACHIEVING、COMPOSITION、FLOW、"
+                            "DISTRIBUTION、TREND、CORRELATION、COMPARISON、"
+                            "GEOSPATIAL、QUALITY、PROCESS"
                         )
                     }
                 },
                 "required": ["file_path", "query"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "execute_analysis",
+            "description": (
+                "执行数据分析：根据 plan_analysis 返回的计划渲染图表、生成表格、撰写洞察。"
+                "必须先调用 plan_analysis 获得 chart_plan 和 table_plan，再调用此工具。"
+                "此阶段不再做规划决策，直接执行并返回完整分析结果。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "file_path": {
+                        "type": "string",
+                        "description": "数据文件路径（.xlsx / .xls / .csv）"
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "具体的分析需求或问题"
+                    },
+                    "chart_plan": {
+                        "type": "object",
+                        "description": "来自 plan_analysis 返回值的 chart_plan 字段，原样传入"
+                    },
+                    "table_plan": {
+                        "type": "object",
+                        "description": "来自 plan_analysis 返回值的 table_plan 字段，原样传入"
+                    },
+                    "domain": {
+                        "type": "string",
+                        "description": "业务领域（可选，与 plan_analysis 保持一致）"
+                    },
+                    "logic": {
+                        "type": "string",
+                        "description": "分析逻辑模式（可选，与 plan_analysis 保持一致）"
+                    }
+                },
+                "required": ["file_path", "query", "chart_plan", "table_plan"]
             }
         }
     }
@@ -347,15 +390,33 @@ class OpsMindAgent:
                     return json.dumps({"error": "未提供文件路径，请先上传数据文件"}, ensure_ascii=False)
                 return self._handle_get_data_info(fp)
 
-            elif name == "analyze_data":
+            elif name == "plan_analysis":
                 fp = args.get("file_path") or file_path
                 if not fp:
                     return json.dumps({"error": "未提供文件路径，请先上传数据文件"}, ensure_ascii=False)
-                return self._handle_analyze_data(
+                return self._handle_plan_analysis(
                     file_path=fp,
                     query=args.get("query", ""),
                     domain=args.get("domain"),
-                    logic=args.get("logic")
+                    logic=args.get("logic"),
+                )
+
+            elif name == "execute_analysis":
+                fp = args.get("file_path") or file_path
+                if not fp:
+                    return json.dumps({"error": "未提供文件路径，请先上传数据文件"}, ensure_ascii=False)
+                if not args.get("chart_plan") or not args.get("table_plan"):
+                    return json.dumps(
+                        {"error": "缺少 chart_plan 或 table_plan，请先调用 plan_analysis 获取分析计划"},
+                        ensure_ascii=False,
+                    )
+                return self._handle_execute_analysis(
+                    file_path=fp,
+                    query=args.get("query", ""),
+                    chart_plan=args.get("chart_plan", {}),
+                    table_plan=args.get("table_plan", {}),
+                    domain=args.get("domain"),
+                    logic=args.get("logic"),
                 )
 
             else:
@@ -432,29 +493,85 @@ class OpsMindAgent:
             logger.error(f"[Agent] get_data_info 异常: {e}", exc_info=True)
             return json.dumps({"success": False, "error": str(e)}, ensure_ascii=False)
 
-    def _handle_analyze_data(self,
-                              file_path: str,
-                              query: str,
-                              domain: Optional[str] = None,
-                              logic: Optional[str] = None) -> str:
+    def _handle_plan_analysis(self,
+                               file_path: str,
+                               query: str,
+                               domain: Optional[str] = None,
+                               logic: Optional[str] = None) -> str:
         """
-        调用 DataAnalysisEngine.analyze()，
-        存储完整结果到 self._last_analysis_result，
-        返回结构化摘要给 LLM（含 failed_charts、data_issues，避免 context 爆炸）。
+        调用 DataAnalysisEngine.plan_analysis()，
+        返回规划摘要给 Agent LLM（ok_charts / skip_charts / ok_tables + 完整 plan）。
+        Agent 可据此决定是否直接调用 execute_analysis，或先修改 chart_plan。
         """
         if not os.path.exists(file_path):
             return json.dumps(
                 {"success": False, "error": f"文件不存在: {file_path}"},
-                ensure_ascii=False
+                ensure_ascii=False,
             )
 
         try:
-            result = self.data_engine.analyze(file_path, query, domain=domain, logic=logic)
+            result = self.data_engine.plan_analysis(
+                file_path, query, domain=domain, logic=logic
+            )
         except Exception as e:
-            logger.error(f"[Agent] analyze_data 异常: {e}", exc_info=True)
+            logger.error(f"[Agent] plan_analysis 异常: {e}", exc_info=True)
             return json.dumps({"success": False, "error": str(e)}, ensure_ascii=False)
 
-        # 保存完整结果供 run() 合并
+        if not result.get("success"):
+            return json.dumps(
+                {"success": False, "error": result.get("error", "规划失败")},
+                ensure_ascii=False,
+            )
+
+        # 返回完整 plan 供 Agent 透传给 execute_analysis
+        payload = {
+            "success": True,
+            "data_shape": result.get("data_shape", ""),
+            "columns": result.get("columns", []),
+            "ok_charts": result.get("ok_charts", []),
+            "skip_charts": result.get("skip_charts", {}),
+            "ok_tables": result.get("ok_tables", []),
+            # 完整 plan 字段（Agent 需原样传给 execute_analysis）
+            "chart_plan": result.get("chart_plan", {}),
+            "table_plan": result.get("table_plan", {}),
+        }
+        logger.info(
+            f"[Agent] plan_analysis 完成: ok_charts={payload['ok_charts']}, "
+            f"skip={list(payload['skip_charts'].keys())}, ok_tables={payload['ok_tables']}"
+        )
+        return json.dumps(payload, ensure_ascii=False)
+
+    def _handle_execute_analysis(self,
+                                  file_path: str,
+                                  query: str,
+                                  chart_plan: Dict,
+                                  table_plan: Dict,
+                                  domain: Optional[str] = None,
+                                  logic: Optional[str] = None) -> str:
+        """
+        调用 DataAnalysisEngine.execute_analysis()，
+        存储完整结果到 self._last_analysis_result，
+        返回结构化摘要给 LLM（避免 context 爆炸）。
+        """
+        if not os.path.exists(file_path):
+            return json.dumps(
+                {"success": False, "error": f"文件不存在: {file_path}"},
+                ensure_ascii=False,
+            )
+
+        try:
+            result = self.data_engine.execute_analysis(
+                file_path, query,
+                chart_plan=chart_plan,
+                table_plan=table_plan,
+                domain=domain,
+                logic=logic,
+            )
+        except Exception as e:
+            logger.error(f"[Agent] execute_analysis 异常: {e}", exc_info=True)
+            return json.dumps({"success": False, "error": str(e)}, ensure_ascii=False)
+
+        # 保存完整结果供 run() 合并返回
         self._last_analysis_result = result
 
         succeeded = result.get("status") == "success"
@@ -464,9 +581,7 @@ class OpsMindAgent:
         if len(response_text) > 500:
             response_text = response_text[:500] + "…（完整洞察已保存）"
 
-        # 提取数据质量摘要
-        preprocess = result.get("preprocess_report", {})
-        data_issues = preprocess.get("summary", "")
+        # 数据质量摘要
         cleaning = result.get("cleaning_report", {})
         cleaning_notes = []
         cr = cleaning.get("clean", {})
@@ -485,12 +600,11 @@ class OpsMindAgent:
             "charts_generated": list(result.get("interactive_charts", {}).keys()),
             "failed_charts": result.get("failed_charts", []),
             "table_types": result.get("table_types", []),
-            "data_issues": data_issues,
             "cleaning_done": cleaning_notes,
             "insight_summary": response_text,
         }
         if not succeeded:
-            payload["error"] = result.get("error", "分析失败，原因未知")
+            payload["error"] = result.get("error", "执行分析失败，原因未知")
 
         return json.dumps(payload, ensure_ascii=False)
 
@@ -500,38 +614,77 @@ class OpsMindAgent:
 
     def _build_system_prompt(self, file_path: Optional[str]) -> str:
         """构建 System Prompt"""
-        file_hint = ""
-        if file_path and os.path.exists(file_path):
-            file_hint = (
-                f"\n\n【已上传文件】{file_path}\n"
-                "建议先调用 get_data_info 了解数据结构，再调用 analyze_data 执行分析。"
-            )
+        has_file = bool(file_path and os.path.exists(file_path))
 
-        return (
-            "你是 OpsMind 企业智能助手，专注于企业数据分析与知识问答。\n\n"
-            "你拥有以下工具：\n"
-            "1. query_knowledge_base：查询企业知识库（政策/制度/规范/流程）\n"
-            "2. get_data_info：获取数据文件结构信息（含列名、缺失率、唯一值数、高基数标记）\n"
-            "3. analyze_data：对数据文件执行完整分析（图表+表格+洞察）\n\n"
-            "工作原则：\n"
-            "- 知识类问题 → 调用 query_knowledge_base\n"
-            "- 数据分析问题 → 先调用 get_data_info 了解数据，再调用 analyze_data\n"
-            "- 混合问题 → 可同时调用多种工具\n"
-            "- 收到工具结果后，综合所有结果给出完整、专业的回答\n\n"
-            "异常处理规则：\n"
-            "- 若 analyze_data 返回 success=false，说明分析出错，需告知用户原因\n"
-            "- 若 analyze_data 返回的 failed_charts 非空，说明部分图表因列映射失败未生成；\n"
-            "  可再次调用 analyze_data，在 query 中注明'跳过 X 图，改用 Y 图'或'只要趋势图和表格'\n"
-            "- 若 get_data_info 中某列 high_cardinality=true，在 analyze_data 的 query 中\n"
-            "  提示'该列基数高，bar 图请加 top_n 限制'，避免图表渲染失败\n"
-            "- 工具调用失败时，向用户说明失败原因，不要重复调用相同参数的工具"
-            + file_hint
+        # ── 基础身份 ──────────────────────────────────────────────────────────
+        base = (
+            "你是 OpsMind 企业智能助手，由一支专注于商业智能与数据分析的团队打造。\n"
+            "你集合了数据分析师、BI 工程师和业务顾问的综合能力，能够为用户提供\n"
+            "从数据处理、可视化设计到业务洞察的全链路支持。\n\n"
         )
+
+        if not has_file:
+            # ── 无文件模式：通用智能助手 ─────────────────────────────────────
+            return (
+                base
+                + "【当前模式：智能顾问】\n"
+                "用户尚未上传数据文件。你现在是一位专业的数据分析顾问，可以直接回答以下类型的问题——\n\n"
+                "你的专业领域：\n"
+                "• 数据分析方法论：描述性统计、趋势分析、对比分析、归因分析、漏斗分析等\n"
+                "• 图表选择指南：根据数据类型和分析目标推荐最合适的可视化方式\n"
+                "• BI 最佳实践：指标体系设计、数据仓库建模、报表设计原则\n"
+                "• 数据处理技巧：数据清洗、缺失值处理、异常值检测、宽表转长表等\n"
+                "• 统计学基础：相关性、显著性、分布、回归分析等概念解释\n"
+                "• 业务场景分析：销售、运营、财务、供应链等常见数据分析思路\n"
+                "• 工具使用建议：Excel、Python、SQL、Tableau 等工具的使用方法\n\n"
+                "回答原则：\n"
+                "- 对于方法论、原理类问题，直接给出清晰、有结构的专业回答，无需调用工具\n"
+                "- 对于企业知识库查询（政策/规范/制度），调用 query_knowledge_base\n"
+                "- 若用户想分析具体数据，引导其上传 Excel 或 CSV 文件\n"
+                "- 回答应简洁有力，优先给出可操作的建议，而非泛泛而谈\n"
+                "- 使用 Markdown 格式让回答更易阅读（标题、列表、代码块等）\n\n"
+                "你拥有以下工具（无文件时仅 query_knowledge_base 有意义）：\n"
+                "1. query_knowledge_base：查询企业知识库（政策/制度/规范/流程）\n"
+                "2-4. get_data_info / plan_analysis / execute_analysis：数据分析三步骤（需先上传文件）\n"
+            )
+        else:
+            # ── 有文件模式：数据分析专家 ─────────────────────────────────────
+            return (
+                base
+                + "【当前模式：数据分析】\n"
+                f"已上传文件：{file_path}\n\n"
+                "你拥有以下工具：\n"
+                "1. query_knowledge_base：查询企业知识库（政策/制度/规范/流程）\n"
+                "2. get_data_info：获取数据文件结构信息（列名、缺失率、唯一值数、高基数标记）\n"
+                "3. plan_analysis：制定分析计划（确定图表/表格类型和列映射），不渲染图表\n"
+                "4. execute_analysis：执行分析计划（渲染图表、生成表格、撰写洞察）\n\n"
+                "数据分析标准流程（必须按顺序）：\n"
+                "  步骤1: get_data_info → 了解数据结构\n"
+                "  步骤2: plan_analysis → 制定图表/表格计划，检查 skip_charts\n"
+                "  步骤3: execute_analysis → 传入 plan_analysis 返回的 chart_plan 和 table_plan\n\n"
+                "工作原则：\n"
+                "- 知识类问题 → 调用 query_knowledge_base\n"
+                "- 数据分析问题 → 严格按步骤1→2→3执行\n"
+                "- 方法论/概念类问题 → 直接回答，无需调用工具\n"
+                "- 混合问题 → 知识库查询与数据分析步骤可并行\n"
+                "- 收到所有工具结果后，综合给出完整、专业的回答\n\n"
+                "异常处理规则：\n"
+                "- 若 plan_analysis 返回 skip_charts 非空：\n"
+                "  可直接调用 execute_analysis（跳过的图表不影响其他图表）；\n"
+                "  或在回答中向用户说明哪些图表因数据不满足条件而跳过\n"
+                "- 若 get_data_info 中某列 high_cardinality=true，\n"
+                "  在 plan_analysis 的 query 中注明'该列基数高，bar图加 top_n 限制'\n"
+                "- 若 execute_analysis 返回 failed_charts 非空，说明渲染时出错；\n"
+                "  向用户说明原因，不要重复调用相同参数的工具\n"
+                "- 工具调用失败时，告知用户失败原因，不要重复调用相同参数\n"
+            )
 
     def _infer_intent(self, tools_used: List[str]) -> str:
         """根据实际调用的工具推断意图类型"""
         has_rag = "query_knowledge_base" in tools_used
-        has_data = "analyze_data" in tools_used or "get_data_info" in tools_used
+        has_data = any(t in tools_used for t in (
+            "get_data_info", "plan_analysis", "execute_analysis"
+        ))
 
         if has_rag and has_data:
             return "MIXED"

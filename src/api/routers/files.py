@@ -89,6 +89,44 @@ async def upload_file(
     )
 
 
+@router.get("/files/{session_id}/info", response_model=UploadResponse)
+def get_file_info(
+    session_id: str,
+    core: OpsMindCore = Depends(get_opsmind_core),
+):
+    """刷新页面后恢复文件状态：读取会话已关联文件的基本元数据。"""
+    file_path_str = core.get_uploaded_file(session_id)
+    if not file_path_str:
+        raise HTTPException(status_code=404, detail="该会话没有关联文件")
+
+    file_path = Path(file_path_str)
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail="文件已不存在")
+
+    ext = file_path.suffix.lower()
+    try:
+        df = pd.read_csv(file_path) if ext == ".csv" else pd.read_excel(file_path)
+    except Exception as e:
+        raise HTTPException(status_code=422, detail=f"无法解析文件: {e}")
+
+    # 文件名格式为 {session_id}_{原始文件名}，去掉前缀还原
+    raw_name = file_path.name
+    prefix = f"{session_id}_"
+    original_name = raw_name[len(prefix):] if raw_name.startswith(prefix) else raw_name
+
+    preview_df = df.head(5).fillna("")
+    preview_df.columns = preview_df.columns.astype(str)
+
+    return UploadResponse(
+        success=True,
+        filename=original_name,
+        rows=len(df),
+        columns=len(df.columns),
+        preview=preview_df.to_dict(orient="records"),
+        structure=None,
+    )
+
+
 @router.get("/charts/{filename}")
 def get_chart(filename: str):
     # 防止目录穿越攻击

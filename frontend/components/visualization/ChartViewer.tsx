@@ -93,7 +93,7 @@ export function ChartViewer({ filename, height = 420 }: ChartViewerProps) {
       <iframe
         ref={iframeRef}
         src={src}
-        sandbox="allow-scripts"
+        sandbox="allow-scripts allow-same-origin"
         title={`图表：${filename}`}
         onLoad={() => setIsLoaded(true)}
         onError={() => setHasError(true)}

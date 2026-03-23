@@ -1,8 +1,9 @@
 'use client'
 
-import { useEffect } from 'react'
-import { getSessions } from '@/lib/api'
+import { useEffect, useRef } from 'react'
+import { getSessions, getFileInfo } from '@/lib/api'
 import { useAppContext } from '@/lib/context'
+import type { FileInfo } from '@/types'
 import { Separator } from '@/components/ui/separator'
 import { NewChatButton }        from './NewChatButton'
 import { SessionItem }          from './SessionItem'
@@ -18,8 +19,10 @@ interface SidebarProps {
 
 export function Sidebar({ onClose }: SidebarProps = {}) {
   const { state, dispatch } = useAppContext()
-  const { sessions, activeSessionId } = state
+  const { sessions, activeSessionId, uploadedFile } = state
+  const restoredSessions = useRef<Set<string>>(new Set())
 
+  // 初始加载会话列表
   useEffect(() => {
     getSessions()
       .then(list => {
@@ -31,6 +34,33 @@ export function Sidebar({ onClose }: SidebarProps = {}) {
       .catch(() => {})
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // 切换会话时恢复文件状态（刷新后或切换时）
+  useEffect(() => {
+    if (!activeSessionId) return
+    const session = sessions.find(s => s.id === activeSessionId)
+    if (!session?.has_file) return
+    // 已是当前会话的文件，无需重新请求
+    if (uploadedFile?.sessionId === activeSessionId) return
+    // 避免同一会话重复请求
+    if (restoredSessions.current.has(activeSessionId)) return
+    restoredSessions.current.add(activeSessionId)
+
+    getFileInfo(activeSessionId)
+      .then(res => {
+        const info: FileInfo = {
+          name:      res.filename,
+          rows:      res.rows,
+          columns:   res.columns,
+          sessionId: activeSessionId,
+          preview:   res.preview,
+          structure: res.structure,
+        }
+        dispatch({ type: 'SET_UPLOADED_FILE', file: info })
+      })
+      .catch(() => {}) // 文件已删除等异常情况静默处理
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSessionId, sessions])
 
   return (
     <aside style={{

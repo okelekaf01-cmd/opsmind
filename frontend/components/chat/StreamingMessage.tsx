@@ -65,7 +65,30 @@ export function StreamingMessage({
 
       {charts.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          {charts.map(c => <ChartViewer key={c.filename} filename={c.filename} />)}
+          {charts.map(c => c.type === 'png' ? (
+            <a
+              key={c.filename}
+              href={c.url}
+              download={c.filename}
+              style={{
+                display:        'inline-flex',
+                alignItems:     'center',
+                gap:            '6px',
+                padding:        '7px 14px',
+                borderRadius:   'var(--radius)',
+                border:         '1px solid var(--border)',
+                background:     'var(--surface)',
+                color:          'var(--text-muted)',
+                fontSize:       '13px',
+                textDecoration: 'none',
+                width:          'fit-content',
+              }}
+            >
+              ↓ 下载静态图（{c.chart_type ?? 'PNG'}）
+            </a>
+          ) : (
+            <ChartViewer key={c.filename} filename={c.filename} />
+          ))}
         </div>
       )}
 

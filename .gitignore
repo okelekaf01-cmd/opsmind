@@ -48,6 +48,12 @@ logs/
 data/raw/
 data/processed/
 data/exports/
+data/uploads/
+data/chroma_db/
+data/opsmind.db
+
+# Claude Code 本地配置
+.claude/
 
 # 临时文件
 *.tmp

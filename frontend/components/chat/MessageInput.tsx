@@ -40,7 +40,7 @@ export function MessageInput({ isStreaming, disabled, onSend, onStop }: MessageI
   const placeholder = disabled
     ? '请先选择或新建一个对话'
     : isStreaming
-    ? '正在处理中...'
+    ? '正在思考中...'
     : '向 OpsMind 提问…'
 
   return (

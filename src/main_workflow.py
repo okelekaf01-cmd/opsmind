@@ -427,7 +427,7 @@ class OpsMindCore:
             self.current_state = WorkflowState.PROCESSING
 
             if status_callback:
-                status_callback("status", {"message": "正在处理..."})
+                status_callback("status", {"message": "正在思考..."})
 
             # 保存用户消息
             self.context_manager.add_message(
