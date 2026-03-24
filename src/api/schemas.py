@@ -81,6 +81,11 @@ class MessageItem(BaseModel):
     content: str
     timestamp: Optional[str] = None
     intent: Optional[str] = None
+    logic: Optional[str] = None
+    domain: Optional[str] = None
+    charts: Optional[List[Dict[str, Any]]] = None
+    tables: Optional[List[Dict[str, Any]]] = None
+    tools: Optional[List[Dict[str, Any]]] = None
     metadata: Optional[Dict[str, Any]] = None
 
 
@@ -114,6 +119,10 @@ class ChatRequest(BaseModel):
 # ── 文件清除 ────────────────────────────────────────────────────────────────
 
 class ClearFileResponse(BaseModel):
+    success: bool
+
+
+class ClearSessionMessagesResponse(BaseModel):
     success: bool
 
 

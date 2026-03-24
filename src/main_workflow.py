@@ -8,6 +8,7 @@ OpsMind 中枢大脑 - 工作流集成
 import os
 import sys
 import logging
+import inspect
 from typing import Dict, Optional, Any, Tuple, List
 from enum import Enum
 from datetime import datetime
@@ -19,9 +20,15 @@ if project_root not in sys.path:
     sys.path.insert(0, project_root)
 
 from src.router import get_intent, route_query, classify_query, IntentResult, Domain, LogicPattern
-from src.services import ChromaKBEngine, DataAnalysisEngine
+from src.services import ChromaKBEngine, DataAnalysisEngine, ChatAssistantEngine
 from src.services.context_manager import ContextManager, SessionContext, get_context_manager
 from src.agent import OpsMindAgent
+from src.utils.chat_assets import (
+    build_asset_timestamp,
+    build_chart_items,
+    build_table_items,
+    build_tool_items,
+)
 
 load_dotenv()
 
@@ -34,8 +41,10 @@ logging.basicConfig(
 
 class IntentType(str, Enum):
     """意图类型枚举（一级路由）"""
+    CHAT = "CHAT"
     RAG  = "RAG"
     DATA = "DATA"
+    MIXED = "MIXED"
 
 
 class WorkflowState(str, Enum):
@@ -73,26 +82,53 @@ class OpsMindCore:
         """
         self.charts_path = charts_path
         self.timeout = timeout
-        
-        self.kb_engine = ChromaKBEngine(embedding_mode="api")
-        self.data_engine = DataAnalysisEngine(
-            save_charts=True,
-            charts_path=charts_path
-        )
 
         self.context_manager = ContextManager(db_path=db_path)
-
-        self.agent = OpsMindAgent(
-            knowledge_engine=self.kb_engine,
-            data_engine=self.data_engine,
-            charts_path=charts_path
-        )
+        self.chat_engine: Optional[ChatAssistantEngine] = None
+        self.kb_engine: Optional[ChromaKBEngine] = None
+        self.data_engine: Optional[DataAnalysisEngine] = None
+        self.agent: Optional[OpsMindAgent] = None
 
         self.current_state = WorkflowState.IDLE
         self.current_intent: Optional[IntentType] = None
         self._last_intent_result: Optional[IntentResult] = None  # 最近一次三维分类结果（保留备用）
 
-        logger.info("OpsMind 中枢大脑初始化完成（已集成上下文管理 + ReAct Agent）")
+        logger.info("OpsMind 中枢大脑初始化完成（会话管理已就绪，运行时引擎按需加载）")
+
+    def _ensure_kb_engine(self) -> ChromaKBEngine:
+        """按需初始化知识库引擎。"""
+        if self.kb_engine is None:
+            logger.info("按需初始化知识库引擎...")
+            self.kb_engine = ChromaKBEngine(embedding_mode="api")
+        return self.kb_engine
+
+    def _ensure_chat_engine(self) -> ChatAssistantEngine:
+        """按需初始化轻量聊天引擎。"""
+        if self.chat_engine is None:
+            logger.info("按需初始化轻量聊天引擎...")
+            self.chat_engine = ChatAssistantEngine()
+        return self.chat_engine
+
+    def _ensure_data_engine(self) -> DataAnalysisEngine:
+        """按需初始化数据分析引擎。"""
+        if self.data_engine is None:
+            logger.info("按需初始化数据分析引擎...")
+            self.data_engine = DataAnalysisEngine(
+                save_charts=True,
+                charts_path=self.charts_path
+            )
+        return self.data_engine
+
+    def _ensure_agent(self) -> OpsMindAgent:
+        """按需初始化 ReAct Agent。"""
+        if self.agent is None:
+            logger.info("按需初始化 ReAct Agent...")
+            self.agent = OpsMindAgent(
+                knowledge_engine=self._ensure_kb_engine,
+                data_engine=self._ensure_data_engine,
+                charts_path=self.charts_path
+            )
+        return self.agent
     
     @property
     def current_session_id(self) -> str:
@@ -130,7 +166,7 @@ class OpsMindCore:
             self.current_intent = None
             
             file_path = self.context_manager.get_session_file(session_id)
-            if file_path and os.path.exists(file_path):
+            if file_path and os.path.exists(file_path) and self.data_engine is not None:
                 self.data_engine.charts_path = self.charts_path
         return result
     
@@ -202,7 +238,10 @@ class OpsMindCore:
         """
         Path(charts_path).mkdir(parents=True, exist_ok=True)
         self.charts_path = charts_path
-        self.data_engine.charts_path = charts_path
+        if self.data_engine is not None:
+            self.data_engine.charts_path = charts_path
+        if self.agent is not None:
+            self.agent.charts_path = charts_path
         logger.info(f"图表保存路径已设置: {charts_path}")
     
     def clear_uploaded_file(self, session_id: str = None) -> None:
@@ -248,7 +287,11 @@ class OpsMindCore:
             route_info = {
                 **intent_result.to_dict(),
                 "query":          enhanced_query,
-                "handler":        "RAG Handler" if intent == IntentType.RAG else "DATA Handler",
+                "handler":        (
+                    "CHAT Handler" if intent == IntentType.CHAT
+                    else "RAG Handler" if intent == IntentType.RAG
+                    else "DATA Handler"
+                ),
                 "domain_context": intent_result.domain_context,
                 "logic_context":  intent_result.logic_context,
             }
@@ -262,6 +305,50 @@ class OpsMindCore:
         except Exception as e:
             logger.error(f"意图识别失败: {str(e)}")
             raise
+
+    def _handle_chat_query(
+        self,
+        query: str,
+        session_id: str = None,
+        session_messages: Optional[List[Dict[str, Any]]] = None,
+        status_callback=None,
+    ) -> Dict[str, Any]:
+        """
+        处理纯聊天请求：直接走轻量对话模型，不进入工具链。
+        """
+        if session_id is None:
+            session_id = self.current_session_id
+
+        try:
+            self.current_state = WorkflowState.PROCESSING
+            logger.info(f"处理 CHAT 查询: {query}")
+
+            has_file = self.context_manager.get_session_file(session_id) is not None
+            result = self._ensure_chat_engine().chat(
+                query=query,
+                session_messages=session_messages,
+                status_callback=status_callback,
+                has_file=has_file,
+            )
+
+            self.current_state = WorkflowState.SUCCESS
+            result["intent"] = IntentType.CHAT.value
+            result["type"] = "纯聊天"
+            result["session_id"] = session_id
+            result.setdefault("timestamp", datetime.now().isoformat())
+            return result
+        except Exception as e:
+            logger.error(f"CHAT 查询处理失败: {str(e)}", exc_info=True)
+            self.current_state = WorkflowState.ERROR
+            return {
+                "status": "error",
+                "intent": IntentType.CHAT.value,
+                "query": query,
+                "type": "纯聊天",
+                "error": str(e),
+                "timestamp": datetime.now().isoformat(),
+                "session_id": session_id,
+            }
     
     def _handle_rag_query(self, query: str, session_id: str = None) -> Dict[str, Any]:
         """
@@ -281,7 +368,7 @@ class OpsMindCore:
             self.current_state = WorkflowState.PROCESSING
             logger.info(f"处理 RAG 查询: {query}")
             
-            result = self.kb_engine.ask_knowledge_base(query)
+            result = self._ensure_kb_engine().ask_knowledge_base(query)
             
             self.current_state = WorkflowState.SUCCESS
             
@@ -310,6 +397,265 @@ class OpsMindCore:
                 "timestamp": datetime.now().isoformat(),
                 "session_id": session_id
             }
+
+    def _get_session_table_config(self, session_id: str) -> Optional[Dict[str, Any]]:
+        """读取会话级宽表转换配置。"""
+        session_meta = self.context_manager.db.get_session(session_id)
+        meta = (session_meta or {}).get("metadata") or {}
+        return meta.get("table_config")
+
+    def _derive_route_capabilities(
+        self,
+        query: str,
+        intent: IntentType,
+        route_info: Dict[str, Any],
+        has_file: bool,
+    ) -> Dict[str, Any]:
+        """
+        兼容新旧路由结构，推断 mixed 编排所需能力信号。
+
+        当 router 尚未返回 needs_kb/needs_data 时，使用轻量关键词兜底，
+        避免 mixed 能力被并行开发阻塞。
+        """
+        needs_kb = route_info.get("needs_kb")
+        needs_data = route_info.get("needs_data")
+        mix_mode = route_info.get("mix_mode")
+
+        normalized = query.lower()
+        kb_keywords = (
+            "制度", "流程", "规则", "政策", "规范", "口径",
+            "依据", "标准", "阈值", "要求", "报销", "请假",
+        )
+        data_keywords = (
+            "分析", "统计", "图表", "趋势", "异常", "核查",
+            "检查", "对比", "数据", "表", "报表", "明细",
+            "记录", "csv", "excel", "xlsx",
+        )
+        keyword_mixed = (
+            any(keyword in normalized for keyword in kb_keywords)
+            and any(keyword in normalized for keyword in data_keywords)
+        )
+
+        if needs_kb is None:
+            needs_kb = intent == IntentType.RAG or keyword_mixed
+        if needs_data is None:
+            needs_data = intent == IntentType.DATA or (keyword_mixed and has_file)
+
+        # 无文件时，只要语义上明确是“按规则分析数据”，也允许进入 mixed waiting 分支
+        if keyword_mixed and has_file is False:
+            needs_data = True
+
+        if mix_mode is None and needs_kb and needs_data:
+            mix_mode = "kb_then_data"
+
+        return {
+            "needs_kb": bool(needs_kb),
+            "needs_data": bool(needs_data),
+            "mix_mode": mix_mode,
+        }
+
+    def _build_business_context(self, query: str, kb_result: Dict[str, Any]) -> str:
+        """将知识库结果压缩为可注入数据分析的业务上下文。"""
+        answer = (kb_result.get("answer") or "").strip()
+        if len(answer) > 1200:
+            answer = answer[:1200] + "…（规则摘要已截断）"
+        sources = kb_result.get("sources", []) or []
+        sources_line = f"来源文档：{'、'.join(sources)}" if sources else "来源文档：未提供"
+
+        return (
+            "以下是与本次数据分析直接相关的企业规则/口径摘要，请在分析图表规划、指标解释和结论撰写时优先参考，"
+            "不要与其冲突。\n"
+            f"用户问题：{query}\n"
+            f"{sources_line}\n"
+            f"规则摘要：{answer}"
+        )
+
+    def _analyze_with_optional_business_context(
+        self,
+        data_engine: DataAnalysisEngine,
+        file_path: str,
+        query: str,
+        *,
+        domain: Optional[str],
+        logic: Optional[str],
+        business_context: str,
+    ) -> Dict[str, Any]:
+        """
+        兼容 data_engine 新旧签名。
+
+        若 analyze 已支持 business_context，则显式传入；否则平滑回退到旧接口。
+        """
+        analyze_sig = inspect.signature(data_engine.analyze)
+        if "business_context" in analyze_sig.parameters:
+            return data_engine.analyze(
+                file_path,
+                query,
+                domain=domain,
+                logic=logic,
+                business_context=business_context,
+            )
+        return data_engine.analyze(file_path, query, domain=domain, logic=logic)
+
+    def _handle_mixed_query(
+        self,
+        query: str,
+        session_id: str,
+        *,
+        file_path: Optional[str],
+        route_info: Dict[str, Any],
+        status_callback=None,
+    ) -> Dict[str, Any]:
+        """
+        最小 mixed 编排：优先 kb_then_data。
+
+        先查询企业规则/口径，再将规则摘要作为 business_context 注入数据分析链路。
+        无文件时返回等待态，同时保留规则摘要给用户。
+        """
+        self.current_state = WorkflowState.PROCESSING
+        logger.info("处理 MIXED 查询: %s", query)
+
+        domain = route_info.get("domain")
+        logic = route_info.get("logic")
+        tool_calls_log: List[Dict[str, Any]] = []
+
+        if status_callback:
+            status_callback("status", {"message": "先查询相关制度与业务口径..."})
+            status_callback("tool", {"name": "query_knowledge_base", "status": "running"})
+
+        kb_result = self._ensure_kb_engine().ask_knowledge_base(query)
+        kb_success = kb_result.get("status") == "success"
+        kb_error = kb_result.get("error")
+        tool_calls_log.append({
+            "name": "query_knowledge_base",
+            "args": {"query": query},
+            "status": "success" if kb_success else "error",
+            **({"error": kb_error} if kb_error else {}),
+        })
+
+        if status_callback:
+            event = {"name": "query_knowledge_base", "status": "done" if kb_success else "error"}
+            if kb_error:
+                event["errorMsg"] = kb_error
+            status_callback("tool", event)
+
+        if not kb_success:
+            self.current_state = WorkflowState.ERROR
+            return {
+                "status": "error",
+                "intent": IntentType.MIXED.value,
+                "query": query,
+                "type": "混合分析",
+                "error": kb_error or "知识库查询失败",
+                "timestamp": datetime.now().isoformat(),
+                "session_id": session_id,
+                "tool_calls_log": tool_calls_log,
+                "sources": [],
+                "logic": logic,
+                "domain": domain,
+            }
+
+        business_context = self._build_business_context(query, kb_result)
+        kb_answer = (kb_result.get("answer") or "").strip()
+        kb_sources = kb_result.get("sources", []) or []
+
+        if not file_path:
+            self.current_state = WorkflowState.WAITING_FILE
+            response = (
+                "我先查到了和这次分析相关的制度/业务口径：\n\n"
+                f"{kb_answer}\n\n"
+                "如果你要我继续按这套规则核查数据，请上传 Excel 或 CSV 文件，我会继续做混合分析。"
+            )
+            return {
+                "status": "waiting",
+                "intent": IntentType.MIXED.value,
+                "query": query,
+                "type": "混合分析",
+                "message": "请上传 Excel 或 CSV 文件，我会按检索到的规则继续分析数据",
+                "accepted_formats": [".xlsx", ".xls", ".csv"],
+                "response": response,
+                "answer": response,
+                "sources": kb_sources,
+                "tool_calls_log": tool_calls_log,
+                "logic": logic,
+                "domain": domain,
+                "timestamp": datetime.now().isoformat(),
+                "session_id": session_id,
+            }
+
+        data_engine = self._ensure_data_engine()
+        data_engine.set_table_config(self._get_session_table_config(session_id))
+
+        if status_callback:
+            status_callback("status", {"message": "正在结合规则分析数据..."})
+            status_callback("tool", {"name": "analyze_data", "status": "running"})
+
+        data_result = self._analyze_with_optional_business_context(
+            data_engine,
+            file_path,
+            query,
+            domain=domain,
+            logic=logic,
+            business_context=business_context,
+        )
+        data_success = data_result.get("status") == "success"
+        data_error = data_result.get("error")
+        tool_calls_log.append({
+            "name": "analyze_data",
+            "args": {
+                "file_path": file_path,
+                "query": query,
+                "domain": domain,
+                "logic": logic,
+            },
+            "status": "success" if data_success else "error",
+            **({"error": data_error} if data_error else {}),
+        })
+
+        if status_callback:
+            event = {"name": "analyze_data", "status": "done" if data_success else "error"}
+            if data_error:
+                event["errorMsg"] = data_error
+            status_callback("tool", event)
+
+        if not data_success:
+            self.current_state = WorkflowState.ERROR
+            return {
+                "status": "error",
+                "intent": IntentType.MIXED.value,
+                "query": query,
+                "type": "混合分析",
+                "error": data_error or "数据分析失败",
+                "answer": kb_answer,
+                "sources": kb_sources,
+                "tool_calls_log": tool_calls_log,
+                "logic": logic,
+                "domain": domain,
+                "timestamp": datetime.now().isoformat(),
+                "session_id": session_id,
+            }
+
+        mixed_intro = "规则依据摘要：\n" + kb_answer if kb_answer else ""
+        data_response = data_result.get("response") or data_result.get("answer") or ""
+        if mixed_intro and data_response:
+            mixed_response = f"{mixed_intro}\n\n基于上述规则的数据分析结果：\n{data_response}"
+        else:
+            mixed_response = data_response or mixed_intro
+
+        self.current_state = WorkflowState.SUCCESS
+        return {
+            **data_result,
+            "status": "success",
+            "intent": IntentType.MIXED.value,
+            "type": "混合分析",
+            "response": mixed_response,
+            "answer": mixed_response,
+            "sources": kb_sources,
+            "tool_calls_log": tool_calls_log,
+            "domain": domain,
+            "logic": logic,
+            "session_id": session_id,
+            "timestamp": datetime.now().isoformat(),
+        }
     
     def _handle_data_query(self, query: str, session_id: str = None) -> Dict[str, Any]:
         """
@@ -365,14 +711,15 @@ class OpsMindCore:
             ir = self._last_intent_result
             domain = ir.domain if ir else None
             logic  = ir.logic  if ir else None
+            data_engine = self._ensure_data_engine()
 
             # 从 session metadata 读取用户确认的宽表转换配置
             session_meta = self.context_manager.db.get_session(session_id)
             table_config = (session_meta or {}).get("metadata") or {}
-            self.data_engine.set_table_config(table_config.get("table_config"))
+            data_engine.set_table_config(table_config.get("table_config"))
 
             logger.info(f"分析文件: {uploaded_file} (domain={domain}, logic={logic})")
-            result = self.data_engine.analyze(uploaded_file, query, domain=domain, logic=logic)
+            result = data_engine.analyze(uploaded_file, query, domain=domain, logic=logic)
             
             self.current_state = WorkflowState.SUCCESS
             
@@ -450,28 +797,65 @@ class OpsMindCore:
             # 去掉刚刚添加的 user 消息（Agent 会自己拼接），避免重复
             history = [m for m in history if not (m.get("role") == "user" and m.get("content") == query)]
 
-            # 委托 Agent 执行 ReAct 循环
-            result = self.agent.run(
+            # 先做一级意图识别，纯聊天直接短路；mixed 走显式编排。
+            intent, route_info = self.recognize_intent(query)
+            capabilities = self._derive_route_capabilities(
                 query=query,
-                file_path=file_path,
-                session_messages=history
+                intent=intent,
+                route_info=route_info,
+                has_file=file_path is not None,
             )
+            if intent == IntentType.CHAT:
+                result = self._handle_chat_query(
+                    query=query,
+                    session_id=session_id,
+                    session_messages=history,
+                    status_callback=status_callback,
+                )
+            elif capabilities["needs_kb"] and capabilities["needs_data"]:
+                result = self._handle_mixed_query(
+                    query=query,
+                    session_id=session_id,
+                    file_path=file_path,
+                    route_info=route_info,
+                    status_callback=status_callback,
+                )
+            else:
+                # 委托 Agent 执行 ReAct 循环
+                result = self._ensure_agent().run(
+                    query=query,
+                    file_path=file_path,
+                    session_messages=history,
+                    progress_callback=status_callback,
+                )
 
             # 补充会话/时间信息
             result["session_id"] = session_id
             result.setdefault("timestamp", datetime.now().isoformat())
+            asset_ts = build_asset_timestamp(result.get("timestamp"))
+            result["chart_items"] = build_chart_items(result, asset_ts)
+            result["table_items"] = build_table_items(result, asset_ts)
+            result["tool_items"] = build_tool_items(result.get("tool_calls_log", []))
 
             # 更新当前意图状态（兼容 get_status()）
             intent_str = result.get("intent", "RAG")
             try:
-                self.current_intent = IntentType(intent_str if intent_str in ("RAG", "DATA") else "RAG")
+                self.current_intent = IntentType(
+                    intent_str if intent_str in ("CHAT", "RAG", "DATA", "MIXED") else "RAG"
+                )
             except ValueError:
                 self.current_intent = IntentType.RAG
-            self.current_state = WorkflowState.SUCCESS
+            result_status = result.get("status")
+            if result_status == "waiting":
+                self.current_state = WorkflowState.WAITING_FILE
+            elif result_status == "error":
+                self.current_state = WorkflowState.ERROR
+            else:
+                self.current_state = WorkflowState.SUCCESS
 
             # 保存助手回复到会话
-            if result.get("status") == "success":
-                answer_content = result.get("response") or result.get("answer", "")
+            answer_content = result.get("response") or result.get("answer", "")
+            if result.get("status") in ("success", "waiting") and answer_content:
                 self.context_manager.add_message(
                     role="assistant",
                     content=answer_content,
@@ -479,9 +863,12 @@ class OpsMindCore:
                     session_id=session_id,
                     metadata={
                         "sources": result.get("sources", []),
-                        "charts": result.get("chart_files", []),
-                        "tables": result.get("tables", []),
-                        "tool_calls": result.get("tool_calls_log", [])
+                        "charts": result.get("chart_items", []),
+                        "tables": result.get("table_items", []),
+                        "tool_calls": result.get("tool_calls_log", []),
+                        "tools": result.get("tool_items", []),
+                        "logic": result.get("logic"),
+                        "domain": result.get("domain"),
                     }
                 )
                 self.context_manager.auto_title_from_first_message(session_id)
@@ -501,21 +888,24 @@ class OpsMindCore:
                 "session_id": session_id
             }
     
-    def get_status(self) -> Dict[str, Any]:
+    def get_status(self, session_id: str = None) -> Dict[str, Any]:
         """
         获取当前工作流状态
         
         Returns:
             状态信息
         """
-        session = self.context_manager.get_current_session()
+        if session_id is None:
+            session_id = self.current_session_id
+
+        session = self.context_manager.get_session_context(session_id)
         
         return {
             "state": self.current_state.value,
             "intent": self.current_intent.value if self.current_intent else None,
             "has_file": session.uploaded_file is not None,
             "file_path": session.uploaded_file,
-            "session_id": self.current_session_id,
+            "session_id": session.session_id,
             "session_title": session.title,
             "message_count": len(session.messages),
             "timestamp": datetime.now().isoformat()

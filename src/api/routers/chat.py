@@ -4,6 +4,7 @@ POST /api/chat/stream  → text/event-stream (SSE)
 
 SSE 事件规范：
   event: status   data: {"message": "..."}
+  event: tool     data: {"name": "...", "status": "running"|"done"|"error", "errorMsg": "..."}
   event: intent   data: {"primary": "DATA", "logic": "TREND", "domain": "FINANCE"}
   event: token    data: {"content": "..."}       ← 模拟流式，按 CHUNK_SIZE 切割
   event: charts   data: {"files": [ChartItem, ...]}
@@ -26,6 +27,7 @@ from fastapi.responses import StreamingResponse
 from src.api.deps import get_opsmind_core
 from src.api.schemas import ChatRequest
 from src.main_workflow import OpsMindCore
+from src.utils.chat_assets import build_chart_items, build_table_items
 
 router = APIRouter()
 
@@ -54,112 +56,6 @@ Plotly.newPlot("fig",fig.data,fig.layout,{responsive:true});
 </script>
 </body>
 </html>"""
-
-
-def _build_chart_items(result: dict, ts: str) -> list:
-    """
-    构建 ChartItem 列表，合并两种图表来源：
-    1. chart_files  ← matplotlib PNG 文件名列表
-    2. interactive_charts ← {chart_type: plotly_figure_json}，落盘为 HTML 文件
-    """
-    items = []
-    CHARTS_DIR.mkdir(parents=True, exist_ok=True)
-
-    # ── 1. matplotlib PNG 静态图 ─────────────────────────────────────────────
-    for fname in result.get("chart_files", []):
-        fname = os.path.basename(fname)
-        stem = Path(fname).stem                   # chart_20260321_143022_bar
-        parts = stem.split("_", 3)                # ['chart', date, time, 'bar']
-        chart_type = parts[3] if len(parts) >= 4 else "unknown"
-        items.append({
-            "filename": fname,
-            "url": f"/api/charts/{fname}",
-            "type": "png",
-            "chart_type": chart_type,
-        })
-
-    # ── 2. Plotly 交互图（figure JSON → HTML 文件）──────────────────────────
-    for chart_type, fig_json in result.get("interactive_charts", {}).items():
-        html_fname = f"chart_{ts}_{chart_type}.html"
-        html_path = CHARTS_DIR / html_fname
-        try:
-            html_path.write_text(_PLOTLY_PRE + fig_json + _PLOTLY_POST, encoding="utf-8")
-        except Exception:
-            continue
-        items.append({
-            "filename": html_fname,
-            "url": f"/api/charts/{html_fname}",
-            "type": "html",
-            "chart_type": chart_type,
-        })
-
-    return items
-
-
-def _build_table_items(result: dict, ts: str) -> list:
-    """
-    构建 TableItem 列表：
-    - 读取 xlsx 文件 → pandas.to_html() → 落盘为 .html
-    - table_type 从 table_config_file JSON 中取（生成时已知），而不猜文件名
-    """
-    xlsx_fnames = result.get("tables", [])
-    if not xlsx_fnames:
-        return []
-
-    CHARTS_DIR.mkdir(parents=True, exist_ok=True)
-
-    # 从 table_config_file 构建 filename_suffix → table_type 的映射
-    # suffix 可能是 table_type 本身，也可能是被重命名后的 safe_title
-    type_lookup: dict = {}
-    config_path = result.get("table_config_file")
-    if config_path and os.path.exists(config_path):
-        try:
-            with open(config_path, encoding="utf-8") as cf:
-                cfg = json.load(cf)
-            col_maps = cfg.get("column_mappings", {})
-            for tt in cfg.get("table_types", []):
-                type_lookup[tt] = tt                          # 原始名直接映射
-                title = col_maps.get(tt, {}).get("title", "")
-                if title:
-                    safe = "".join(
-                        c if (c.isalnum() or ord(c) > 127) else "_"
-                        for c in title
-                    )[:20].strip("_")
-                    if safe:
-                        type_lookup[safe] = tt                # 重命名后的 title 也映射回 type
-        except Exception:
-            pass
-
-    items = []
-    for idx, xlsx_fname in enumerate(xlsx_fnames):
-        # 从文件名后缀查 table_type（先查 config，找不到则直接用后缀）
-        stem = Path(xlsx_fname).stem               # table_20260321_143022_groupby
-        parts = stem.split("_", 3)                 # ['table', date, time, 'groupby']
-        suffix = parts[3] if len(parts) >= 4 else ""
-        table_type = type_lookup.get(suffix, suffix) or "unknown"
-
-        # XLSX → HTML
-        xlsx_path = CHARTS_DIR / xlsx_fname
-        html_fname = f"table_{ts}_{idx}.html"
-        html_path = CHARTS_DIR / html_fname
-        try:
-            df = pd.read_excel(str(xlsx_path))
-            html_path.write_text(
-                df.to_html(border=0, classes="tbl", justify="left"),
-                encoding="utf-8",
-            )
-        except Exception:
-            continue
-
-        items.append({
-            "filename": html_fname,
-            "url": f"/api/charts/{html_fname}",
-            "table_type": table_type,
-        })
-
-    return items
-
-
 @router.post("/chat/stream")
 async def stream_chat(
     body: ChatRequest,
@@ -224,25 +120,26 @@ async def stream_chat(
 
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
 
-        # 意图标签
-        yield _sse("intent", {
-            "primary": result.get("intent", "RAG"),
-            "logic": result.get("logic"),
-            "domain": result.get("domain"),
-        })
+        if not result.get("response_streamed"):
+            # 意图标签
+            yield _sse("intent", {
+                "primary": result.get("intent", "RAG"),
+                "logic": result.get("logic"),
+                "domain": result.get("domain"),
+            })
 
-        # 模拟流式 token 输出
-        answer = result.get("response") or result.get("answer", "")
-        for i in range(0, max(len(answer), 1), TOKEN_CHUNK_SIZE):
-            yield _sse("token", {"content": answer[i: i + TOKEN_CHUNK_SIZE]})
+            # 模拟流式 token 输出
+            answer = result.get("response") or result.get("answer", "")
+            for i in range(0, max(len(answer), 1), TOKEN_CHUNK_SIZE):
+                yield _sse("token", {"content": answer[i: i + TOKEN_CHUNK_SIZE]})
 
         # 图表 → ChartItem 列表（PNG + Plotly HTML）
-        chart_items = _build_chart_items(result, ts)
+        chart_items = result.get("chart_items") or build_chart_items(result, ts)
         if chart_items:
             yield _sse("charts", {"files": chart_items})
 
         # 表格 → TableItem 列表（xlsx → html，table_type 从 config 取）
-        table_items = _build_table_items(result, ts)
+        table_items = result.get("table_items") or build_table_items(result, ts)
         if table_items:
             yield _sse("tables", {"files": table_items})
 

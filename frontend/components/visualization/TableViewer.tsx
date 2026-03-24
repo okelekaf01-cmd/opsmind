@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import type { TableItem } from '@/types'
+import { resolveApiUrl } from '@/lib/api'
 
 interface TableViewerProps {
   table: TableItem
@@ -60,7 +61,7 @@ export function TableViewer({ table }: TableViewerProps) {
       )}
 
       <iframe
-        src={table.url}
+        src={resolveApiUrl(table.url)}
         sandbox="allow-scripts"
         title={`表格：${table.filename}`}
         onLoad={() => setIsLoaded(true)}

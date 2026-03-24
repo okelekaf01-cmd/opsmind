@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import { resolveApiUrl } from '@/lib/api'
 
 interface ChartViewerProps {
   filename: string
@@ -29,7 +30,7 @@ export function ChartViewer({ filename, height = 420 }: ChartViewerProps) {
     setHasError(false)
   }, [filename])
 
-  const src = `/api/charts/${filename}`
+  const src = resolveApiUrl(`/api/charts/${filename}`)
 
   const containerStyle: React.CSSProperties = isFullscreen
     ? {

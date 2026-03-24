@@ -19,8 +19,8 @@ interface SidebarProps {
 
 export function Sidebar({ onClose }: SidebarProps = {}) {
   const { state, dispatch } = useAppContext()
-  const { sessions, activeSessionId, uploadedFile } = state
-  const restoredSessions = useRef<Set<string>>(new Set())
+  const { sessions, activeSessionId, uploadedFile, uploadedFiles } = state
+  const restoringSessions = useRef<Set<string>>(new Set())
 
   // 初始加载会话列表
   useEffect(() => {
@@ -40,11 +40,9 @@ export function Sidebar({ onClose }: SidebarProps = {}) {
     if (!activeSessionId) return
     const session = sessions.find(s => s.id === activeSessionId)
     if (!session?.has_file) return
-    // 已是当前会话的文件，无需重新请求
-    if (uploadedFile?.sessionId === activeSessionId) return
-    // 避免同一会话重复请求
-    if (restoredSessions.current.has(activeSessionId)) return
-    restoredSessions.current.add(activeSessionId)
+    if (uploadedFiles[activeSessionId] || uploadedFile?.sessionId === activeSessionId) return
+    if (restoringSessions.current.has(activeSessionId)) return
+    restoringSessions.current.add(activeSessionId)
 
     getFileInfo(activeSessionId)
       .then(res => {
@@ -58,9 +56,14 @@ export function Sidebar({ onClose }: SidebarProps = {}) {
         }
         dispatch({ type: 'SET_UPLOADED_FILE', file: info })
       })
-      .catch(() => {}) // 文件已删除等异常情况静默处理
+      .catch(() => {
+        dispatch({ type: 'CLEAR_UPLOADED_FILE', sessionId: activeSessionId })
+      })
+      .finally(() => {
+        restoringSessions.current.delete(activeSessionId)
+      })
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSessionId, sessions])
+  }, [activeSessionId, sessions, uploadedFiles, uploadedFile])
 
   return (
     <aside style={{

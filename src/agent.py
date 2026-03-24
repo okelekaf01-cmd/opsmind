@@ -8,7 +8,7 @@ import os
 import sys
 import json
 import logging
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional, Any, Callable, Union
 from datetime import datetime
 
 from openai import OpenAI
@@ -169,8 +169,8 @@ class OpsMindAgent:
     """
 
     def __init__(self,
-                 knowledge_engine,
-                 data_engine,
+                 knowledge_engine: Union[Any, Callable[[], Any]],
+                 data_engine: Union[Any, Callable[[], Any]],
                  charts_path: str = "./data/exports/charts",
                  max_iterations: int = 6):
         """
@@ -187,15 +187,34 @@ class OpsMindAgent:
         self.charts_path = charts_path
         self.max_iterations = max_iterations
 
-        self.client = OpenAI(
-            api_key=os.getenv("DEEPSEEK_API_KEY"),
-            base_url=os.getenv("DEEPSEEK_API_BASE")
-        )
+        self.client: Optional[OpenAI] = None
 
         # 存储最近一次 analyze_data 完整结果，供 run() 合并到返回值
         self._last_analysis_result: Optional[Dict] = None
 
         logger.info("OpsMindAgent 初始化完成")
+
+    def _get_knowledge_engine(self):
+        """按需获取知识库引擎，允许传入工厂函数以避免冷启动阻塞。"""
+        if callable(self.knowledge_engine):
+            self.knowledge_engine = self.knowledge_engine()
+        return self.knowledge_engine
+
+    def _get_data_engine(self):
+        """按需获取数据引擎，允许传入工厂函数以避免不必要初始化。"""
+        if callable(self.data_engine):
+            self.data_engine = self.data_engine()
+        return self.data_engine
+
+    def _get_client(self) -> OpenAI:
+        """按需创建 LLM 客户端，避免在构造阶段因缺 key 阻断整个链路。"""
+        if self.client is None:
+            api_key = os.getenv("DEEPSEEK_API_KEY")
+            api_base = os.getenv("DEEPSEEK_API_BASE")
+            if not api_key:
+                raise ValueError("DEEPSEEK_API_KEY 未设置")
+            self.client = OpenAI(api_key=api_key, base_url=api_base)
+        return self.client
 
     # ─────────────────────────────────────────────────────────────────────────
     # 公开入口
@@ -204,7 +223,8 @@ class OpsMindAgent:
     def run(self,
             query: str,
             file_path: Optional[str] = None,
-            session_messages: Optional[List[Dict]] = None) -> Dict[str, Any]:
+            session_messages: Optional[List[Dict]] = None,
+            progress_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None) -> Dict[str, Any]:
         """
         执行 ReAct 循环，返回最终结果
 
@@ -241,8 +261,15 @@ class OpsMindAgent:
         # ── ReAct 循环 ───────────────────────────────────────────────────────
         for iteration in range(self.max_iterations):
             logger.info(f"[Agent] 第 {iteration + 1} 轮 LLM 调用")
+            self._emit_progress(
+                progress_callback,
+                "status",
+                {"message": "正在分析问题并规划下一步..."}
+                if iteration == 0
+                else {"message": "正在继续推理并决定下一步..."},
+            )
 
-            response = self.client.chat.completions.create(
+            response = self._get_client().chat.completions.create(
                 model="deepseek-chat",
                 messages=messages,
                 tools=TOOLS,
@@ -257,8 +284,16 @@ class OpsMindAgent:
             if not msg.tool_calls:
                 final_text = msg.content or ""
                 logger.info(f"[Agent] 完成，无工具调用，直接回复")
+                self._emit_final_answer_events(
+                    final_text,
+                    tools_used,
+                    progress_callback,
+                )
                 return self._build_result(
-                    final_text, tools_used, tool_calls_log
+                    final_text,
+                    tools_used,
+                    tool_calls_log,
+                    response_streamed=True,
                 )
 
             # 追加 assistant 消息（含 tool_calls）
@@ -287,6 +322,16 @@ class OpsMindAgent:
                     args = {}
 
                 logger.info(f"[Agent] 调用工具: {tool_name}, 参数: {args}")
+                self._emit_progress(
+                    progress_callback,
+                    "tool",
+                    {"name": tool_name, "status": "running"},
+                )
+                self._emit_progress(
+                    progress_callback,
+                    "status",
+                    {"message": self._tool_status_message(tool_name)},
+                )
 
                 # 方案 A：重复调用检测，相同 (工具名, 参数) 直接拦截，不实际执行
                 fingerprint = (tool_name, json.dumps(args, sort_keys=True))
@@ -316,6 +361,14 @@ class OpsMindAgent:
                 tool_calls_log.append(log_entry)
                 if tool_name not in tools_used:
                     tools_used.append(tool_name)
+
+                tool_event = {
+                    "name": tool_name,
+                    "status": "error" if _is_error else "done",
+                }
+                if _is_error:
+                    tool_event["errorMsg"] = _rd.get("error", "工具执行失败")
+                self._emit_progress(progress_callback, "tool", tool_event)
 
                 # 追加 tool result 消息
                 messages.append({
@@ -352,6 +405,11 @@ class OpsMindAgent:
                     tool_summaries.append(f"[成功] {''.join(parts)}")
 
         summary_text = "\n".join(tool_summaries) if tool_summaries else "无有效工具结果"
+        self._emit_progress(
+            progress_callback,
+            "status",
+            {"message": "正在整理最终回答..."},
+        )
         messages.append({
             "role": "user",
             "content": (
@@ -360,15 +418,25 @@ class OpsMindAgent:
             )
         })
 
-        final_response = self.client.chat.completions.create(
+        final_response = self._get_client().chat.completions.create(
             model="deepseek-chat",
             messages=messages,
             temperature=0.2,
             max_tokens=2000
         )
         final_text = final_response.choices[0].message.content or ""
+        self._emit_final_answer_events(
+            final_text,
+            tools_used,
+            progress_callback,
+        )
 
-        return self._build_result(final_text, tools_used, tool_calls_log)
+        return self._build_result(
+            final_text,
+            tools_used,
+            tool_calls_log,
+            response_streamed=True,
+        )
 
     # ─────────────────────────────────────────────────────────────────────────
     # 工具执行分发
@@ -426,13 +494,73 @@ class OpsMindAgent:
             logger.error(f"[Agent] 工具 {name} 执行异常: {e}", exc_info=True)
             return json.dumps({"error": str(e)}, ensure_ascii=False)
 
+    def _emit_progress(
+        self,
+        progress_callback: Optional[Callable[[str, Dict[str, Any]], None]],
+        event_type: str,
+        payload: Dict[str, Any],
+    ) -> None:
+        """向调用方发送粗粒度执行进度事件。"""
+        if progress_callback is None:
+            return
+        try:
+            progress_callback(event_type, payload)
+        except Exception:
+            logger.debug("[Agent] progress_callback 发送失败", exc_info=True)
+
+    def _tool_status_message(self, tool_name: str) -> str:
+        """将工具名转换成更友好的执行状态文案。"""
+        return {
+            "query_knowledge_base": "正在查询知识库...",
+            "get_data_info": "正在读取数据结构...",
+            "plan_analysis": "正在规划分析步骤...",
+            "execute_analysis": "正在生成图表、表格与洞察...",
+        }.get(tool_name, f"正在执行 {tool_name} ...")
+
+    def _emit_final_answer_events(
+        self,
+        final_text: str,
+        tools_used: List[str],
+        progress_callback: Optional[Callable[[str, Dict[str, Any]], None]],
+    ) -> None:
+        """在返回结果前，先把最终回答以 token 事件推给前端。"""
+        intent = self._infer_intent(tools_used)
+        domain = self._last_analysis_result.get("domain") if self._last_analysis_result else None
+        logic = self._last_analysis_result.get("logic") if self._last_analysis_result else None
+
+        self._emit_progress(
+            progress_callback,
+            "intent",
+            {
+                "primary": intent,
+                "domain": domain,
+                "logic": logic,
+            },
+        )
+        self._emit_progress(
+            progress_callback,
+            "status",
+            {"message": "正在生成最终回答..."},
+        )
+
+        if not final_text:
+            return
+
+        chunk_size = 24
+        for i in range(0, len(final_text), chunk_size):
+            self._emit_progress(
+                progress_callback,
+                "token",
+                {"content": final_text[i:i + chunk_size]},
+            )
+
     # ─────────────────────────────────────────────────────────────────────────
     # 工具处理器
     # ─────────────────────────────────────────────────────────────────────────
 
     def _handle_query_knowledge_base(self, query: str) -> str:
         """调用 MaxKBEngine 查询知识库，返回裁剪后的 JSON"""
-        result = self.knowledge_engine.ask_knowledge_base(query)
+        result = self._get_knowledge_engine().ask_knowledge_base(query)
 
         answer = result.get("answer") or ""
         # 裁剪到 800 字符，避免 context 过长
@@ -458,7 +586,7 @@ class OpsMindAgent:
             )
 
         try:
-            df = self.data_engine.load_data(file_path)
+            df = self._get_data_engine().load_data(file_path)
             n = len(df)
             col_info = []
             for col in df.columns:
@@ -510,7 +638,7 @@ class OpsMindAgent:
             )
 
         try:
-            result = self.data_engine.plan_analysis(
+            result = self._get_data_engine().plan_analysis(
                 file_path, query, domain=domain, logic=logic
             )
         except Exception as e:
@@ -560,7 +688,7 @@ class OpsMindAgent:
             )
 
         try:
-            result = self.data_engine.execute_analysis(
+            result = self._get_data_engine().execute_analysis(
                 file_path, query,
                 chart_plan=chart_plan,
                 table_plan=table_plan,
@@ -698,7 +826,8 @@ class OpsMindAgent:
     def _build_result(self,
                       response_text: str,
                       tools_used: List[str],
-                      tool_calls_log: List[Dict]) -> Dict[str, Any]:
+                      tool_calls_log: List[Dict],
+                      response_streamed: bool = False) -> Dict[str, Any]:
         """
         合并最终文字回答与 analyze_data 完整结果，
         返回与原 pipeline 兼容的字典结构
@@ -710,6 +839,7 @@ class OpsMindAgent:
             "response": response_text,
             "intent": intent,
             "tool_calls_log": tool_calls_log,
+            "response_streamed": response_streamed,
             "timestamp": datetime.now().isoformat(),
             # 兼容 RAG 分支字段
             "answer": response_text,

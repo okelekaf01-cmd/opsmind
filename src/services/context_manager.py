@@ -280,6 +280,10 @@ class ContextManager:
         """
         if session_id is None:
             session_id = self.current_session_id
+
+        if self.db.get_session(session_id) is None:
+            logger.warning(f"会话不存在，无法清空消息: {session_id}")
+            return False
         
         result = self.db.clear_session_messages(session_id)
         self._session_cache.pop(session_id, None)

@@ -5,7 +5,7 @@
 为 chart_recommender 和 LLM 提示词注入精准的业务上下文。
 
 分类结构：
-    primary  : "RAG" | "DATA"          —— 一级路由（不变）
+    primary  : "CHAT" | "RAG" | "DATA" —— 一级路由
     domain   : FINANCE | GROWTH | HR | GOVT | null  —— 四大业务领域
     logic    : ACHIEVING | COMPOSITION | FLOW | DISTRIBUTION | TREND | CORRELATION
              | COMPARISON | GEOSPATIAL | QUALITY | PROCESS | null
@@ -25,11 +25,13 @@ from openai import OpenAI
 load_dotenv()
 logger = logging.getLogger(__name__)
 
-# ─── 客户端 ────────────────────────────────────────────────────────────────────
-client = OpenAI(
-    api_key=os.getenv("DEEPSEEK_API_KEY"),
-    base_url=os.getenv("DEEPSEEK_API_BASE"),
-)
+def _get_client() -> OpenAI:
+    """按需创建分类模型客户端，避免在模块导入阶段因缺 key 崩溃。"""
+    api_key = os.getenv("DEEPSEEK_API_KEY")
+    api_base = os.getenv("DEEPSEEK_API_BASE")
+    if not api_key:
+        raise ValueError("DEEPSEEK_API_KEY 未设置")
+    return OpenAI(api_key=api_key, base_url=api_base)
 
 
 # ─── 枚举定义 ──────────────────────────────────────────────────────────────────
@@ -128,9 +130,14 @@ LOGIC_CONTEXT: dict[str, str] = {
 @dataclass
 class IntentResult:
     """路由分类结果"""
-    primary: str                      # "RAG" 或 "DATA"
+    primary: str                      # "CHAT" / "RAG" / "DATA"
     domain: Optional[str] = None      # Domain 枚举值，可为 None
     logic: Optional[str] = None       # LogicPattern 枚举值，可为 None
+    needs_kb: bool = False            # 是否需要知识库能力
+    needs_data: bool = False          # 是否需要数据分析能力
+    mix_mode: Optional[str] = None    # "kb_then_data" | "data_then_kb" | "agent_decides"
+    confidence: float = 0.75          # 路由置信度（轻量估计）
+    route_reason: str = "model_primary_only"
 
     @property
     def domain_context(self) -> str:
@@ -147,6 +154,11 @@ class IntentResult:
             "primary": self.primary,
             "domain": self.domain,
             "logic": self.logic,
+            "needs_kb": self.needs_kb,
+            "needs_data": self.needs_data,
+            "mix_mode": self.mix_mode,
+            "confidence": self.confidence,
+            "route_reason": self.route_reason,
         }
 
 
@@ -155,6 +167,7 @@ class IntentResult:
 _SYSTEM_PROMPT = """你是一个企业智能运营助手的意图识别专家，负责对用户查询进行三维分类。
 
 【分类维度 1 — primary（必填）】
+- CHAT : 问候、闲聊、解释概念、润色改写、头脑风暴、方案讨论、轻咨询、情境建议等，不需要知识库或数据文件也能直接回答
 - RAG  : 查询制度/流程/文档/规则/政策/话术等知识性问题
 - DATA : 统计数据/分析表格/生成图表/对比数值/趋势分析等数据处理类任务
 
@@ -177,8 +190,128 @@ _SYSTEM_PROMPT = """你是一个企业智能运营助手的意图识别专家，
 - PROCESS      : 流程图、里程碑、项目进度、任务排期、甘特图、时序
 
 【输出格式】严格输出 JSON，不含任何注释或多余文字：
-{"primary":"DATA","domain":"HR","logic":"DISTRIBUTION"}
+{"primary":"CHAT","domain":null,"logic":null}
 """
+
+_CHAT_PATTERNS = [
+    r"^(你好|您好|嗨|hi|hello|hey)[!！,.， ]*$",
+    r"^(早上好|中午好|下午好|晚上好)[!！,.， ]*$",
+    r"^(谢谢|多谢|辛苦了|thanks?)[!！,.， ]*$",
+    r"^(你是谁|你能做什么|介绍一下你自己)[?？ ]*$",
+    r"^(在吗|在不在|有人吗)[?？ ]*$",
+]
+
+_NON_CHAT_KEYWORDS = (
+    "制度", "流程", "报销", "请假", "政策", "规范", "文档",
+    "数据", "表格", "图表", "分析", "统计", "趋势", "上传文件",
+    "csv", "excel", "xlsx", "数据库", "知识库",
+)
+
+_KB_SIGNAL_KEYWORDS = (
+    "制度", "流程", "规则", "政策", "规范", "文档", "知识库",
+    "口径", "阈值", "标准", "要求", "报销", "请假", "考勤", "审批",
+)
+
+_DATA_SIGNAL_KEYWORDS = (
+    "数据", "表格", "图表", "分析", "统计", "趋势", "对比", "检查",
+    "识别", "筛选", "异常", "波动", "超标", "明细", "csv", "excel", "xlsx",
+)
+
+_KB_THEN_DATA_HINTS = (
+    "按照", "按", "根据", "结合", "参照", "对照", "依照", "口径",
+)
+
+_DATA_THEN_KB_HINTS = (
+    "是否符合", "是否合规", "哪些异常", "哪些不符合", "哪些违规",
+)
+
+
+def _strip_context_prefix(query: str) -> str:
+    return re.sub(r"^\[上下文:[^\]]+\]\s*", "", query).strip()
+
+
+def looks_like_simple_chat_query(query: str) -> bool:
+    """快速识别显而易见的纯聊天请求，避免所有请求都走模型分类。"""
+    normalized = _strip_context_prefix(query).strip().lower()
+    if not normalized:
+        return False
+    if any(keyword in normalized for keyword in _NON_CHAT_KEYWORDS):
+        return False
+    return any(re.match(pattern, normalized, re.IGNORECASE) for pattern in _CHAT_PATTERNS)
+
+
+def _infer_capability_signals(
+    query: str,
+    primary: str,
+    domain: Optional[str] = None,
+    logic: Optional[str] = None,
+    fast_path_chat: bool = False,
+) -> dict:
+    """
+    为主意图补充能力信号。
+
+    这里刻意保持为轻量启发式，不引入第二次模型调用：
+    - primary 仍是系统的一级标签
+    - needs_kb / needs_data 用于表达能力组合
+    - mix_mode 只在明显混合问题时给出建议顺序
+    """
+    normalized = _strip_context_prefix(query).lower()
+    has_kb_signal = any(keyword in normalized for keyword in _KB_SIGNAL_KEYWORDS)
+    has_data_signal = any(keyword in normalized for keyword in _DATA_SIGNAL_KEYWORDS)
+
+    if primary == "CHAT":
+        return {
+            "needs_kb": False,
+            "needs_data": False,
+            "mix_mode": None,
+            "confidence": 0.98 if fast_path_chat else 0.78,
+            "route_reason": "simple_chat_fast_path" if fast_path_chat else "model_primary_chat",
+        }
+
+    needs_kb = primary == "RAG"
+    needs_data = primary == "DATA"
+    route_reason = "model_primary_rag" if primary == "RAG" else "model_primary_data"
+    confidence = 0.84 if primary == "RAG" else 0.82
+    mix_mode: Optional[str] = None
+
+    # 明显同时提到了制度/规则与分析/检查/异常等数据任务，提升为混合能力。
+    if has_kb_signal and has_data_signal:
+        needs_kb = True
+        needs_data = True
+        confidence = max(confidence, 0.9)
+        if any(hint in normalized for hint in _DATA_THEN_KB_HINTS):
+            mix_mode = "data_then_kb"
+            route_reason = "query_requests_data_first_then_policy_check"
+        elif any(hint in normalized for hint in _KB_THEN_DATA_HINTS):
+            mix_mode = "kb_then_data"
+            route_reason = "query_requests_policy_guided_analysis"
+        else:
+            mix_mode = "agent_decides"
+            route_reason = "query_has_policy_and_data_signals"
+    elif primary == "RAG" and has_data_signal:
+        # 模型给了 RAG，但 query 中存在明确数据执行词，保留知识库主路由，同时暴露数据能力。
+        needs_data = True
+        mix_mode = "kb_then_data"
+        confidence = max(confidence, 0.76)
+        route_reason = "rag_primary_with_data_followup_signal"
+    elif primary == "DATA" and has_kb_signal:
+        # 模型给了 DATA，但 query 中同时带规则/制度词，按混合场景处理更稳。
+        needs_kb = True
+        mix_mode = "kb_then_data"
+        confidence = max(confidence, 0.76)
+        route_reason = "data_primary_with_policy_signal"
+
+    # domain / logic 本身也增强数据能力判断。
+    if primary == "DATA" or domain or logic:
+        needs_data = True
+
+    return {
+        "needs_kb": needs_kb,
+        "needs_data": needs_data,
+        "mix_mode": mix_mode,
+        "confidence": confidence,
+        "route_reason": route_reason,
+    }
 
 
 def classify_query(user_query: str) -> IntentResult:
@@ -195,6 +328,21 @@ def classify_query(user_query: str) -> IntentResult:
         Exception: API 调用失败时抛出
     """
     try:
+        if looks_like_simple_chat_query(user_query):
+            result = IntentResult(
+                primary="CHAT",
+                domain=None,
+                logic=None,
+                **_infer_capability_signals(
+                    user_query,
+                    primary="CHAT",
+                    fast_path_chat=True,
+                ),
+            )
+            logger.info("[Router] 命中纯聊天快速路径")
+            return result
+
+        client = _get_client()
         response = client.chat.completions.create(
             model="deepseek-chat",
             messages=[
@@ -216,39 +364,59 @@ def classify_query(user_query: str) -> IntentResult:
         data = json.loads(match.group())
 
         primary = data.get("primary", "DATA").upper()
-        if primary not in ("RAG", "DATA"):
+        if primary not in ("CHAT", "RAG", "DATA"):
             logger.warning(f"[Router] 无效的 primary 值 '{primary}'，回退到 DATA")
             primary = "DATA"
 
         raw_domain = data.get("domain")
         domain = None
-        if raw_domain:
+        if raw_domain and primary == "DATA":
             raw_domain = raw_domain.upper()
             if raw_domain in Domain._value2member_map_:
                 domain = raw_domain
 
         raw_logic = data.get("logic")
         logic = None
-        if raw_logic:
+        if raw_logic and primary == "DATA":
             raw_logic = raw_logic.upper()
             if raw_logic in LogicPattern._value2member_map_:
                 logic = raw_logic
 
-        result = IntentResult(primary=primary, domain=domain, logic=logic)
+        result = IntentResult(
+            primary=primary,
+            domain=domain,
+            logic=logic,
+            **_infer_capability_signals(
+                user_query,
+                primary=primary,
+                domain=domain,
+                logic=logic,
+            ),
+        )
         logger.info(f"[Router] 分类结果: primary={primary}, domain={domain}, logic={logic}")
         return result
 
     except Exception as e:
         logger.error(f"[Router] 分类失败，回退到 DATA: {e}")
         # 降级：保证系统不崩溃
-        return IntentResult(primary="DATA", domain=None, logic=None)
+        return IntentResult(
+            primary="DATA",
+            domain=None,
+            logic=None,
+            **_infer_capability_signals(
+                user_query,
+                primary="DATA",
+                domain=None,
+                logic=None,
+            ),
+        )
 
 
 # ─── 向后兼容包装 ──────────────────────────────────────────────────────────────
 
 def get_intent(user_query: str) -> str:
     """
-    向后兼容接口，仅返回 'RAG' 或 'DATA'。
+    向后兼容接口，仅返回主意图。
 
     新代码请改用 classify_query()。
     """
@@ -263,9 +431,14 @@ def route_query(user_query: str) -> dict:
 
         {
             "query"  : str,
-            "primary": "RAG" | "DATA",
+            "primary": "CHAT" | "RAG" | "DATA",
             "domain" : str | None,
             "logic"  : str | None,
+            "needs_kb": bool,
+            "needs_data": bool,
+            "mix_mode": str | None,
+            "confidence": float,
+            "route_reason": str,
             "handler": str,
             "domain_context": str,
             "logic_context" : str,
@@ -278,7 +451,16 @@ def route_query(user_query: str) -> dict:
         "primary":        result.primary,
         "domain":         result.domain,
         "logic":          result.logic,
-        "handler":        "RAG Handler" if result.primary == "RAG" else "DATA Handler",
+        "needs_kb":       result.needs_kb,
+        "needs_data":     result.needs_data,
+        "mix_mode":       result.mix_mode,
+        "confidence":     result.confidence,
+        "route_reason":   result.route_reason,
+        "handler":        (
+            "CHAT Handler" if result.primary == "CHAT"
+            else "RAG Handler" if result.primary == "RAG"
+            else "DATA Handler"
+        ),
         "domain_context": result.domain_context,
         "logic_context":  result.logic_context,
     }

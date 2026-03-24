@@ -34,7 +34,7 @@ export function ChatPanel({ streaming, onRetry }: ChatPanelProps) {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages.length, streaming?.content])
 
-  if (isLoading) return <MessageSkeleton />
+  if (isLoading && messages.length === 0 && !streaming) return <MessageSkeleton />
 
   if (!activeSessionId) {
     return (

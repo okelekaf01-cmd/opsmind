@@ -6,6 +6,7 @@ interface IntentBadgeProps {
 
 // 低饱和度圆点颜色（仅视觉提示，不喧宾夺主）
 const DOT_COLOR: Record<string, string> = {
+  CHAT: '#7a5a2e',   // 温暖棕金
   DATA: '#7c6fa0',   // 低饱和紫
   RAG:  '#3d7a65',   // 低饱和绿
 }

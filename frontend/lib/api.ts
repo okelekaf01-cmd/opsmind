@@ -13,13 +13,18 @@ import type {
   TableMeltConfig,
 } from '@/types'
 
-const BASE = ''   // next.config.ts 的 rewrite 已将 /api/* 代理到 FastAPI
+export const API_BASE =
+  process.env.NEXT_PUBLIC_API_BASE?.replace(/\/$/, '') || 'http://127.0.0.1:8000'
+
+export function resolveApiUrl(path: string): string {
+  return `${API_BASE}${path.startsWith('/') ? path : `/${path}`}`
+}
 
 async function request<T>(
   path: string,
   init?: RequestInit,
 ): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, {
+  const res = await fetch(resolveApiUrl(path), {
     headers: { 'Content-Type': 'application/json', ...init?.headers },
     ...init,
   })
@@ -64,6 +69,10 @@ export async function getMessages(sessionId: string): Promise<HistoryResponse> {
   return request(`/api/sessions/${sessionId}/messages`)
 }
 
+export async function clearSessionMessages(sessionId: string): Promise<void> {
+  await request(`/api/sessions/${sessionId}/messages`, { method: 'DELETE' })
+}
+
 // ── 文件管理 ──────────────────────────────────────────────────
 
 export async function getFileInfo(sessionId: string): Promise<UploadResponse> {
@@ -93,8 +102,9 @@ export async function updateChartsPath(path: string): Promise<{ success: boolean
   })
 }
 
-export async function getStatus(): Promise<SystemStatus> {
-  return request('/api/status')
+export async function getStatus(sessionId?: string | null): Promise<SystemStatus> {
+  const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ''
+  return request(`/api/status${query}`)
 }
 
 // ── 文件上传 ──────────────────────────────────────────────────
@@ -107,7 +117,7 @@ export async function uploadFile(
   form.append('file', file)
   form.append('session_id', sessionId)
 
-  const res = await fetch('/api/files/upload', {
+  const res = await fetch(resolveApiUrl('/api/files/upload'), {
     method: 'POST',
     body: form,
     // 不设 Content-Type，让浏览器自动写入 multipart boundary

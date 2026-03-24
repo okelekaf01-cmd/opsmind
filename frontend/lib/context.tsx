@@ -16,6 +16,7 @@ interface ChatState {
   activeSessionId: string | null
   messages:        Record<string, Message[]>   // sessionId → messages
   isStreaming:     boolean
+  uploadedFiles:   Record<string, FileInfo>
   uploadedFile:    FileInfo | null
 }
 
@@ -31,14 +32,24 @@ type Action =
   | { type: 'ADD_MESSAGE';        message: Message }
   | { type: 'UPDATE_MESSAGE';     id: string; patch: Partial<Message> }
   | { type: 'SET_STREAMING';      isStreaming: boolean }
-  | { type: 'SET_UPLOADED_FILE';  file: FileInfo | null }
+  | { type: 'SET_UPLOADED_FILE';  file: FileInfo }
+  | { type: 'CLEAR_UPLOADED_FILE'; sessionId: string }
 
 const initialState: ChatState = {
   sessions:        [],
   activeSessionId: null,
   messages:        {},
   isStreaming:     false,
+  uploadedFiles:   {},
   uploadedFile:    null,
+}
+
+function getActiveUploadedFile(
+  uploadedFiles: Record<string, FileInfo>,
+  activeSessionId: string | null,
+): FileInfo | null {
+  if (!activeSessionId) return null
+  return uploadedFiles[activeSessionId] ?? null
 }
 
 // ── Reducer ───────────────────────────────────────────────────
@@ -47,7 +58,13 @@ function reducer(state: ChatState, action: Action): ChatState {
   switch (action.type) {
 
     case 'SET_SESSIONS':
-      return { ...state, sessions: action.sessions }
+      return {
+        ...state,
+        sessions: action.sessions.map(session => ({
+          ...session,
+          has_file: session.has_file || !!state.uploadedFiles[session.id],
+        })),
+      }
 
     case 'ADD_SESSION':
       return { ...state, sessions: [action.session, ...state.sessions] }
@@ -55,12 +72,21 @@ function reducer(state: ChatState, action: Action): ChatState {
     case 'DELETE_SESSION': {
       const sessions = state.sessions.filter(s => s.id !== action.id)
       const messages = { ...state.messages }
+      const uploadedFiles = { ...state.uploadedFiles }
       delete messages[action.id]
+      delete uploadedFiles[action.id]
       const activeSessionId =
         state.activeSessionId === action.id
           ? (sessions[0]?.id ?? null)
           : state.activeSessionId
-      return { ...state, sessions, messages, activeSessionId }
+      return {
+        ...state,
+        sessions,
+        messages,
+        uploadedFiles,
+        activeSessionId,
+        uploadedFile: getActiveUploadedFile(uploadedFiles, activeSessionId),
+      }
     }
 
     case 'RENAME_SESSION':
@@ -72,7 +98,11 @@ function reducer(state: ChatState, action: Action): ChatState {
       }
 
     case 'SET_ACTIVE_SESSION':
-      return { ...state, activeSessionId: action.id }
+      return {
+        ...state,
+        activeSessionId: action.id,
+        uploadedFile: getActiveUploadedFile(state.uploadedFiles, action.id),
+      }
 
     case 'SET_MESSAGES':
       return {
@@ -103,7 +133,34 @@ function reducer(state: ChatState, action: Action): ChatState {
       return { ...state, isStreaming: action.isStreaming }
 
     case 'SET_UPLOADED_FILE':
-      return { ...state, uploadedFile: action.file }
+      return {
+        ...state,
+        uploadedFiles: {
+          ...state.uploadedFiles,
+          [action.file.sessionId]: action.file,
+        },
+        uploadedFile:
+          state.activeSessionId === action.file.sessionId ? action.file : state.uploadedFile,
+        sessions: state.sessions.map(session =>
+          session.id === action.file.sessionId ? { ...session, has_file: true } : session
+        ),
+      }
+
+    case 'CLEAR_UPLOADED_FILE': {
+      const uploadedFiles = { ...state.uploadedFiles }
+      delete uploadedFiles[action.sessionId]
+      return {
+        ...state,
+        uploadedFiles,
+        uploadedFile:
+          state.activeSessionId === action.sessionId
+            ? null
+            : getActiveUploadedFile(uploadedFiles, state.activeSessionId),
+        sessions: state.sessions.map(session =>
+          session.id === action.sessionId ? { ...session, has_file: false } : session
+        ),
+      }
+    }
 
     default:
       return state
@@ -144,6 +201,13 @@ export function useMessages(sessionId: string): Message[] {
 export function useActiveSession(): Session | null {
   const { state } = useAppContext()
   return state.sessions.find(s => s.id === state.activeSessionId) ?? null
+}
+
+export function useUploadedFile(sessionId?: string | null): FileInfo | null {
+  const { state } = useAppContext()
+  const targetSessionId = sessionId ?? state.activeSessionId
+  if (!targetSessionId) return null
+  return state.uploadedFiles[targetSessionId] ?? null
 }
 
 export type { Action, ChatState }

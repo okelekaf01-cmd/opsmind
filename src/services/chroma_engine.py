@@ -10,6 +10,8 @@ embedding_mode:
 """
 
 import os
+import json
+import sqlite3
 import logging
 from typing import Dict, List, Optional, Any
 
@@ -19,6 +21,104 @@ from dotenv import load_dotenv
 load_dotenv()
 
 logger = logging.getLogger(__name__)
+
+
+def build_collection_config_json(space: str = "cosine") -> str:
+    """构造兼容 chromadb 0.6.x 的 typed collection config JSON。"""
+    from chromadb.api.configuration import (
+        CollectionConfigurationInternal,
+        ConfigurationParameter,
+        HNSWConfigurationInternal,
+    )
+
+    hnsw_config = HNSWConfigurationInternal.from_legacy_params({
+        "hnsw:space": space or "cosine"
+    })
+    collection_config = CollectionConfigurationInternal(
+        parameters=[
+            ConfigurationParameter(
+                name="hnsw_configuration",
+                value=hnsw_config,
+            )
+        ]
+    )
+    return collection_config.to_json_str()
+
+
+def _needs_collection_config_repair(config_json_str: Optional[str]) -> bool:
+    """判断持久化的 collection config 是否缺少 typed 配置。"""
+    if not config_json_str or not config_json_str.strip():
+        return True
+    try:
+        data = json.loads(config_json_str)
+    except json.JSONDecodeError:
+        return True
+    return not isinstance(data, dict) or data.get("_type") != "CollectionConfigurationInternal"
+
+
+def repair_legacy_chroma_configs(persist_path: str) -> int:
+    """
+    修复旧版 Chroma 持久化里缺失 `_type` 的 collection config。
+
+    旧数据常见为 `{}`，在 chromadb 0.6.x 读取时会触发 KeyError('_type')。
+    """
+    sqlite_path = os.path.join(persist_path, "chroma.sqlite3")
+    if not os.path.exists(sqlite_path):
+        return 0
+
+    conn = sqlite3.connect(sqlite_path)
+    repaired = 0
+    try:
+        cur = conn.cursor()
+        tables = {
+            row[0] for row in cur.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        if "collections" not in tables:
+            return 0
+
+        collection_columns = {
+            row[1] for row in cur.execute("PRAGMA table_info(collections)").fetchall()
+        }
+        if not {"id", "config_json_str"}.issubset(collection_columns):
+            return 0
+
+        has_metadata_table = "collection_metadata" in tables
+        rows = cur.execute("SELECT id, config_json_str FROM collections").fetchall()
+
+        for collection_id, config_json_str in rows:
+            if not _needs_collection_config_repair(config_json_str):
+                continue
+
+            space = "cosine"
+            if has_metadata_table:
+                metadata_row = cur.execute(
+                    """
+                    SELECT str_value
+                    FROM collection_metadata
+                    WHERE collection_id = ? AND key = 'hnsw:space'
+                    """,
+                    (collection_id,),
+                ).fetchone()
+                if metadata_row and metadata_row[0]:
+                    space = metadata_row[0]
+
+            cur.execute(
+                "UPDATE collections SET config_json_str = ? WHERE id = ?",
+                (build_collection_config_json(space), collection_id),
+            )
+            repaired += 1
+
+        if repaired:
+            conn.commit()
+            logger.warning(
+                "检测到并修复了 %s 个旧版 Chroma collection 配置",
+                repaired,
+            )
+        return repaired
+    finally:
+        conn.close()
 
 
 class ChromaKBEngine:
@@ -83,6 +183,7 @@ class ChromaKBEngine:
 
         # ── Chroma 集合 ─────────────────────────────────────────────────────────
         os.makedirs(self.persist_path, exist_ok=True)
+        repair_legacy_chroma_configs(self.persist_path)
         self.chroma_client = chromadb.PersistentClient(path=self.persist_path)
         self.collection = self.chroma_client.get_or_create_collection(
             name=self.collection_name,

@@ -5,11 +5,18 @@ import { useRef, useState } from 'react'
 interface MessageInputProps {
   isStreaming: boolean
   disabled:    boolean
+  disabledReason?: string
   onSend:      (query: string) => void
   onStop:      () => void
 }
 
-export function MessageInput({ isStreaming, disabled, onSend, onStop }: MessageInputProps) {
+export function MessageInput({
+  isStreaming,
+  disabled,
+  disabledReason,
+  onSend,
+  onStop,
+}: MessageInputProps) {
   const [value, setValue] = useState('')
   const textareaRef       = useRef<HTMLTextAreaElement>(null)
 
@@ -38,7 +45,7 @@ export function MessageInput({ isStreaming, disabled, onSend, onStop }: MessageI
   }
 
   const placeholder = disabled
-    ? '请先选择或新建一个对话'
+    ? (disabledReason ?? '请先选择或新建一个对话')
     : isStreaming
     ? '正在思考中...'
     : '向 OpsMind 提问…'

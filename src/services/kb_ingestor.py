@@ -17,6 +17,7 @@
 """
 
 import os
+import hashlib
 import logging
 from typing import List, Optional
 from pathlib import Path
@@ -88,7 +89,7 @@ class KBIngestor:
             {"source": source, "file": file_path, "chunk_index": i}
             for i in range(len(chunks))
         ]
-        ids = [f"{source}_chunk_{i}" for i in range(len(chunks))]
+        ids = self._build_chunk_ids(file_path, len(chunks))
 
         count = self.engine.add_documents(chunks, metadatas, ids)
         logger.info(f"[{source}] 入库完成：{count} 块")
@@ -139,6 +140,18 @@ class KBIngestor:
                 break
             start += self.chunk_size - self.overlap
         return chunks
+
+    def _build_chunk_ids(self, file_path: str, chunk_count: int) -> List[str]:
+        """
+        为文档块生成稳定且不依赖 basename 的唯一 ID。
+
+        仅使用文件 basename 会导致不同目录下的同名文件产生重复 chunk ID，
+        在向量库中被视为同一文档块而写入失败。这里改为基于规范化绝对路径做哈希，
+        既能避免跨目录冲突，又保持同一文件的 ID 稳定。
+        """
+        normalized_path = os.path.normcase(os.path.abspath(file_path))
+        file_hash = hashlib.sha1(normalized_path.encode("utf-8")).hexdigest()[:12]
+        return [f"doc_{file_hash}_chunk_{i}" for i in range(chunk_count)]
 
     def _read_file(self, path: str, suffix: str) -> str:
         if suffix in (".txt", ".md"):

@@ -35,6 +35,8 @@ function Dot({ color }: DotProps) {
 
 export function StatusBar() {
   const { state } = useAppContext()
+  const activeUploadedFile =
+    state.activeSessionId ? state.uploadedFiles[state.activeSessionId] ?? null : null
   const [status, setStatus] = useState<SystemStatus | null>(null)
   const [error,  setError]  = useState(false)
 
@@ -43,7 +45,7 @@ export function StatusBar() {
     async function poll() {
       if (!state.activeSessionId) return
       try {
-        const s = await getStatus()
+        const s = await getStatus(state.activeSessionId)
         if (!cancelled) { setStatus(s); setError(false) }
       } catch {
         if (!cancelled) setError(true)
@@ -55,7 +57,7 @@ export function StatusBar() {
   }, [state.activeSessionId])
 
   const kbOk   = !error
-  const fileOk = status?.has_file || !!state.uploadedFile
+  const fileOk = status?.has_file || !!activeUploadedFile
 
   return (
     <div style={{
@@ -75,7 +77,7 @@ export function StatusBar() {
       <StatusItem
         dot={fileOk ? 'var(--success)' : 'var(--text-subtle)'}
         label="数据"
-        value={fileLabel(status, state.uploadedFile)}
+        value={fileLabel(status, activeUploadedFile)}
       />
     </div>
   )

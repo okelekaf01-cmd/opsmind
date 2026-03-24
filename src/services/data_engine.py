@@ -12,6 +12,10 @@ from typing import Union, Any, Dict, Optional, List
 from datetime import datetime
 import numpy as np
 import pandas as pd
+import matplotlib
+# Force a headless backend so chart rendering in worker threads on macOS
+# doesn't try to touch AppKit and crash the whole API process.
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import seaborn as sns
 from openai import OpenAI
@@ -175,10 +179,35 @@ class DataAnalysisEngine:
         except Exception as e:
             logger.error(f"创建数据摘要失败: {str(e)}")
             raise
+
+    def _build_business_context_block(
+        self,
+        business_context: Optional[str],
+        heading: str = "业务上下文",
+        max_chars: int = 1200,
+    ) -> str:
+        """
+        将外部传入的业务规则/知识库摘要整理成可注入 prompt 的文本块。
+
+        该上下文通常来自混合场景中的知识库结果，用来帮助图表规划、
+        列映射和最终洞察更贴近企业制度、口径或阈值约束。
+        """
+        if business_context is None:
+            return ""
+
+        text = str(business_context).strip()
+        if not text:
+            return ""
+
+        if len(text) > max_chars:
+            text = text[:max_chars] + "…（上下文已截断）"
+
+        return f"\n【{heading}】\n{text}\n"
     
     def _determine_chart_types(self, query: str, df: pd.DataFrame,
                                domain: Optional[str] = None,
-                               logic: Optional[str] = None) -> List[str]:
+                               logic: Optional[str] = None,
+                               business_context: Optional[str] = None) -> List[str]:
         """
         使用 LLM 智能判断需要生成什么类型的图表
 
@@ -250,8 +279,12 @@ class DataAnalysisEngine:
             from src.router import DOMAIN_CONTEXT, LOGIC_CONTEXT
             domain_hint = f"\n【业务领域背景】\n{DOMAIN_CONTEXT[domain]}" if domain and domain in DOMAIN_CONTEXT else ""
             logic_hint  = f"\n【分析逻辑导向】\n{LOGIC_CONTEXT[logic]}" if logic and logic in LOGIC_CONTEXT else ""
+            business_hint = self._build_business_context_block(
+                business_context,
+                heading="业务规则与口径上下文",
+            )
 
-            prompt = f"""你是一个数据可视化专家。根据用户的问题和数据特征，判断需要生成哪些图表类型（列映射配置由独立的配置步骤完成）。{domain_hint}{logic_hint}
+            prompt = f"""你是一个数据可视化专家。根据用户的问题和数据特征，判断需要生成哪些图表类型（列映射配置由独立的配置步骤完成）。{domain_hint}{logic_hint}{business_hint}
 
 【用户问题】
 {query}
@@ -353,7 +386,8 @@ class DataAnalysisEngine:
                                 chart_types: List[str],
                                 binned_columns: Optional[List[str]] = None,
                                 domain: Optional[str] = None,
-                                logic: Optional[str] = None) -> Dict[str, Any]:
+                                logic: Optional[str] = None,
+                                business_context: Optional[str] = None) -> Dict[str, Any]:
         """
         使用 LLM 为已确定的图表类型生成精确的列映射配置，并保存为 JSON 配置文件。
 
@@ -499,9 +533,13 @@ class DataAnalysisEngine:
                 logic_hint = f"\n【分析逻辑导向】\n{LOGIC_CONTEXT[logic]}"
         except Exception:
             pass
+        business_hint = self._build_business_context_block(
+            business_context,
+            heading="业务规则与口径上下文",
+        )
 
         # ── 5. 构建 Prompt ────────────────────────────────────────────────────
-        prompt = f"""你是数据可视化配置专家。根据下方数据详情与各图表字段规范，为每个图表生成精确的列映射配置。{domain_hint}{logic_hint}
+        prompt = f"""你是数据可视化配置专家。根据下方数据详情与各图表字段规范，为每个图表生成精确的列映射配置。{domain_hint}{logic_hint}{business_hint}
 
 【用户问题】
 {query}
@@ -2886,7 +2924,8 @@ class DataAnalysisEngine:
                                   cleaning_report: Optional[Dict] = None,
                                   column_mappings: Optional[Dict[str, Any]] = None,
                                   render_errors: Optional[List[str]] = None,
-                                  table_dfs: Optional[Dict[str, Any]] = None) -> str:
+                                  table_dfs: Optional[Dict[str, Any]] = None,
+                                  business_context: Optional[str] = None) -> str:
         """
         根据生成的图表和表格，让 LLM 进行最终分析。
 
@@ -3002,6 +3041,10 @@ class DataAnalysisEngine:
                 "\n【数据清洗操作】\n" + "\n".join(cleaning_summary_lines)
                 if cleaning_summary_lines else ""
             )
+            business_context_section = self._build_business_context_block(
+                business_context,
+                heading="业务规则与口径上下文",
+            )
 
             # ── 4. 组装 Prompt ────────────────────────────────────────────────
             analysis_prompt = f"""你是一个专业的数据分析师。系统已根据用户问题生成了图表和表格，现在请你完成两项任务：
@@ -3013,6 +3056,7 @@ class DataAnalysisEngine:
 【用户问题】
 {query}
 
+{business_context_section}
 【数据基本信息】
 - 行数: {data_summary['rows']}，列数: {data_summary['columns']}
 - 列名: {', '.join(data_summary['column_names'])}
@@ -3119,7 +3163,8 @@ class DataAnalysisEngine:
 
     def plan_analysis(self, file_path: str, query: str,
                       domain: Optional[str] = None,
-                      logic: Optional[str] = None) -> Dict[str, Any]:
+                      logic: Optional[str] = None,
+                      business_context: Optional[str] = None) -> Dict[str, Any]:
         """
         分析规划阶段（Plan A 第一步）
 
@@ -3158,7 +3203,11 @@ class DataAnalysisEngine:
             }
         """
         try:
-            logger.info(f"[plan_analysis] 开始规划，query={query}, domain={domain}, logic={logic}")
+            has_business_context = bool(str(business_context).strip()) if business_context is not None else False
+            logger.info(
+                f"[plan_analysis] 开始规划，query={query}, domain={domain}, "
+                f"logic={logic}, has_business_context={has_business_context}"
+            )
 
             # 1. 加载 + 预处理
             df = self.load_data(file_path)
@@ -3181,7 +3230,13 @@ class DataAnalysisEngine:
                 }
 
             # 2. 确定图表类型（LLM call 1）
-            chart_result = self._determine_chart_types(query, df, domain=domain, logic=logic)
+            chart_result = self._determine_chart_types(
+                query,
+                df,
+                domain=domain,
+                logic=logic,
+                business_context=business_context,
+            )
             chart_types = chart_result.get("chart_types", [])
             binned_columns = chart_result.get("binned_columns", [])
 
@@ -3193,7 +3248,13 @@ class DataAnalysisEngine:
 
             # 3. 生成图表列映射配置（LLM call 2，含重试）
             chart_config_result = self._generate_chart_config(
-                query, df, chart_types, binned_columns, domain=domain, logic=logic
+                query,
+                df,
+                chart_types,
+                binned_columns,
+                domain=domain,
+                logic=logic,
+                business_context=business_context,
             )
             column_mappings = chart_config_result.get("column_mappings", {})
 
@@ -3252,7 +3313,8 @@ class DataAnalysisEngine:
                          chart_plan: Dict[str, Any],
                          table_plan: Dict[str, Any],
                          domain: Optional[str] = None,
-                         logic: Optional[str] = None) -> Dict[str, Any]:
+                         logic: Optional[str] = None,
+                         business_context: Optional[str] = None) -> Dict[str, Any]:
         """
         分析执行阶段（Plan A 第二步）
 
@@ -3272,7 +3334,11 @@ class DataAnalysisEngine:
             与 analyze() 相同结构的结果字典
         """
         try:
-            logger.info(f"[execute_analysis] 开始执行，query={query}")
+            has_business_context = bool(str(business_context).strip()) if business_context is not None else False
+            logger.info(
+                f"[execute_analysis] 开始执行，query={query}, "
+                f"has_business_context={has_business_context}"
+            )
 
             # 重新加载 + 预处理（成本低，避免跨调用传递 DataFrame）
             df = self.load_data(file_path)
@@ -3356,15 +3422,21 @@ class DataAnalysisEngine:
                 column_mappings=column_mappings,
                 render_errors=render_errors,
                 table_dfs=table_dfs,
+                business_context=business_context,
             )
 
             # 洞察生成失败时回退
             if not result_text:
+                business_hint = self._build_business_context_block(
+                    business_context,
+                    heading="业务规则与口径上下文",
+                )
                 response = self.client.chat.completions.create(
                     model="deepseek-chat",
                     messages=[
                         {"role": "system", "content": "你是一个专业的数据分析师，能够深入分析数据并提供有价值的见解。"},
                         {"role": "user", "content": (
+                            f"{business_hint}"
                             f"数据概况：{data_summary['rows']}行×{data_summary['columns']}列，"
                             f"列名：{', '.join(data_summary['column_names'])}\n"
                             f"用户问题：{query}\n请提供详细的分析结果，包括关键发现和建议。"
@@ -3403,6 +3475,7 @@ class DataAnalysisEngine:
                 "cleaning_report": cleaning_report,
                 "domain": domain,
                 "logic": logic,
+                "business_context": business_context,
             }
 
         except Exception as e:
@@ -3417,7 +3490,8 @@ class DataAnalysisEngine:
 
     def analyze(self, file_path: str, query: str,
                 domain: Optional[str] = None,
-                logic: Optional[str] = None) -> Dict[str, Any]:
+                logic: Optional[str] = None,
+                business_context: Optional[str] = None) -> Dict[str, Any]:
         """
         执行数据分析（向后兼容接口）
 
@@ -3434,9 +3508,19 @@ class DataAnalysisEngine:
             包含分析结果的字典
         """
         try:
-            logger.info(f"开始分析，查询: {query}, domain={domain}, logic={logic}")
+            has_business_context = bool(str(business_context).strip()) if business_context is not None else False
+            logger.info(
+                f"开始分析，查询: {query}, domain={domain}, logic={logic}, "
+                f"has_business_context={has_business_context}"
+            )
 
-            plan = self.plan_analysis(file_path, query, domain=domain, logic=logic)
+            plan = self.plan_analysis(
+                file_path,
+                query,
+                domain=domain,
+                logic=logic,
+                business_context=business_context,
+            )
 
             if not plan.get("success"):
                 return {
@@ -3456,6 +3540,7 @@ class DataAnalysisEngine:
                 table_plan=plan["table_plan"],
                 domain=domain,
                 logic=logic,
+                business_context=business_context,
             )
 
         except Exception as e:

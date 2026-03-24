@@ -3,7 +3,7 @@
 // ─────────────────────────────────────────────────────────────
 
 export type MessageRole = 'user' | 'assistant' | 'info' | 'error'
-export type IntentType  = 'RAG' | 'DATA' | 'MIXED'
+export type IntentType  = 'CHAT' | 'RAG' | 'DATA' | 'MIXED'
 
 // ── 会话 ──────────────────────────────────────────────────────
 

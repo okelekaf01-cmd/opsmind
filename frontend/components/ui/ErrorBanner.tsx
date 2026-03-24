@@ -2,9 +2,10 @@
 
 interface ErrorBannerProps {
   onRetry: () => void
+  message?: string
 }
 
-export function ErrorBanner({ onRetry }: ErrorBannerProps) {
+export function ErrorBanner({ onRetry, message }: ErrorBannerProps) {
   return (
     <div
       role="alert"
@@ -22,7 +23,7 @@ export function ErrorBanner({ onRetry }: ErrorBannerProps) {
       }}
     >
       <span style={{ flexShrink: 0 }}>⚠</span>
-      <span style={{ flex: 1 }}>连接中断，内容可能不完整</span>
+      <span style={{ flex: 1 }}>{message || '连接中断，内容可能不完整'}</span>
       <button
         onClick={onRetry}
         style={{

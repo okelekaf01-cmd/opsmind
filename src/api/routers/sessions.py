@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from src.api.deps import get_opsmind_core
 from src.api.schemas import (
+    ClearSessionMessagesResponse,
     ClearFileResponse,
     CreateSessionRequest,
     CreateSessionResponse,
@@ -20,6 +21,11 @@ from src.api.schemas import (
     TableConfigRequest,
 )
 from src.main_workflow import OpsMindCore
+from src.utils.chat_assets import (
+    normalize_chart_items,
+    normalize_table_items,
+    normalize_tool_items,
+)
 
 router = APIRouter()
 
@@ -67,8 +73,29 @@ def get_messages(
     raw = core.context_manager.get_messages(session_id)
     if raw is None:
         raise HTTPException(status_code=404, detail="会话不存在")
-    messages = [MessageItem(**m) for m in raw]
+    messages = []
+    for message in raw:
+        metadata = message.get("metadata") or {}
+        messages.append(MessageItem(
+            **message,
+            logic=metadata.get("logic"),
+            domain=metadata.get("domain"),
+            charts=normalize_chart_items(metadata.get("charts")),
+            tables=normalize_table_items(metadata.get("tables")),
+            tools=normalize_tool_items(metadata.get("tools"), metadata.get("tool_calls")),
+        ))
     return MessagesResponse(session_id=session_id, messages=messages)
+
+
+@router.delete("/sessions/{session_id}/messages", response_model=ClearSessionMessagesResponse)
+def clear_session_messages(
+    session_id: str,
+    core: OpsMindCore = Depends(get_opsmind_core),
+):
+    success = core.clear_session(session_id)
+    if not success:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    return ClearSessionMessagesResponse(success=True)
 
 
 @router.delete("/sessions/{session_id}/file", response_model=ClearFileResponse)

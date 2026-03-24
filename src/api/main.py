@@ -10,7 +10,9 @@ OpsMind FastAPI 适配层入口
 # 主动触发一次 chromadb collection 访问，让 hnswlib 先完成 native 初始化。
 import os as _os
 import chromadb as _chromadb
+from src.services.chroma_engine import repair_legacy_chroma_configs as _repair_chroma_configs
 try:
+    _repair_chroma_configs(_os.getenv("CHROMA_PERSIST_PATH", "./data/chroma_db"))
     _chroma_warmup = _chromadb.PersistentClient(
         path=_os.getenv("CHROMA_PERSIST_PATH", "./data/chroma_db")
     )

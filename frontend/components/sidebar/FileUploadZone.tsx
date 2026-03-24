@@ -295,7 +295,7 @@ export function FileUploadZone() {
     } catch {
       // 接口失败也清除前端状态
     } finally {
-      dispatch({ type: 'SET_UPLOADED_FILE', file: null })
+      dispatch({ type: 'CLEAR_UPLOADED_FILE', sessionId: activeSessionId })
       setPreviewOpen(false)
       setStructureDone(false)
       setClearing(false)

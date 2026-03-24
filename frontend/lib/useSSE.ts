@@ -14,12 +14,14 @@ import {
   fetchEventSource,
   type EventSourceMessage,
 } from '@microsoft/fetch-event-source'
-import type { ChartItem, TableItem } from '@/types'
+import type { ChartItem, TableItem, ToolCall } from '@/types'
+import { resolveApiUrl } from '@/lib/api'
 
 // ── 事件类型 ──────────────────────────────────────────────────
 
 export type SSEMessage =
   | { event: 'status';  data: { message: string } }
+  | { event: 'tool';    data: ToolCall }
   | { event: 'intent';  data: { primary: string; logic?: string; domain?: string } }
   | { event: 'token';   data: { content: string } }
   | { event: 'charts';  data: { files: ChartItem[] } }
@@ -42,7 +44,7 @@ export function useSSE() {
     opts:      UseSSEOptions,
     signal:    AbortSignal,
   ): void => {
-    fetchEventSource('/api/chat/stream', {
+    fetchEventSource(resolveApiUrl('/api/chat/stream'), {
       method:  'POST',
       headers: { 'Content-Type': 'application/json' },
       body:    JSON.stringify({ session_id: sessionId, query }),

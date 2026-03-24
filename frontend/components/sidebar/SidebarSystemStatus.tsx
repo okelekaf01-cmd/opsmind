@@ -29,7 +29,7 @@ export function SidebarSystemStatus() {
     let cancelled = false
 
     const fetch_ = () =>
-      getStatus()
+      getStatus(activeSessionId)
         .then(s => { if (!cancelled) setStatus(s) })
         .catch(() => {})
 

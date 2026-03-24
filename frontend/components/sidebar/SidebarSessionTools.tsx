@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { ChevronRight, Trash2, Download, MessagesSquare } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { clearSessionMessages } from '@/lib/api'
 import { useAppContext, useMessages } from '@/lib/context'
 import { cn } from '@/lib/utils'
 
@@ -16,11 +17,17 @@ export function SidebarSessionTools() {
   const [isConfirming, setIsConfirming] = useState(false)
 
   // 清空对话（仅清当前会话消息，不删除会话本身）
-  const handleClear = () => {
+  const handleClear = async () => {
     if (!activeSessionId) return
     if (!isConfirming) {
       setIsConfirming(true)
       setTimeout(() => setIsConfirming(false), 3000)
+      return
+    }
+    try {
+      await clearSessionMessages(activeSessionId)
+    } catch {
+      setIsConfirming(false)
       return
     }
     dispatch({ type: 'SET_MESSAGES', sessionId: activeSessionId, messages: [] })

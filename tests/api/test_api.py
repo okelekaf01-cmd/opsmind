@@ -27,6 +27,19 @@ def _parse_sse_events(response) -> list[str]:
     return events
 
 
+def _collect_sse_messages(response) -> list[tuple[str, str]]:
+    """收集 SSE 的 (event, data) 原始对。"""
+    items: list[tuple[str, str]] = []
+    with response as r:
+        current_event = None
+        for line in r.iter_lines():
+            if line.startswith("event:"):
+                current_event = line.split(":", 1)[1].strip()
+            elif line.startswith("data:") and current_event:
+                items.append((current_event, line.split(":", 1)[1].strip()))
+    return items
+
+
 # ─────────────────────────── 1. 健康检查 ─────────────────────────────────────
 
 def test_health(client):
@@ -35,6 +48,39 @@ def test_health(client):
     body = resp.json()
     assert body["status"] == "ok"
     assert body["version"] == "0.6.0"
+
+
+def test_status_default_session(client, mock_core):
+    resp = client.get("/api/status")
+    assert resp.status_code == 200
+    assert resp.json()["session_id"] == "sess-001"
+    mock_core.get_status.assert_called_once_with(session_id=None)
+
+
+def test_status_specific_session(client, mock_core):
+    mock_core.get_status.return_value = {
+        "state": "idle",
+        "intent": "DATA",
+        "has_file": True,
+        "file_path": "./data/uploads/sess-002_report.csv",
+        "session_id": "sess-002",
+        "session_title": "报表会话",
+        "message_count": 3,
+        "timestamp": "2026-03-22T11:00:00",
+    }
+    resp = client.get("/api/status", params={"session_id": "sess-002"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["session_id"] == "sess-002"
+    assert body["has_file"] is True
+    assert body["message_count"] == 3
+    mock_core.get_status.assert_called_once_with(session_id="sess-002")
+
+
+def test_status_session_not_found(client, mock_core):
+    mock_core.get_status.side_effect = ValueError("会话不存在: no-such-id")
+    resp = client.get("/api/status", params={"session_id": "no-such-id"})
+    assert resp.status_code == 404
 
 
 # ─────────────────────────── 2. 会话管理 ─────────────────────────────────────
@@ -98,13 +144,58 @@ def test_get_messages(client):
     assert resp.status_code == 200
     body = resp.json()
     assert body["session_id"] == "sess-001"
-    assert len(body["messages"]) == 1
+    assert len(body["messages"]) == 2
     assert body["messages"][0]["role"] == "user"
+    assistant = body["messages"][1]
+    assert assistant["role"] == "assistant"
+    assert assistant["logic"] == "TREND"
+    assert assistant["domain"] == "FINANCE"
+    assert assistant["charts"][0]["type"] == "html"
+    assert assistant["tables"][0]["table_type"] == "trend"
+    assert assistant["tools"][0]["name"] == "plan_analysis"
+
+
+def test_get_messages_normalizes_legacy_chart_and_tool_metadata(client, mock_core):
+    mock_core.context_manager.get_messages.return_value = [
+        {
+            "id": 10,
+            "session_id": "sess-001",
+            "role": "assistant",
+            "content": "旧消息",
+            "timestamp": "2026-03-22T10:00:02",
+            "intent": "DATA",
+            "metadata": {
+                "charts": ["chart_20260324_103342_各省份进出口总额趋势.png"],
+                "tables": [],
+                "tool_calls": [{"name": "get_data_info", "status": "success"}],
+            },
+        }
+    ]
+
+    resp = client.get("/api/sessions/sess-001/messages")
+    assert resp.status_code == 200
+    message = resp.json()["messages"][0]
+    assert message["charts"][0]["filename"] == "chart_20260324_103342_各省份进出口总额趋势.png"
+    assert message["charts"][0]["type"] == "png"
+    assert message["tools"][0]["name"] == "get_data_info"
 
 
 def test_get_messages_session_not_found(client, mock_core):
     mock_core.context_manager.get_messages.return_value = None
     resp = client.get("/api/sessions/no-such-id/messages")
+    assert resp.status_code == 404
+
+
+def test_clear_session_messages(client, mock_core):
+    resp = client.delete("/api/sessions/sess-001/messages")
+    assert resp.status_code == 200
+    assert resp.json()["success"] is True
+    mock_core.clear_session.assert_called_once_with("sess-001")
+
+
+def test_clear_session_messages_not_found(client, mock_core):
+    mock_core.clear_session.return_value = False
+    resp = client.delete("/api/sessions/no-such-id/messages")
     assert resp.status_code == 404
 
 
@@ -199,6 +290,81 @@ def test_chat_stream_error_on_exception(client, mock_core):
     )
     events = _parse_sse_events(stream_ctx)
     assert "error" in events, f"缺少 error 事件，实际: {events}"
+
+
+def test_chat_stream_emits_status_and_tool_progress(client, mock_core):
+    def side_effect(query, session_id, status_callback):
+        status_callback("status", {"message": "正在读取数据结构..."})
+        status_callback("tool", {"name": "get_data_info", "status": "running"})
+        status_callback("tool", {"name": "get_data_info", "status": "done"})
+        return {
+            "status": "success",
+            "response": "测试回答内容",
+            "answer": "测试回答内容",
+            "intent": "DATA",
+            "logic": "TREND",
+            "domain": "FINANCE",
+            "chart_files": [],
+            "interactive_charts": {},
+            "tables": [],
+            "table_config_file": None,
+        }
+
+    mock_core.process_query.side_effect = side_effect
+    stream_ctx = client.stream(
+        "POST",
+        "/api/chat/stream",
+        json={"session_id": "sess-001", "query": "分析趋势"},
+    )
+    messages = _collect_sse_messages(stream_ctx)
+    event_names = [event for event, _ in messages]
+
+    assert "status" in event_names, f"缺少 status 事件，实际: {event_names}"
+    assert "tool" in event_names, f"缺少 tool 事件，实际: {event_names}"
+    assert "token" in event_names, f"缺少 token 事件，实际: {event_names}"
+
+    tool_payloads = [
+        json.loads(data)
+        for event, data in messages
+        if event == "tool"
+    ]
+    assert tool_payloads[0]["name"] == "get_data_info"
+    assert tool_payloads[0]["status"] == "running"
+    assert tool_payloads[1]["status"] == "done"
+
+
+def test_chat_stream_skips_token_replay_when_response_already_streamed(client, mock_core):
+    def side_effect(query, session_id, status_callback):
+        status_callback("intent", {"primary": "RAG", "logic": None, "domain": None})
+        status_callback("token", {"content": "测"})
+        status_callback("token", {"content": "试"})
+        return {
+            "status": "success",
+            "response": "测试",
+            "answer": "测试",
+            "intent": "RAG",
+            "logic": None,
+            "domain": None,
+            "chart_files": [],
+            "interactive_charts": {},
+            "tables": [],
+            "table_config_file": None,
+            "response_streamed": True,
+        }
+
+    mock_core.process_query.side_effect = side_effect
+    stream_ctx = client.stream(
+        "POST",
+        "/api/chat/stream",
+        json={"session_id": "sess-001", "query": "你好"},
+    )
+    messages = _collect_sse_messages(stream_ctx)
+    token_payloads = [
+        json.loads(data)["content"]
+        for event, data in messages
+        if event == "token"
+    ]
+    assert token_payloads == ["测", "试"]
 
 
 # ─────────────────────────── 5. 图表静态资源 ─────────────────────────────────

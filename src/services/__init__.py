@@ -5,6 +5,7 @@ Services 模块初始化
 
 from .data_engine import DataAnalysisEngine, analyze_data
 from .chroma_engine import ChromaKBEngine
+from .chat_engine import ChatAssistantEngine
 from .kb_ingestor import KBIngestor
 from .context_manager import ContextManager, SessionContext, get_context_manager
 from .interactive_charts import InteractiveChartGenerator, ChartTheme, create_chart_generator
@@ -14,6 +15,7 @@ __all__ = [
     'DataAnalysisEngine',
     'analyze_data',
     'ChromaKBEngine',
+    'ChatAssistantEngine',
     'KBIngestor',
     'ContextManager',
     'SessionContext',

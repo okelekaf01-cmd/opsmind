@@ -28,7 +28,7 @@ export function SidebarFileSection() {
     } catch {
       // 网络失败也清除本地状态
     } finally {
-      dispatch({ type: 'SET_UPLOADED_FILE', file: null })
+      dispatch({ type: 'CLEAR_UPLOADED_FILE', sessionId: activeSessionId })
       setIsClearing(false)
       setIsPreviewOpen(false)
     }

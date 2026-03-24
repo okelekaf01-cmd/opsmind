@@ -2,7 +2,9 @@
 系统状态路由
 GET /api/status  ← 返回当前会话状态、意图、消息数等
 """
-from fastapi import APIRouter, Depends
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException
 
 from src.api.deps import get_opsmind_core
 from src.api.schemas import StatusResponse
@@ -12,7 +14,10 @@ router = APIRouter()
 
 
 @router.get("/status", response_model=StatusResponse)
-def get_status(core: OpsMindCore = Depends(get_opsmind_core)):
+def get_status(
+    session_id: Optional[str] = None,
+    core: OpsMindCore = Depends(get_opsmind_core),
+):
     """
     获取系统当前状态。
 
@@ -20,5 +25,8 @@ def get_status(core: OpsMindCore = Depends(get_opsmind_core)):
     返回字段：state / intent / has_file / file_path /
               session_id / session_title / message_count / timestamp
     """
-    raw = core.get_status()
+    try:
+        raw = core.get_status(session_id=session_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
     return StatusResponse(**raw)

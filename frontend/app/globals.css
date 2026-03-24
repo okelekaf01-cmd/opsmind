@@ -165,6 +165,11 @@ body {
   50%       { opacity: 0; }
 }
 
+@keyframes pulse-dot {
+  0%, 100% { transform: scale(0.9); opacity: 0.65; }
+  50% { transform: scale(1.15); opacity: 1; }
+}
+
 /* placeholder */
 ::placeholder { color: var(--text-subtle); }
 

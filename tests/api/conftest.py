@@ -30,6 +30,17 @@ def mock_core():
     ]
     core.create_session.return_value = "sess-new"
     core.delete_session.return_value = True
+    core.clear_session.return_value = True
+    core.get_status.return_value = {
+        "state": "idle",
+        "intent": None,
+        "has_file": False,
+        "file_path": None,
+        "session_id": "sess-001",
+        "session_title": "测试会话",
+        "message_count": 1,
+        "timestamp": "2026-03-22T10:00:00",
+    }
 
     # context_manager（历史消息 + 重命名）
     core.context_manager = MagicMock()
@@ -41,6 +52,37 @@ def mock_core():
             "timestamp": "2026-03-22T10:00:00",
             "intent": None,
             "metadata": None,
+            "session_id": "sess-001",
+        },
+        {
+            "id": 2,
+            "role": "assistant",
+            "content": "测试回答内容",
+            "timestamp": "2026-03-22T10:00:01",
+            "intent": "DATA",
+            "metadata": {
+                "logic": "TREND",
+                "domain": "FINANCE",
+                "charts": [
+                    {
+                        "filename": "chart_20260324_line.html",
+                        "url": "/api/charts/chart_20260324_line.html",
+                        "type": "html",
+                        "chart_type": "line",
+                    }
+                ],
+                "tables": [
+                    {
+                        "filename": "table_20260324_0.html",
+                        "url": "/api/charts/table_20260324_0.html",
+                        "table_type": "trend",
+                    }
+                ],
+                "tools": [
+                    {"name": "plan_analysis", "status": "done"}
+                ],
+            },
+            "session_id": "sess-001",
         }
     ]
     core.context_manager.db = MagicMock()

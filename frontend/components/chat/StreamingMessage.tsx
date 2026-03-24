@@ -9,6 +9,7 @@ import { MarkdownContent } from '@/components/chat/MarkdownContent'
 import type { ChartItem, TableItem, ToolCall } from '@/types'
 
 export interface StreamingState {
+  statusMessage?: string
   content:  string
   intent?:  string
   logic?:   string
@@ -17,6 +18,7 @@ export interface StreamingState {
   charts:   ChartItem[]
   tables:   TableItem[]
   error:    boolean
+  errorMessage?: string
 }
 
 interface StreamingMessageProps extends StreamingState {
@@ -25,6 +27,7 @@ interface StreamingMessageProps extends StreamingState {
 
 export function StreamingMessage({
   content,
+  statusMessage,
   intent,
   logic,
   domain,
@@ -32,10 +35,36 @@ export function StreamingMessage({
   charts,
   tables,
   error,
+  errorMessage,
   onRetry,
 }: StreamingMessageProps) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', padding: '2px 0' }}>
+
+      {!error && statusMessage && (
+        <div style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '8px',
+          width: 'fit-content',
+          padding: '8px 12px',
+          borderRadius: '999px',
+          background: 'color-mix(in srgb, var(--brand) 8%, transparent)',
+          border: '1px solid color-mix(in srgb, var(--brand) 35%, transparent)',
+          color: 'var(--text-muted)',
+          fontSize: '13px',
+        }}>
+          <span style={{
+            width: '8px',
+            height: '8px',
+            borderRadius: '50%',
+            background: 'var(--brand)',
+            boxShadow: '0 0 0 0 color-mix(in srgb, var(--brand) 40%, transparent)',
+            animation: 'pulse-dot 1.4s ease-in-out infinite',
+          }} />
+          <span>{statusMessage}</span>
+        </div>
+      )}
 
       {intent && <IntentBadge primary={intent} logic={logic} domain={domain} />}
 
@@ -98,7 +127,7 @@ export function StreamingMessage({
         </div>
       )}
 
-      {error && <ErrorBanner onRetry={onRetry} />}
+      {error && <ErrorBanner onRetry={onRetry} message={errorMessage} />}
 
     </div>
   )
