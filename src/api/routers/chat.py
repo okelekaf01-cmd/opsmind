@@ -28,6 +28,7 @@ from src.api.deps import get_opsmind_core
 from src.api.schemas import ChatRequest
 from src.main_workflow import OpsMindCore
 from src.utils.chat_assets import build_chart_items, build_table_items
+from src.utils.llm_timeouts import API_REQUEST_TIMEOUT_SECONDS
 
 router = APIRouter()
 
@@ -73,15 +74,28 @@ async def stream_chat(
 
     async def run_query():
         try:
-            result = await asyncio.to_thread(
-                core.process_query,
-                body.query,
-                body.session_id,
-                status_callback,
+            result = await asyncio.wait_for(
+                asyncio.to_thread(
+                    core.process_query,
+                    body.query,
+                    body.session_id,
+                    status_callback,
+                ),
+                timeout=API_REQUEST_TIMEOUT_SECONDS,
             )
             loop.call_soon_threadsafe(
                 queue.put_nowait,
                 {"event": "__result__", "data": result},
+            )
+        except asyncio.TimeoutError:
+            loop.call_soon_threadsafe(
+                queue.put_nowait,
+                {
+                    "event": "error",
+                    "data": {
+                        "message": f"请求处理超时（>{API_REQUEST_TIMEOUT_SECONDS}秒），请稍后重试或缩小问题范围",
+                    },
+                },
             )
         except Exception as e:
             loop.call_soon_threadsafe(

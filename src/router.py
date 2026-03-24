@@ -21,6 +21,7 @@ from typing import Optional
 
 from dotenv import load_dotenv
 from openai import OpenAI
+from src.utils.llm_timeouts import LLM_TIMEOUT_SECONDS
 
 load_dotenv()
 logger = logging.getLogger(__name__)
@@ -351,6 +352,7 @@ def classify_query(user_query: str) -> IntentResult:
             ],
             temperature=0.1,
             max_tokens=60,
+            timeout=LLM_TIMEOUT_SECONDS,
         )
 
         raw = response.choices[0].message.content.strip()

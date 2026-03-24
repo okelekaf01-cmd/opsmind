@@ -17,6 +17,7 @@ if project_root not in sys.path:
 
 from src.utils.database import ChatDatabase
 from src.config import Config
+from src.utils.llm_timeouts import LLM_TIMEOUT_SECONDS
 
 load_dotenv()
 
@@ -473,6 +474,7 @@ class ContextManager:
                     }
                 ],
                 max_tokens=500,
+                timeout=LLM_TIMEOUT_SECONDS,
                 temperature=0.3
             )
             

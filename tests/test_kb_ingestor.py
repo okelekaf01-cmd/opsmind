@@ -58,3 +58,33 @@ def test_build_chunk_ids_is_stable_per_file_path(tmp_path):
     assert ids_once == ids_twice
     assert ids_once[0] != ids_once[1]
     assert all(chunk_id.startswith("doc_") for chunk_id in ids_once)
+
+
+def test_chunk_text_preserves_paragraph_boundaries_when_paragraphs_fit():
+    ingestor = KBIngestor(DuplicateAwareEngine(), chunk_size=20, overlap=5)
+    text = "第一段内容。\n\n第二段内容。"
+
+    chunks = ingestor._chunk_text(text)
+
+    assert chunks == ["第一段内容。\n\n第二段内容。"]
+
+
+def test_chunk_text_uses_fallback_for_long_paragraph_without_exceeding_limit():
+    ingestor = KBIngestor(DuplicateAwareEngine(), chunk_size=12, overlap=3)
+    paragraph = "这是一个超长段落，没有空行分隔，但需要被拆成多个片段来避免语义直接丢失。"
+
+    chunks = ingestor._chunk_text(paragraph)
+
+    assert len(chunks) > 1
+    assert all(chunk.strip() for chunk in chunks)
+    assert all(len(chunk) <= ingestor.chunk_size for chunk in chunks)
+
+
+def test_chunk_text_keeps_order_and_skips_empty_chunks_when_merging_short_paragraphs():
+    ingestor = KBIngestor(DuplicateAwareEngine(), chunk_size=16, overlap=4)
+    text = "甲。\n\n\n\n乙。\n\n丙。"
+
+    chunks = ingestor._chunk_text(text)
+
+    assert chunks == ["甲。\n\n乙。\n\n丙。"]
+    assert all(chunk.strip() for chunk in chunks)

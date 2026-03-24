@@ -17,6 +17,7 @@ from typing import Dict, List, Optional, Any
 
 from openai import OpenAI
 from dotenv import load_dotenv
+from src.utils.llm_timeouts import LLM_TIMEOUT_SECONDS
 
 load_dotenv()
 
@@ -196,6 +197,33 @@ class ChromaKBEngine:
             f"已有文档块: {self.collection.count()}"
         )
 
+    def _rewrite_query(self, query: str) -> str:
+        """将口语化问题改写为更适合制度/规则检索的短查询。"""
+        try:
+            response = self.llm_client.chat.completions.create(
+                model=self.chat_model,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "你是企业知识库检索改写助手。"
+                            "请把用户口语化问题改写成适合制度、规则、流程文档检索的短查询，"
+                            "补充可能相关的业务主题、阈值、处罚、审批、条件等关键词。"
+                            "只输出改写后的查询，不要解释。"
+                        ),
+                    },
+                    {"role": "user", "content": query},
+                ],
+                temperature=0.1,
+                max_tokens=60,
+                timeout=LLM_TIMEOUT_SECONDS,
+            )
+            rewritten = (response.choices[0].message.content or "").strip().strip("\"")
+            return rewritten or query
+        except Exception as e:
+            logger.warning(f"Chroma 查询改写失败，回退原始 query: {e}")
+            return query
+
     # ─────────────────────────────────────────────────────────────────────────
     # 核心接口（与 MaxKBEngine 兼容）
     # ─────────────────────────────────────────────────────────────────────────
@@ -218,17 +246,22 @@ class ChromaKBEngine:
                     "sources": []
                 }
 
-            # 向量检索
-            query_embedding = self._embed(query)
-            results = self.collection.query(
-                query_embeddings=[query_embedding],
-                n_results=min(top_k, self.collection.count()),
-                include=["documents", "metadatas", "distances"]
-            )
+            def _search(search_query: str):
+                query_embedding = self._embed(search_query)
+                results = self.collection.query(
+                    query_embeddings=[query_embedding],
+                    n_results=min(top_k, self.collection.count()),
+                    include=["documents", "metadatas", "distances"]
+                )
+                docs = results.get("documents", [[]])[0]
+                metas = results.get("metadatas", [[]])[0]
+                distances = results.get("distances", [[]])[0]
+                relevant = [
+                    (d, m) for d, m, dist in zip(docs, metas, distances) if dist <= 0.7
+                ]
+                return docs, metas, relevant
 
-            docs = results.get("documents", [[]])[0]
-            metas = results.get("metadatas", [[]])[0]
-            distances = results.get("distances", [[]])[0]
+            docs, metas, relevant = _search(query)
 
             if not docs:
                 return {
@@ -238,12 +271,16 @@ class ChromaKBEngine:
                     "sources": []
                 }
 
-            # 过滤相关性太低的块（cosine distance > 0.7 视为不相关）
-            relevant = [
-                (d, m) for d, m, dist in zip(docs, metas, distances) if dist <= 0.7
-            ]
+            fallback = (docs[0], metas[0])
             if not relevant:
-                relevant = [(docs[0], metas[0])]
+                rewritten_query = self._rewrite_query(query)
+                if rewritten_query != query:
+                    logger.info(f"Chroma 首轮检索无相关块，使用改写 query 重试: {rewritten_query}")
+                    docs, metas, relevant = _search(rewritten_query)
+                    if docs:
+                        fallback = (docs[0], metas[0])
+            if not relevant:
+                relevant = [fallback]
 
             context = "\n\n---\n\n".join(d for d, _ in relevant)
             sources = list({m.get("source", "") for _, m in relevant if m.get("source")})
@@ -258,7 +295,8 @@ class ChromaKBEngine:
                 model=self.chat_model,
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.1,
-                max_tokens=800
+                max_tokens=800,
+                timeout=LLM_TIMEOUT_SECONDS,
             )
             answer = chat_response.choices[0].message.content or ""
 

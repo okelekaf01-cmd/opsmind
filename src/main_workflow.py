@@ -454,6 +454,49 @@ class OpsMindCore:
             "mix_mode": mix_mode,
         }
 
+    def _apply_low_confidence_route_fallback(
+        self,
+        query: str,
+        intent: IntentType,
+        route_info: Dict[str, Any],
+        *,
+        has_file: bool,
+    ) -> Tuple[IntentType, Dict[str, Any]]:
+        """
+        对低置信度 CHAT 结果做保守降级。
+
+        当模型把“有文件的数据分析请求”低置信识别成 CHAT 时，优先转回 DATA，
+        避免纯聊天分支吞掉本该进入分析链路的请求。
+        """
+        confidence = route_info.get("confidence")
+        try:
+            confidence = float(confidence)
+        except (TypeError, ValueError):
+            return intent, route_info
+
+        if intent != IntentType.CHAT or confidence >= 0.65 or not has_file:
+            return intent, route_info
+
+        normalized = query.lower()
+        data_keywords = (
+            "分析", "统计", "图表", "趋势", "异常", "核查",
+            "检查", "对比", "数据", "表", "报表", "明细",
+            "记录", "环比", "同比", "折线图", "柱状图",
+        )
+        if not any(keyword in normalized for keyword in data_keywords):
+            return intent, route_info
+
+        logger.info("低置信 CHAT 命中数据词且会话有文件，降级为 DATA 处理")
+        return (
+            IntentType.DATA,
+            {
+                **route_info,
+                "primary": IntentType.DATA.value,
+                "needs_data": True,
+                "route_reason": "low_confidence_chat_demoted_to_data",
+            },
+        )
+
     def _build_business_context(self, query: str, kb_result: Dict[str, Any]) -> str:
         """将知识库结果压缩为可注入数据分析的业务上下文。"""
         answer = (kb_result.get("answer") or "").strip()
@@ -511,6 +554,15 @@ class OpsMindCore:
         先查询企业规则/口径，再将规则摘要作为 business_context 注入数据分析链路。
         无文件时返回等待态，同时保留规则摘要给用户。
         """
+        if route_info.get("mix_mode") == "data_then_kb":
+            return self._handle_mixed_data_then_kb(
+                query=query,
+                session_id=session_id,
+                file_path=file_path,
+                route_info=route_info,
+                status_callback=status_callback,
+            )
+
         self.current_state = WorkflowState.PROCESSING
         logger.info("处理 MIXED 查询: %s", query)
 
@@ -640,6 +692,174 @@ class OpsMindCore:
             mixed_response = f"{mixed_intro}\n\n基于上述规则的数据分析结果：\n{data_response}"
         else:
             mixed_response = data_response or mixed_intro
+
+        self.current_state = WorkflowState.SUCCESS
+        return {
+            **data_result,
+            "status": "success",
+            "intent": IntentType.MIXED.value,
+            "type": "混合分析",
+            "response": mixed_response,
+            "answer": mixed_response,
+            "sources": kb_sources,
+            "tool_calls_log": tool_calls_log,
+            "domain": domain,
+            "logic": logic,
+            "session_id": session_id,
+            "timestamp": datetime.now().isoformat(),
+        }
+
+    def _handle_mixed_data_then_kb(
+        self,
+        query: str,
+        session_id: str,
+        *,
+        file_path: Optional[str],
+        route_info: Dict[str, Any],
+        status_callback=None,
+    ) -> Dict[str, Any]:
+        """先分析数据，再基于数据发现补充制度/规则核验。"""
+        self.current_state = WorkflowState.PROCESSING
+        logger.info("处理 MIXED 查询（data_then_kb）: %s", query)
+
+        domain = route_info.get("domain")
+        logic = route_info.get("logic")
+        tool_calls_log: List[Dict[str, Any]] = []
+
+        if not file_path:
+            self.current_state = WorkflowState.WAITING_FILE
+            response = (
+                "要先做数据分析再核对制度/业务口径，请先上传 Excel 或 CSV 文件。\n\n"
+                "收到文件后，我会先定位异常或关键指标，再去匹配相关规则并给出结论。"
+            )
+            return {
+                "status": "waiting",
+                "intent": IntentType.MIXED.value,
+                "query": query,
+                "type": "混合分析",
+                "message": "请上传 Excel 或 CSV 文件，我会先分析数据再结合规则校验",
+                "accepted_formats": [".xlsx", ".xls", ".csv"],
+                "response": response,
+                "answer": response,
+                "sources": [],
+                "tool_calls_log": tool_calls_log,
+                "logic": logic,
+                "domain": domain,
+                "timestamp": datetime.now().isoformat(),
+                "session_id": session_id,
+            }
+
+        data_engine = self._ensure_data_engine()
+        data_engine.set_table_config(self._get_session_table_config(session_id))
+
+        if status_callback:
+            status_callback("status", {"message": "先分析数据中的异常与关键指标..."})
+            status_callback("tool", {"name": "analyze_data", "status": "running"})
+
+        data_result = self._analyze_with_optional_business_context(
+            data_engine,
+            file_path,
+            query,
+            domain=domain,
+            logic=logic,
+            business_context="",
+        )
+        data_success = data_result.get("status") == "success"
+        data_error = data_result.get("error")
+        tool_calls_log.append({
+            "name": "analyze_data",
+            "args": {
+                "file_path": file_path,
+                "query": query,
+                "domain": domain,
+                "logic": logic,
+            },
+            "status": "success" if data_success else "error",
+            **({"error": data_error} if data_error else {}),
+        })
+
+        if status_callback:
+            event = {"name": "analyze_data", "status": "done" if data_success else "error"}
+            if data_error:
+                event["errorMsg"] = data_error
+            status_callback("tool", event)
+
+        if not data_success:
+            self.current_state = WorkflowState.ERROR
+            return {
+                "status": "error",
+                "intent": IntentType.MIXED.value,
+                "query": query,
+                "type": "混合分析",
+                "error": data_error or "数据分析失败",
+                "sources": [],
+                "tool_calls_log": tool_calls_log,
+                "logic": logic,
+                "domain": domain,
+                "timestamp": datetime.now().isoformat(),
+                "session_id": session_id,
+            }
+
+        data_response = (data_result.get("response") or data_result.get("answer") or "").strip()
+        kb_query = query
+        if data_response:
+            kb_query = (
+                f"{query}\n\n"
+                "以下是这次数据分析得到的关键发现，请优先检索与这些发现相关的制度、规则、阈值或审批要求：\n"
+                f"{data_response[:800]}"
+            )
+
+        if status_callback:
+            status_callback("status", {"message": "正在补充相关制度与业务口径..."})
+            status_callback("tool", {"name": "query_knowledge_base", "status": "running"})
+
+        kb_result = self._ensure_kb_engine().ask_knowledge_base(kb_query)
+        kb_success = kb_result.get("status") == "success"
+        kb_error = kb_result.get("error")
+        tool_calls_log.append({
+            "name": "query_knowledge_base",
+            "args": {"query": query},
+            "status": "success" if kb_success else "error",
+            **({"error": kb_error} if kb_error else {}),
+        })
+
+        if status_callback:
+            event = {"name": "query_knowledge_base", "status": "done" if kb_success else "error"}
+            if kb_error:
+                event["errorMsg"] = kb_error
+            status_callback("tool", event)
+
+        if not kb_success:
+            self.current_state = WorkflowState.SUCCESS
+            mixed_response = (
+                f"数据分析结果：\n{data_response}\n\n"
+                f"补充说明：已完成数据分析，但在查询制度/业务口径时失败（{kb_error or '未知错误'}），"
+                "因此暂时无法完成规则核对。"
+            )
+            return {
+                **data_result,
+                "status": "success",
+                "intent": IntentType.MIXED.value,
+                "query": query,
+                "type": "混合分析",
+                "response": mixed_response,
+                "answer": mixed_response,
+                "sources": [],
+                "tool_calls_log": tool_calls_log,
+                "logic": logic,
+                "domain": domain,
+                "timestamp": datetime.now().isoformat(),
+                "session_id": session_id,
+            }
+
+        kb_answer = (kb_result.get("answer") or "").strip()
+        kb_sources = kb_result.get("sources", []) or []
+        kb_intro = "相关制度/口径依据：\n" + kb_answer if kb_answer else ""
+
+        if data_response and kb_intro:
+            mixed_response = f"数据分析结果：\n{data_response}\n\n{kb_intro}"
+        else:
+            mixed_response = data_response or kb_intro
 
         self.current_state = WorkflowState.SUCCESS
         return {
@@ -799,6 +1019,12 @@ class OpsMindCore:
 
             # 先做一级意图识别，纯聊天直接短路；mixed 走显式编排。
             intent, route_info = self.recognize_intent(query)
+            intent, route_info = self._apply_low_confidence_route_fallback(
+                query=query,
+                intent=intent,
+                route_info=route_info,
+                has_file=file_path is not None,
+            )
             capabilities = self._derive_route_capabilities(
                 query=query,
                 intent=intent,
@@ -812,12 +1038,16 @@ class OpsMindCore:
                     session_messages=history,
                     status_callback=status_callback,
                 )
-            elif capabilities["needs_kb"] and capabilities["needs_data"]:
+            elif (
+                capabilities["needs_kb"]
+                and capabilities["needs_data"]
+                and capabilities.get("mix_mode") != "agent_decides"
+            ):
                 result = self._handle_mixed_query(
                     query=query,
                     session_id=session_id,
                     file_path=file_path,
-                    route_info=route_info,
+                    route_info={**(route_info or {}), **capabilities},
                     status_callback=status_callback,
                 )
             else:
@@ -869,6 +1099,11 @@ class OpsMindCore:
                         "tools": result.get("tool_items", []),
                         "logic": result.get("logic"),
                         "domain": result.get("domain"),
+                        "analysis_query": result.get("query") or query,
+                        "data_shape": result.get("data_shape"),
+                        "columns": result.get("columns", []),
+                        "chart_plan": result.get("chart_plan"),
+                        "table_plan": result.get("table_plan"),
                     }
                 )
                 self.context_manager.auto_title_from_first_message(session_id)

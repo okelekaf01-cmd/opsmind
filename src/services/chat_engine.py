@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from dotenv import load_dotenv
 from openai import OpenAI
+from src.utils.llm_timeouts import STREAMING_LLM_TIMEOUT_SECONDS
 
 load_dotenv()
 
@@ -77,6 +78,7 @@ class ChatAssistantEngine:
             temperature=0.7,
             max_tokens=1200,
             stream=True,
+            timeout=STREAMING_LLM_TIMEOUT_SECONDS,
         )
 
         chunks: List[str] = []

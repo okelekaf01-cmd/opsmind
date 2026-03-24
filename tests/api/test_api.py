@@ -10,7 +10,9 @@ FastAPI 层自动化测试（pytest）
 """
 import json
 import os
+import time
 import pytest
+import src.api.routers.chat as chat_router
 
 FIXTURE_CSV = os.path.join(os.path.dirname(__file__), "..", "fixtures", "sample.csv")
 
@@ -290,6 +292,36 @@ def test_chat_stream_error_on_exception(client, mock_core):
     )
     events = _parse_sse_events(stream_ctx)
     assert "error" in events, f"缺少 error 事件，实际: {events}"
+
+
+def test_chat_stream_error_on_timeout(client, mock_core, monkeypatch):
+    monkeypatch.setattr(chat_router, "API_REQUEST_TIMEOUT_SECONDS", 0.01)
+
+    def slow_side_effect(query, session_id, status_callback):
+        time.sleep(0.05)
+        return {
+            "status": "success",
+            "response": "来不及返回",
+            "answer": "来不及返回",
+            "intent": "RAG",
+            "logic": None,
+            "domain": None,
+            "chart_files": [],
+            "interactive_charts": {},
+            "tables": [],
+            "table_config_file": None,
+        }
+
+    mock_core.process_query.side_effect = slow_side_effect
+    stream_ctx = client.stream(
+        "POST",
+        "/api/chat/stream",
+        json={"session_id": "sess-001", "query": "测试超时"},
+    )
+    messages = _collect_sse_messages(stream_ctx)
+
+    assert any(event == "error" for event, _ in messages)
+    assert any("请求处理超时" in data for event, data in messages if event == "error")
 
 
 def test_chat_stream_emits_status_and_tool_progress(client, mock_core):

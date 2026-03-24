@@ -12,6 +12,7 @@ import numpy as np
 from scipy import stats
 from openai import OpenAI
 from dotenv import load_dotenv
+from src.utils.llm_timeouts import LLM_TIMEOUT_SECONDS
 
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -1389,6 +1390,7 @@ class ChartRecommender:
                     {"role": "user", "content": prompt}
                 ],
                 temperature=0.3,
+                timeout=LLM_TIMEOUT_SECONDS,
                 max_tokens=500
             )
             
@@ -1884,6 +1886,7 @@ class ChartRecommender:
                     {"role": "user", "content": prompt}
                 ],
                 temperature=0.3,
+                timeout=LLM_TIMEOUT_SECONDS,
                 max_tokens=200
             )
             

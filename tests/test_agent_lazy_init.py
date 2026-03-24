@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pandas as pd
 
@@ -45,3 +46,137 @@ def test_agent_does_not_resolve_engines_until_tool_call(tmp_path):
     data_payload = json.loads(agent._handle_get_data_info(str(csv_path)))
     assert data_payload["success"] is True
     assert calls == {"kb": 1, "data": 1}
+
+
+def test_agent_adds_failure_reflection_before_forced_final_answer(tmp_path, monkeypatch):
+    class _FakeCompletions:
+        def __init__(self):
+            self.calls = []
+
+        def create(self, **kwargs):
+            self.calls.append(kwargs)
+            if len(self.calls) == 1:
+                tool_call = SimpleNamespace(
+                    id="call_1",
+                    function=SimpleNamespace(
+                        name="query_knowledge_base",
+                        arguments='{"query":"迟到罚多少钱"}',
+                    ),
+                )
+                return SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            message=SimpleNamespace(content="", tool_calls=[tool_call])
+                        )
+                    ]
+                )
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(content="最终回答", tool_calls=[])
+                    )
+                ]
+            )
+
+    completions = _FakeCompletions()
+    fake_client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+
+    agent = OpsMindAgent(
+        knowledge_engine=FakeKnowledgeEngine(),
+        data_engine=FakeDataEngine(),
+        charts_path=str(tmp_path),
+        max_iterations=1,
+    )
+
+    monkeypatch.setattr(agent, "_get_client", lambda: fake_client)
+    monkeypatch.setattr(
+        agent,
+        "_execute_tool",
+        lambda name, args, file_path: json.dumps(
+            {"error": "缺少 file_path，无法继续"},
+            ensure_ascii=False,
+        ),
+    )
+
+    result = agent.run("帮我查迟到罚款")
+
+    assert result["status"] == "success"
+    assert result["response"] == "最终回答"
+
+    final_messages = completions.calls[1]["messages"]
+    assert any(
+        message["role"] == "user" and "上一轮工具调用失败" in message["content"]
+        for message in final_messages
+    )
+    assert completions.calls[0]["timeout"] == 60
+    assert completions.calls[1]["timeout"] == 60
+    assert "请停止继续调用工具" in final_messages[-1]["content"]
+    assert "缺少哪些前置条件或参数" in final_messages[-1]["content"]
+    assert "不要重复之前失败的参数" in final_messages[-1]["content"]
+
+
+def test_agent_injects_recent_analysis_memory_from_session_metadata(tmp_path, monkeypatch):
+    class _FakeCompletions:
+        def __init__(self):
+            self.calls = []
+
+        def create(self, **kwargs):
+            self.calls.append(kwargs)
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(content="好的，我会沿用上次分析继续处理。", tool_calls=[])
+                    )
+                ]
+            )
+
+    data_file = tmp_path / "sales.csv"
+    data_file.write_text("月份,销售额\n1月,100\n", encoding="utf-8")
+
+    completions = _FakeCompletions()
+    fake_client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    agent = OpsMindAgent(
+        knowledge_engine=FakeKnowledgeEngine(),
+        data_engine=FakeDataEngine(),
+        charts_path=str(tmp_path),
+    )
+    monkeypatch.setattr(agent, "_get_client", lambda: fake_client)
+
+    session_messages = [
+        {
+            "role": "assistant",
+            "content": "上次我生成了柱状图。",
+            "metadata": {
+                "analysis_query": "分析销售趋势",
+                "data_shape": "12 行 × 2 列",
+                "columns": ["月份", "销售额"],
+                "domain": "FINANCE",
+                "logic": "TREND",
+                "chart_plan": {
+                    "chart_types": ["bar"],
+                    "column_mappings": {"bar": {"x": "月份", "y": "销售额"}},
+                },
+                "table_plan": {"table_types": ["basic_stats"], "column_mappings": {}},
+            },
+        }
+    ]
+
+    result = agent.run(
+        "换成折线图并加上环比",
+        file_path=str(data_file),
+        session_messages=session_messages,
+    )
+
+    assert result["status"] == "success"
+    first_call_messages = completions.calls[0]["messages"]
+    assert any(
+        message["role"] == "system" and "最近一次数据分析的配置记忆" in message["content"]
+        for message in first_call_messages
+    )
+    memory_message = next(
+        message["content"]
+        for message in first_call_messages
+        if message["role"] == "system" and "最近一次数据分析的配置记忆" in message["content"]
+    )
+    assert "\"chart_types\": [\"bar\"]" in memory_message
+    assert "销售额" in memory_message

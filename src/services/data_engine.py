@@ -20,6 +20,7 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 from openai import OpenAI
 from dotenv import load_dotenv
+from src.utils.llm_timeouts import LLM_TIMEOUT_SECONDS
 
 from .chart_recommender import ChartRecommender
 from .interactive_charts import InteractiveChartGenerator
@@ -334,6 +335,7 @@ class DataAnalysisEngine:
                     }
                 ],
                 temperature=0.3,
+                timeout=LLM_TIMEOUT_SECONDS,
                 max_tokens=300
             )
             
@@ -579,6 +581,7 @@ class DataAnalysisEngine:
                     {"role": "user", "content": prompt}
                 ],
                 temperature=0.05,
+                timeout=LLM_TIMEOUT_SECONDS,
                 max_tokens=2000,
             )
             result_text = response.choices[0].message.content.strip()
@@ -791,6 +794,7 @@ class DataAnalysisEngine:
                         {"role": "user", "content": retry_prompt},
                     ],
                     temperature=0,
+                    timeout=LLM_TIMEOUT_SECONDS,
                     max_tokens=800,
                 )
                 retry_text = retry_resp.choices[0].message.content.strip()
@@ -1051,6 +1055,7 @@ class DataAnalysisEngine:
                     }
                 ],
                 temperature=0.3,
+                timeout=LLM_TIMEOUT_SECONDS,
                 max_tokens=500
             )
             
@@ -1184,6 +1189,7 @@ class DataAnalysisEngine:
                     {"role": "user", "content": prompt}
                 ],
                 temperature=0.05,
+                timeout=LLM_TIMEOUT_SECONDS,
                 max_tokens=2000,
             )
             result_text = response.choices[0].message.content.strip()
@@ -3096,6 +3102,7 @@ class DataAnalysisEngine:
                     {"role": "user", "content": analysis_prompt},
                 ],
                 temperature=0.7,
+                timeout=LLM_TIMEOUT_SECONDS,
                 max_tokens=2000,
             )
 
@@ -3334,6 +3341,20 @@ class DataAnalysisEngine:
             与 analyze() 相同结构的结果字典
         """
         try:
+            chart_types = chart_plan.get("chart_types", [])
+            if not chart_types:
+                return {
+                    "status": "error",
+                    "query": query,
+                    "error": "分析计划未生成任何图表，请重新调用 plan_analysis 规划后再执行。",
+                    "response": None,
+                    "chart_files": [],
+                    "tables": [],
+                    "interactive_charts": {},
+                    "chart_plan": chart_plan,
+                    "table_plan": table_plan,
+                }
+
             has_business_context = bool(str(business_context).strip()) if business_context is not None else False
             logger.info(
                 f"[execute_analysis] 开始执行，query={query}, "
@@ -3394,9 +3415,14 @@ class DataAnalysisEngine:
                     chart_result_data = self.interactive_chart_generator.generate_all_charts(
                         df, chart_types, export=False, column_mappings=column_mappings
                     )
+                    render_errors.extend(chart_result_data.get("errors", []))
                     for chart_type, fig in chart_result_data.get("figures", {}).items():
-                        interactive_charts[chart_type] = self.interactive_chart_generator.figure_to_json(fig)
-                    render_errors = chart_result_data.get("errors", [])
+                        try:
+                            interactive_charts[chart_type] = self.interactive_chart_generator.figure_to_json(fig)
+                        except Exception as e:
+                            error_msg = f"{chart_type} 序列化失败: {e}"
+                            render_errors.append(error_msg)
+                            logger.warning(f"[execute_analysis] {error_msg}")
                     if render_errors:
                         logger.warning(f"[execute_analysis] 渲染错误: {render_errors}")
             except Exception as e:
@@ -3443,6 +3469,7 @@ class DataAnalysisEngine:
                         )},
                     ],
                     temperature=0.7,
+                    timeout=LLM_TIMEOUT_SECONDS,
                     max_tokens=2000,
                 )
                 result_text = response.choices[0].message.content
@@ -3470,6 +3497,8 @@ class DataAnalysisEngine:
                 "chart_suggestions": chart_suggestions,
                 "chart_recommendations": chart_recommendations,
                 "interactive_charts": interactive_charts,
+                "chart_plan": chart_plan,
+                "table_plan": table_plan,
                 "failed_charts": failed_charts,
                 "preprocess_report": preprocess_report,
                 "cleaning_report": cleaning_report,
@@ -3601,6 +3630,7 @@ class DataAnalysisEngine:
                     }
                 ],
                 temperature=0.7,
+                timeout=LLM_TIMEOUT_SECONDS,
                 max_tokens=1000
             )
             

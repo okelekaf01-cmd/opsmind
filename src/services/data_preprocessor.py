@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
+from src.utils.llm_timeouts import LLM_TIMEOUT_SECONDS
 
 logger = logging.getLogger(__name__)
 
@@ -558,6 +559,7 @@ class DataPreprocessor:
                     {"role": "user", "content": prompt},
                 ],
                 temperature=0.2,
+                timeout=LLM_TIMEOUT_SECONDS,
                 max_tokens=800,
             )
             raw = response.choices[0].message.content.strip()

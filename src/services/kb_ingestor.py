@@ -17,6 +17,7 @@
 """
 
 import os
+import re
 import hashlib
 import logging
 from typing import List, Optional
@@ -29,7 +30,7 @@ class KBIngestor:
     """
     文档分块 + 向量入库工具
 
-    分块策略：字符滑动窗口（chunk_size=500，overlap=50）
+    分块策略：段落优先分块，超长段落再回退到句子/字符滑窗
     支持格式：.txt / .md / .pdf（需 pdfplumber）/ .docx（需 python-docx）
     """
 
@@ -39,8 +40,8 @@ class KBIngestor:
         """
         Args:
             chroma_engine: ChromaKBEngine 实例
-            chunk_size: 每个文档块的最大字符数
-            overlap: 相邻块之间的重叠字符数（保留上下文连续性）
+            chunk_size: 每个文档块的目标最大字符数
+            overlap: 超长段落回退为字符滑窗时的重叠字符数
         """
         self.engine = chroma_engine
         self.chunk_size = chunk_size
@@ -128,8 +129,85 @@ class KBIngestor:
     # ─────────────────────────────────────────────────────────────────────────
 
     def _chunk_text(self, text: str) -> List[str]:
-        """字符滑动窗口分块"""
-        chunks = []
+        """段落优先分块；超长段落回退到句子聚合和字符滑窗。"""
+        paragraphs = [
+            paragraph.strip()
+            for paragraph in re.split(r"\n\s*\n+", text)
+            if paragraph and paragraph.strip()
+        ]
+        if not paragraphs:
+            return []
+
+        chunks: List[str] = []
+        current_parts: List[str] = []
+        current_length = 0
+
+        def flush_current() -> None:
+            nonlocal current_parts, current_length
+            if current_parts:
+                chunk = "\n\n".join(current_parts).strip()
+                if chunk:
+                    chunks.append(chunk)
+            current_parts = []
+            current_length = 0
+
+        for paragraph in paragraphs:
+            if len(paragraph) > self.chunk_size:
+                flush_current()
+                chunks.extend(self._chunk_long_paragraph(paragraph))
+                continue
+
+            separator = 2 if current_parts else 0
+            projected = current_length + separator + len(paragraph)
+            if projected <= self.chunk_size:
+                current_parts.append(paragraph)
+                current_length = projected
+                continue
+
+            flush_current()
+            current_parts.append(paragraph)
+            current_length = len(paragraph)
+
+        flush_current()
+        return [chunk for chunk in chunks if chunk]
+
+    def _chunk_long_paragraph(self, paragraph: str) -> List[str]:
+        """优先按句子聚合，仍过长时回退到字符滑窗。"""
+        sentence_like_parts = [
+            part.strip()
+            for part in re.split(r"(?<=[。！？!?；;])", paragraph)
+            if part and part.strip()
+        ]
+        if not sentence_like_parts:
+            return self._sliding_window_chunks(paragraph)
+
+        chunks: List[str] = []
+        current = ""
+        for part in sentence_like_parts:
+            if len(part) > self.chunk_size:
+                if current:
+                    chunks.append(current.strip())
+                    current = ""
+                chunks.extend(self._sliding_window_chunks(part))
+                continue
+
+            candidate = f"{current}{part}" if current else part
+            if len(candidate) <= self.chunk_size:
+                current = candidate
+            else:
+                if current:
+                    chunks.append(current.strip())
+                current = part
+
+        if current:
+            chunks.append(current.strip())
+
+        return [chunk for chunk in chunks if chunk]
+
+    def _sliding_window_chunks(self, text: str) -> List[str]:
+        """兜底字符滑窗，保留 overlap 上下文。"""
+        chunks: List[str] = []
+        step = max(1, self.chunk_size - self.overlap)
         start = 0
         while start < len(text):
             end = min(start + self.chunk_size, len(text))
@@ -138,7 +216,7 @@ class KBIngestor:
                 chunks.append(chunk)
             if end == len(text):
                 break
-            start += self.chunk_size - self.overlap
+            start += step
         return chunks
 
     def _build_chunk_ids(self, file_path: str, chunk_count: int) -> List[str]:

@@ -142,7 +142,9 @@ export default function ChatPage() {
                   intent: msg.data.primary,
                   logic:  msg.data.logic,
                   domain: msg.data.domain,
-                  tools:  [{ name: toolName, status: 'running' as const }],
+                  tools:  prev.tools.length === 0
+                    ? [{ name: toolName, status: 'running' as const }]
+                    : prev.tools,
                 }
               }
 

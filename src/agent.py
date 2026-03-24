@@ -8,6 +8,7 @@ import os
 import sys
 import json
 import logging
+from time import monotonic
 from typing import Dict, List, Optional, Any, Callable, Union
 from datetime import datetime
 
@@ -17,6 +18,12 @@ from dotenv import load_dotenv
 project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if project_root not in sys.path:
     sys.path.insert(0, project_root)
+
+from src.utils.llm_timeouts import (
+    AGENT_TOTAL_TIMEOUT_SECONDS,
+    LLM_TIMEOUT_SECONDS,
+    MIN_AGENT_FINALIZATION_TIMEOUT_SECONDS,
+)
 
 load_dotenv()
 
@@ -241,11 +248,13 @@ class OpsMindAgent:
         tools_used: List[str] = []
         # 方案 A：重复调用指纹集合，key = (tool_name, sorted_args_json)
         call_fingerprints: set = set()
+        started_at = monotonic()
 
         # ── 构建初始 messages ────────────────────────────────────────────────
         system_prompt = self._build_system_prompt(file_path)
-        # 只保留 role/content 字段，去除数据库附加字段（id, session_id, metadata 等）
         raw_history = (session_messages or [])[-10:]
+        analysis_memory_message = self._build_analysis_memory_message(raw_history)
+        # 只保留 role/content 字段，去除数据库附加字段（id, session_id, metadata 等）
         history = [
             {"role": m["role"], "content": m.get("content") or ""}
             for m in raw_history
@@ -254,12 +263,18 @@ class OpsMindAgent:
 
         messages: List[Dict] = [
             {"role": "system", "content": system_prompt},
+            *([analysis_memory_message] if analysis_memory_message else []),
             *history,
             {"role": "user", "content": query}
         ]
 
         # ── ReAct 循环 ───────────────────────────────────────────────────────
         for iteration in range(self.max_iterations):
+            remaining_budget = self._remaining_agent_budget(started_at)
+            if remaining_budget <= 0:
+                logger.warning(f"[Agent] 达到总时限 {AGENT_TOTAL_TIMEOUT_SECONDS}s，停止继续迭代")
+                break
+
             logger.info(f"[Agent] 第 {iteration + 1} 轮 LLM 调用")
             self._emit_progress(
                 progress_callback,
@@ -275,7 +290,8 @@ class OpsMindAgent:
                 tools=TOOLS,
                 tool_choice="auto",
                 temperature=0.2,
-                max_tokens=2000
+                max_tokens=2000,
+                timeout=min(LLM_TIMEOUT_SECONDS, remaining_budget),
             )
 
             msg = response.choices[0].message
@@ -314,6 +330,7 @@ class OpsMindAgent:
             })
 
             # ── 执行所有工具调用 ─────────────────────────────────────────────
+            failed_tool_reflections: List[str] = []
             for tc in msg.tool_calls:
                 tool_name = tc.function.name
                 try:
@@ -335,7 +352,14 @@ class OpsMindAgent:
 
                 # 方案 A：重复调用检测，相同 (工具名, 参数) 直接拦截，不实际执行
                 fingerprint = (tool_name, json.dumps(args, sort_keys=True))
-                if fingerprint in call_fingerprints:
+                remaining_budget = self._remaining_agent_budget(started_at)
+                if remaining_budget <= MIN_AGENT_FINALIZATION_TIMEOUT_SECONDS:
+                    logger.warning("[Agent] 剩余预算不足，停止开启新工具调用")
+                    tool_result = json.dumps(
+                        {"error": "剩余处理时间不足，已停止新的工具调用，请基于已有结果给出结论。"},
+                        ensure_ascii=False
+                    )
+                elif fingerprint in call_fingerprints:
                     logger.warning(f"[Agent] 重复调用拦截: {tool_name}，参数与上次完全相同，跳过执行")
                     tool_result = json.dumps(
                         {"error": "已重复调用相同参数，本次跳过。请换用不同参数或直接给出结论。"},
@@ -368,6 +392,7 @@ class OpsMindAgent:
                 }
                 if _is_error:
                     tool_event["errorMsg"] = _rd.get("error", "工具执行失败")
+                    failed_tool_reflections.append(f"{tool_name}: {tool_event['errorMsg']}")
                 self._emit_progress(progress_callback, "tool", tool_event)
 
                 # 追加 tool result 消息
@@ -375,6 +400,17 @@ class OpsMindAgent:
                     "role": "tool",
                     "tool_call_id": tc.id,
                     "content": tool_result
+                })
+
+            if failed_tool_reflections:
+                reflection_text = "\n".join(f"- {item}" for item in failed_tool_reflections)
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        "上一轮工具调用失败，请先反思失败原因再决定下一步。\n"
+                        f"{reflection_text}\n"
+                        "优先修正参数、补齐缺失信息、改用其他工具，或直接基于已有结果回答；不要重复调用相同参数。"
+                    )
                 })
 
         # 超过最大迭代次数，强制最后一次调用（不带工具）
@@ -410,11 +446,32 @@ class OpsMindAgent:
             "status",
             {"message": "正在整理最终回答..."},
         )
+        remaining_budget = self._remaining_agent_budget(started_at)
+        if remaining_budget <= MIN_AGENT_FINALIZATION_TIMEOUT_SECONDS:
+            final_text = (
+                "本次处理已达到时限，我先基于已完成步骤给出阶段性结论：\n"
+                f"{summary_text}\n\n"
+                "如果需要，我可以在下一轮继续聚焦某个具体问题。"
+            )
+            self._emit_final_answer_events(
+                final_text,
+                tools_used,
+                progress_callback,
+            )
+            return self._build_result(
+                final_text,
+                tools_used,
+                tool_calls_log,
+                response_streamed=True,
+            )
+
         messages.append({
             "role": "user",
             "content": (
                 f"工具执行摘要如下：\n{summary_text}\n\n"
-                "请基于成功的结果给出最终综合回答，对失败项向用户说明原因，不要重试任何工具。"
+                "请停止继续调用工具。请优先基于成功结果给出最终综合回答；"
+                "若证据不足，明确说明缺口、已失败原因、缺少哪些前置条件或参数，以及需要用户补充的信息；"
+                "不要重试任何工具，也不要重复之前失败的参数。"
             )
         })
 
@@ -422,7 +479,8 @@ class OpsMindAgent:
             model="deepseek-chat",
             messages=messages,
             temperature=0.2,
-            max_tokens=2000
+            max_tokens=2000,
+            timeout=min(LLM_TIMEOUT_SECONDS, remaining_budget),
         )
         final_text = final_response.choices[0].message.content or ""
         self._emit_final_answer_events(
@@ -507,6 +565,45 @@ class OpsMindAgent:
             progress_callback(event_type, payload)
         except Exception:
             logger.debug("[Agent] progress_callback 发送失败", exc_info=True)
+
+    @staticmethod
+    def _remaining_agent_budget(started_at: float) -> float:
+        """返回当前 ReAct 循环剩余预算（秒）。"""
+        return max(0.0, AGENT_TOTAL_TIMEOUT_SECONDS - (monotonic() - started_at))
+
+    @staticmethod
+    def _build_analysis_memory_message(raw_history: List[Dict[str, Any]]) -> Optional[Dict[str, str]]:
+        """从会话消息 metadata 中提取最近一次分析配置，注入为 system context。"""
+        for message in reversed(raw_history):
+            if message.get("role") != "assistant":
+                continue
+
+            metadata = message.get("metadata") or {}
+            chart_plan = metadata.get("chart_plan") or {}
+            table_plan = metadata.get("table_plan") or {}
+            if not chart_plan and not table_plan:
+                continue
+
+            snapshot = {
+                "analysis_query": metadata.get("analysis_query"),
+                "data_shape": metadata.get("data_shape"),
+                "columns": metadata.get("columns", []),
+                "domain": metadata.get("domain"),
+                "logic": metadata.get("logic"),
+                "chart_plan": chart_plan,
+                "table_plan": table_plan,
+            }
+            return {
+                "role": "system",
+                "content": (
+                    "以下是当前会话最近一次数据分析的配置记忆。"
+                    "如果用户提出“换成折线图”“沿用上次分析”“加上环比/同比”这类延续性请求，"
+                    "请把它当作已有分析的增量修改基线，而不是从零开始规划。\n"
+                    f"{json.dumps(snapshot, ensure_ascii=False)}"
+                ),
+            }
+
+        return None
 
     def _tool_status_message(self, tool_name: str) -> str:
         """将工具名转换成更友好的执行状态文案。"""
@@ -868,6 +965,8 @@ class OpsMindAgent:
                 "chart_recommendations": r.get("chart_recommendations", []),
                 "chart_suggestions": r.get("chart_suggestions", {}),
                 "preprocess_report": r.get("preprocess_report", {}),
+                "chart_plan": r.get("chart_plan"),
+                "table_plan": r.get("table_plan"),
                 "domain": r.get("domain"),
                 "logic": r.get("logic"),
             })
