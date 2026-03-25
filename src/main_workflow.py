@@ -9,7 +9,7 @@ import os
 import sys
 import logging
 import inspect
-from typing import Dict, Optional, Any, Tuple, List
+from typing import Dict, Optional, Any, Tuple, List, TYPE_CHECKING
 from enum import Enum
 from datetime import datetime
 from pathlib import Path
@@ -20,15 +20,20 @@ if project_root not in sys.path:
     sys.path.insert(0, project_root)
 
 from src.router import get_intent, route_query, classify_query, IntentResult, Domain, LogicPattern
-from src.services import ChromaKBEngine, DataAnalysisEngine, ChatAssistantEngine
 from src.services.context_manager import ContextManager, SessionContext, get_context_manager
 from src.agent import OpsMindAgent
+from src.utils.encryption import encrypt
 from src.utils.chat_assets import (
     build_asset_timestamp,
+    build_response_blocks_from_markdown,
     build_chart_items,
+    normalize_response_blocks,
     build_table_items,
     build_tool_items,
 )
+
+if TYPE_CHECKING:
+    from src.services import ChromaKBEngine, DataAnalysisEngine, ChatAssistantEngine, DBEngine
 
 load_dotenv()
 
@@ -37,6 +42,8 @@ logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
+
+KB_DOCS_DIR = Path("./data/kb_docs")
 
 
 class IntentType(str, Enum):
@@ -84,9 +91,10 @@ class OpsMindCore:
         self.timeout = timeout
 
         self.context_manager = ContextManager(db_path=db_path)
-        self.chat_engine: Optional[ChatAssistantEngine] = None
-        self.kb_engine: Optional[ChromaKBEngine] = None
-        self.data_engine: Optional[DataAnalysisEngine] = None
+        self.chat_engine: Optional["ChatAssistantEngine"] = None
+        self.kb_engine: Optional["ChromaKBEngine"] = None
+        self.data_engine: Optional["DataAnalysisEngine"] = None
+        self.db_engine: Optional["DBEngine"] = None
         self.agent: Optional[OpsMindAgent] = None
 
         self.current_state = WorkflowState.IDLE
@@ -95,29 +103,40 @@ class OpsMindCore:
 
         logger.info("OpsMind 中枢大脑初始化完成（会话管理已就绪，运行时引擎按需加载）")
 
-    def _ensure_kb_engine(self) -> ChromaKBEngine:
+    def _ensure_kb_engine(self) -> "ChromaKBEngine":
         """按需初始化知识库引擎。"""
         if self.kb_engine is None:
+            from src.services import ChromaKBEngine
             logger.info("按需初始化知识库引擎...")
             self.kb_engine = ChromaKBEngine(embedding_mode="api")
         return self.kb_engine
 
-    def _ensure_chat_engine(self) -> ChatAssistantEngine:
+    def _ensure_chat_engine(self) -> "ChatAssistantEngine":
         """按需初始化轻量聊天引擎。"""
         if self.chat_engine is None:
+            from src.services import ChatAssistantEngine
             logger.info("按需初始化轻量聊天引擎...")
             self.chat_engine = ChatAssistantEngine()
         return self.chat_engine
 
-    def _ensure_data_engine(self) -> DataAnalysisEngine:
+    def _ensure_data_engine(self) -> "DataAnalysisEngine":
         """按需初始化数据分析引擎。"""
         if self.data_engine is None:
+            from src.services import DataAnalysisEngine
             logger.info("按需初始化数据分析引擎...")
             self.data_engine = DataAnalysisEngine(
                 save_charts=True,
                 charts_path=self.charts_path
             )
         return self.data_engine
+
+    def _ensure_db_engine(self) -> "DBEngine":
+        """按需初始化数据库直连引擎。"""
+        if self.db_engine is None:
+            from src.services import DBEngine
+            logger.info("按需初始化数据库直连引擎...")
+            self.db_engine = DBEngine()
+        return self.db_engine
 
     def _ensure_agent(self) -> OpsMindAgent:
         """按需初始化 ReAct Agent。"""
@@ -126,6 +145,8 @@ class OpsMindCore:
             self.agent = OpsMindAgent(
                 knowledge_engine=self._ensure_kb_engine,
                 data_engine=self._ensure_data_engine,
+                db_engine=self._ensure_db_engine,
+                attach_data_file=self.set_uploaded_file,
                 charts_path=self.charts_path
             )
         return self.agent
@@ -160,14 +181,24 @@ class OpsMindCore:
         Returns:
             是否切换成功
         """
+        previous_session_id = self.current_session_id
         result = self.context_manager.switch_session(session_id)
         if result:
             self.current_state = WorkflowState.IDLE
             self.current_intent = None
+
+            if (
+                self.db_engine is not None
+                and previous_session_id
+                and previous_session_id != session_id
+            ):
+                self.db_engine.release_session(previous_session_id)
             
             file_path = self.context_manager.get_session_file(session_id)
             if file_path and os.path.exists(file_path) and self.data_engine is not None:
                 self.data_engine.charts_path = self.charts_path
+            if self.data_engine is not None:
+                self._sync_data_engine_preprocess_state(session_id, data_engine=self.data_engine)
         return result
     
     def delete_session(self, session_id: str) -> bool:
@@ -180,6 +211,8 @@ class OpsMindCore:
         Returns:
             是否删除成功
         """
+        if self.db_engine is not None:
+            self.db_engine.release_session(session_id)
         return self.context_manager.delete_session(session_id)
     
     def list_sessions(self) -> List[Dict]:
@@ -215,7 +248,197 @@ class OpsMindCore:
             session_id = self.current_session_id
         
         self.context_manager.set_session_file(session_id, file_path)
+        session_meta = self._get_session_metadata(session_id)
+        session_meta.pop("table_config", None)
+        session_meta.pop("preprocess_config", None)
+        self.context_manager.db.update_session(session_id, metadata=session_meta)
+        if self.data_engine is not None:
+            if hasattr(self.data_engine, "set_table_config"):
+                self.data_engine.set_table_config(None)
+            if hasattr(self.data_engine, "set_preprocess_config"):
+                self.data_engine.set_preprocess_config(None)
         logger.info(f"上传文件: {file_path} -> 会话: {session_id}")
+
+    def _normalize_db_connection_payload(
+        self,
+        payload: Dict[str, Any],
+        *,
+        require_password: bool,
+    ) -> Dict[str, Any]:
+        raw = dict(payload or {})
+        db_type = str(raw.get("db_type") or "").strip().lower()
+        if db_type not in {"mysql", "sqlite"}:
+            raise ValueError("数据库类型仅支持 mysql 或 sqlite")
+
+        name = str(raw.get("name") or "").strip()
+        if not name:
+            raise ValueError("数据库连接名称不能为空")
+
+        if db_type == "sqlite":
+            host = str(raw.get("host") or "").strip()
+            if not host:
+                raise ValueError("SQLite 连接必须提供文件路径")
+            sqlite_path = self._ensure_db_engine()._validate_sqlite_path(host)
+            return {
+                "name": name,
+                "db_type": "sqlite",
+                "host": str(sqlite_path),
+                "port": None,
+                "database": str(raw.get("database") or sqlite_path.stem),
+                "username": None,
+                "password_enc": None,
+            }
+
+        host = str(raw.get("host") or "").strip()
+        database = str(raw.get("database") or "").strip()
+        username = str(raw.get("username") or "").strip()
+        if not all([host, database, username]):
+            raise ValueError("MySQL 连接必须提供 host、database、username")
+
+        password = raw.get("password")
+        password_enc = raw.get("password_enc")
+        if not password_enc:
+            if require_password and not password:
+                raise ValueError("MySQL 连接必须提供密码")
+            if password:
+                password_enc = encrypt(str(password))
+
+        if not password_enc:
+            raise ValueError("缺少可用的数据库密码")
+
+        port = raw.get("port")
+        return {
+            "name": name,
+            "db_type": "mysql",
+            "host": host,
+            "port": int(port or 3306),
+            "database": database,
+            "username": username,
+            "password_enc": str(password_enc),
+        }
+
+    def get_db_connection_info(self, session_id: str) -> Optional[Dict[str, Any]]:
+        session = self.context_manager.db.get_session(session_id)
+        if session is None:
+            raise ValueError("会话不存在")
+        from src.services import sanitize_connection_info
+        return sanitize_connection_info((session.get("metadata") or {}).get("db_connection"))
+
+    def set_db_connection(self, session_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        session = self.context_manager.db.get_session(session_id)
+        if session is None:
+            raise ValueError("会话不存在")
+
+        conn_config = self._normalize_db_connection_payload(payload, require_password=True)
+        test_result = self._ensure_db_engine().test_connection(conn_config)
+        if not test_result.get("success"):
+            raise ValueError(test_result.get("error") or "数据库连接失败")
+
+        metadata = dict(session.get("metadata") or {})
+        metadata["db_connection"] = conn_config
+        self.context_manager.db.update_session(session_id, metadata=metadata)
+        self.context_manager._session_cache.pop(session_id, None)
+        self._ensure_db_engine().release_session(session_id)
+        info = self.get_db_connection_info(session_id)
+        return dict(info or {})
+
+    def remove_db_connection(self, session_id: str) -> bool:
+        session = self.context_manager.db.get_session(session_id)
+        if session is None:
+            raise ValueError("会话不存在")
+
+        metadata = dict(session.get("metadata") or {})
+        existed = "db_connection" in metadata
+        metadata.pop("db_connection", None)
+        self.context_manager.db.update_session(session_id, metadata=metadata)
+        self.context_manager._session_cache.pop(session_id, None)
+        if self.db_engine is not None:
+            self.db_engine.release_session(session_id)
+        return existed
+
+    def test_db_connection(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        conn_config = self._normalize_db_connection_payload(payload, require_password=True)
+        return self._ensure_db_engine().test_connection(conn_config)
+
+    def test_session_db_connection(self, session_id: str) -> Dict[str, Any]:
+        session = self.context_manager.db.get_session(session_id)
+        if session is None:
+            raise ValueError("会话不存在")
+        conn_config = ((session.get("metadata") or {}).get("db_connection"))
+        if not isinstance(conn_config, dict):
+            raise ValueError("当前会话尚未配置数据库连接")
+        return self._ensure_db_engine().test_connection(conn_config)
+
+    def ingest_knowledge_document(self, file_path: str, source_name: Optional[str] = None) -> Dict[str, Any]:
+        """
+        将文档写入共享知识库，若同名文档已存在则先替换旧块。
+        """
+        from src.services import KBIngestor
+
+        if not os.path.exists(file_path):
+            raise FileNotFoundError(f"文件不存在: {file_path}")
+
+        source = source_name or Path(file_path).name
+        kb_engine = self._ensure_kb_engine()
+        removed_chunks = kb_engine.delete_documents_by_source(source)
+        ingestor = KBIngestor(kb_engine)
+        chunks_added = ingestor.ingest_file(file_path, source_name=source)
+        stats = kb_engine.get_stats()
+        return {
+            "success": True,
+            "filename": source,
+            "chunks_added": chunks_added,
+            "replaced_chunks_removed": removed_chunks,
+            "total_chunks": stats.get("document_chunks", 0),
+            "collection": stats.get("collection"),
+        }
+
+    def list_knowledge_documents(
+        self,
+        *,
+        search: str = "",
+        offset: int = 0,
+        limit: int = 20,
+    ) -> Dict[str, Any]:
+        """列出本地知识库文档目录中的文件，支持搜索与分页。"""
+        KB_DOCS_DIR.mkdir(parents=True, exist_ok=True)
+        normalized_search = search.strip().lower()
+        all_documents: List[Dict[str, Any]] = []
+        for path in sorted(KB_DOCS_DIR.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+            if not path.is_file():
+                continue
+            if normalized_search and normalized_search not in path.name.lower():
+                continue
+            stat = path.stat()
+            all_documents.append({
+                "filename": path.name,
+                "size_bytes": stat.st_size,
+                "updated_at": datetime.fromtimestamp(stat.st_mtime).isoformat(),
+            })
+
+        safe_offset = max(0, offset)
+        safe_limit = max(1, min(limit, 100))
+        sliced_documents = all_documents[safe_offset:safe_offset + safe_limit]
+        return {
+            "documents": sliced_documents,
+            "total_documents": len(all_documents),
+            "offset": safe_offset,
+            "limit": safe_limit,
+            "has_more": safe_offset + safe_limit < len(all_documents),
+        }
+
+    def delete_knowledge_document(self, filename: str) -> Dict[str, Any]:
+        """删除本地知识库文档及其对应向量块。"""
+        safe_name = Path(filename).name
+        target = KB_DOCS_DIR / safe_name
+        removed_chunks = self._ensure_kb_engine().delete_documents_by_source(safe_name)
+        if target.exists():
+            target.unlink()
+        return {
+            "success": True,
+            "filename": safe_name,
+            "removed_chunks": removed_chunks,
+        }
     
     def get_uploaded_file(self, session_id: str = None) -> Optional[str]:
         """
@@ -254,6 +477,15 @@ class OpsMindCore:
         if session_id is None:
             session_id = self.current_session_id
         self.context_manager.set_session_file(session_id, None)
+        session_meta = self._get_session_metadata(session_id)
+        session_meta.pop("table_config", None)
+        session_meta.pop("preprocess_config", None)
+        self.context_manager.db.update_session(session_id, metadata=session_meta)
+        if self.data_engine is not None:
+            if hasattr(self.data_engine, "set_table_config"):
+                self.data_engine.set_table_config(None)
+            if hasattr(self.data_engine, "set_preprocess_config"):
+                self.data_engine.set_preprocess_config(None)
         logger.info(f"已清除会话 {session_id} 的文件")
     
     def recognize_intent(self, query: str, use_context: bool = True) -> Tuple[IntentType, Dict[str, Any]]:
@@ -350,13 +582,19 @@ class OpsMindCore:
                 "session_id": session_id,
             }
     
-    def _handle_rag_query(self, query: str, session_id: str = None) -> Dict[str, Any]:
+    def _handle_rag_query(
+        self,
+        query: str,
+        session_id: str = None,
+        status_callback=None,
+    ) -> Dict[str, Any]:
         """
         处理 RAG（知识库查询）类问题
         
         Args:
             query: 用户查询
             session_id: 会话ID
+            status_callback: 可选流式进度回调
             
         Returns:
             处理结果
@@ -367,9 +605,39 @@ class OpsMindCore:
         try:
             self.current_state = WorkflowState.PROCESSING
             logger.info(f"处理 RAG 查询: {query}")
-            
+
+            tool_calls_log: List[Dict[str, Any]] = []
+            if status_callback:
+                status_callback("intent", {"primary": IntentType.RAG.value, "logic": None, "domain": None})
+                status_callback("status", {"message": "正在查询知识库..."})
+                status_callback("tool", {"name": "query_knowledge_base", "status": "running"})
+
             result = self._ensure_kb_engine().ask_knowledge_base(query)
-            
+            success = result.get("status") == "success"
+            error = result.get("error")
+            tool_calls_log.append({
+                "name": "query_knowledge_base",
+                "args": {"query": query},
+                "status": "success" if success else "error",
+                **({"error": error} if error else {}),
+            })
+
+            if status_callback:
+                event = {"name": "query_knowledge_base", "status": "done" if success else "error"}
+                if error:
+                    event["errorMsg"] = error
+                status_callback("tool", event)
+
+            if not success:
+                raise RuntimeError(error or "知识库查询失败")
+
+            answer = result.get("answer") or ""
+            if status_callback:
+                status_callback("status", {"message": "正在组织回答..."})
+                chunk_size = 24
+                for i in range(0, len(answer), chunk_size):
+                    status_callback("token", {"content": answer[i:i + chunk_size]})
+
             self.current_state = WorkflowState.SUCCESS
             
             return {
@@ -377,9 +645,12 @@ class OpsMindCore:
                 "intent": IntentType.RAG.value,
                 "query": query,
                 "type": "知识库查询",
-                "answer": result.get("answer"),
+                "response": answer,
+                "answer": answer,
                 "sources": result.get("sources", []),
                 "confidence": result.get("confidence", 0),
+                "tool_calls_log": tool_calls_log,
+                "response_streamed": True,
                 "timestamp": datetime.now().isoformat(),
                 "session_id": session_id
             }
@@ -394,6 +665,14 @@ class OpsMindCore:
                 "query": query,
                 "type": "知识库查询",
                 "error": str(e),
+                "tool_calls_log": [
+                    {
+                        "name": "query_knowledge_base",
+                        "args": {"query": query},
+                        "status": "error",
+                        "error": str(e),
+                    }
+                ],
                 "timestamp": datetime.now().isoformat(),
                 "session_id": session_id
             }
@@ -403,6 +682,408 @@ class OpsMindCore:
         session_meta = self.context_manager.db.get_session(session_id)
         meta = (session_meta or {}).get("metadata") or {}
         return meta.get("table_config")
+
+    def _get_session_metadata(self, session_id: str) -> Dict[str, Any]:
+        session_meta = self.context_manager.db.get_session(session_id)
+        return dict((session_meta or {}).get("metadata") or {})
+
+    def _get_session_preprocess_config(self, session_id: str) -> Optional[Dict[str, Any]]:
+        config = self._get_session_metadata(session_id).get("preprocess_config")
+        if not isinstance(config, dict):
+            return None
+        pending_confirmations = list(
+            config.get("pending_confirmations")
+            or config.get("pending_fixes")
+            or []
+        )
+        return {
+            "checked": bool(config.get("checked")),
+            "fixes": list(config.get("fixes", []) or []),
+            "pending_confirmations": pending_confirmations,
+            "pending_fixes": pending_confirmations,
+            "suggested_fixes": list(config.get("suggested_fixes", []) or []),
+            "requires_confirmation": bool(config.get("requires_confirmation")),
+            "last_issues": dict(config.get("last_issues", {}) or {}),
+        }
+
+    def _save_session_preprocess_config(self, session_id: str, config: Dict[str, Any]) -> None:
+        meta = self._get_session_metadata(session_id)
+        meta["preprocess_config"] = {
+            "checked": bool(config.get("checked")),
+            "fixes": list(config.get("fixes", []) or []),
+            "pending_confirmations": list(config.get("pending_confirmations", []) or []),
+            "pending_fixes": list(config.get("pending_confirmations", []) or []),
+            "suggested_fixes": list(config.get("suggested_fixes", []) or []),
+            "requires_confirmation": bool(config.get("requires_confirmation")),
+            "last_issues": dict(config.get("last_issues", {}) or {}),
+        }
+
+        wide_fix = next(
+            (
+                fix for fix in meta["preprocess_config"].get("fixes", []) or []
+                if isinstance(fix, dict)
+                and (fix.get("issue_type") or fix.get("type")) == "wide_table"
+            ),
+            None,
+        )
+        if isinstance(wide_fix, dict):
+            params = wide_fix.get("params")
+            if params is None:
+                params = {k: v for k, v in wide_fix.items() if k not in {"type", "issue_type"}}
+            meta["table_config"] = dict(params)
+        else:
+            meta.pop("table_config", None)
+
+        self.context_manager.db.update_session(session_id, metadata=meta)
+
+    def _normalize_preprocess_issue(self, issue: Dict[str, Any]) -> Dict[str, Any]:
+        issue_type = issue.get("issue_type") or issue.get("type")
+        params = issue.get("params")
+        if params is None:
+            params = issue.get("fix_params")
+        confidence = issue.get("confidence")
+        if confidence is None:
+            confidence = issue.get("llm_confidence", 0.0)
+        user_message = issue.get("user_message") or issue.get("suggestion_text") or issue.get("summary") or ""
+        try:
+            normalized_confidence = float(confidence or 0.0)
+        except (TypeError, ValueError):
+            normalized_confidence = 0.0
+        return {
+            "issue_type": str(issue_type or ""),
+            "user_message": str(user_message or "").strip(),
+            "params": dict(params or {}),
+            "confidence": normalized_confidence,
+        }
+
+    def _normalize_preprocess_payload(self, payload: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if not isinstance(payload, dict):
+            return None
+        normalized = {
+            "auto_applied": [],
+            "ask_issues": [],
+            "inform_issues": [],
+        }
+        for bucket in ("auto_applied", "ask_issues", "inform_issues"):
+            for raw_issue in payload.get(bucket, []) or []:
+                if not isinstance(raw_issue, dict):
+                    continue
+                issue = self._normalize_preprocess_issue(raw_issue)
+                if issue["issue_type"]:
+                    normalized[bucket].append(issue)
+        if "requires_confirmation" in payload:
+            normalized["requires_confirmation"] = bool(payload.get("requires_confirmation"))
+        return normalized
+
+    def _build_fix_entry_from_issue(self, issue: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        normalized = self._normalize_preprocess_issue(issue)
+        if not normalized["issue_type"]:
+            return None
+        return {
+            "issue_type": normalized["issue_type"],
+            "type": normalized["issue_type"],
+            "params": normalized["params"],
+        }
+
+    def _build_runtime_preprocess_config(
+        self,
+        session_id: str,
+    ) -> Optional[Dict[str, Any]]:
+        stored = self._get_session_preprocess_config(session_id) or {}
+        fixes = [dict(item) for item in stored.get("fixes", []) if isinstance(item, dict)]
+
+        legacy_table_config = self._get_session_table_config(session_id)
+        has_wide_fix = any(
+            (item.get("issue_type") or item.get("type")) == "wide_table"
+            for item in fixes
+        )
+        if legacy_table_config and not has_wide_fix:
+            fixes.append({"issue_type": "wide_table", "params": dict(legacy_table_config)})
+
+        if not fixes:
+            return None
+
+        return {
+            "checked": bool(stored.get("checked")),
+            "fixes": fixes,
+        }
+
+    def _sync_data_engine_preprocess_state(
+        self,
+        session_id: str,
+        *,
+        data_engine: Optional["DataAnalysisEngine"] = None,
+    ) -> Optional[Dict[str, Any]]:
+        engine = data_engine or self._ensure_data_engine()
+        runtime_config = self._build_runtime_preprocess_config(session_id)
+        if hasattr(engine, "set_preprocess_config"):
+            engine.set_preprocess_config(runtime_config)
+
+        wide_fix_present = False
+        if runtime_config:
+            wide_fix_present = any(
+                isinstance(item, dict)
+                and (item.get("issue_type") or item.get("type")) == "wide_table"
+                for item in (runtime_config.get("fixes", []) or [])
+            )
+
+        if hasattr(engine, "set_table_config"):
+            engine.set_table_config(None if wide_fix_present else self._get_session_table_config(session_id))
+        return runtime_config
+
+    def update_preprocess_fix(
+        self,
+        session_id: str,
+        issue_type: str,
+        action: str,
+        fix_params: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        session = self.context_manager.db.get_session(session_id)
+        if session is None:
+            return False
+
+        config = self._get_session_preprocess_config(session_id) or {
+            "checked": True,
+            "fixes": [],
+            "pending_confirmations": [],
+            "suggested_fixes": [],
+            "requires_confirmation": False,
+            "last_issues": {},
+        }
+        action = str(action or "").strip().lower()
+        if action not in {"confirm", "revert", "apply"}:
+            raise ValueError(f"不支持的预处理动作: {action}")
+
+        fixes = [
+            item for item in config.get("fixes", [])
+            if isinstance(item, dict) and (item.get("issue_type") or item.get("type")) != issue_type
+        ]
+        pending = [
+            item for item in config.get("pending_confirmations", [])
+            if isinstance(item, dict)
+        ]
+        suggested = [
+            item for item in config.get("suggested_fixes", [])
+            if isinstance(item, dict)
+        ]
+
+        pending_target = next(
+            (
+                item for item in pending
+                if (item.get("issue_type") or item.get("type")) == issue_type
+            ),
+            None,
+        )
+        suggested_target = next(
+            (
+                item for item in suggested
+                if (item.get("issue_type") or item.get("type")) == issue_type
+            ),
+            None,
+        )
+
+        if action == "confirm":
+            if pending_target is None:
+                return True
+            fix_entry = self._build_fix_entry_from_issue(pending_target)
+            if fix_entry is not None:
+                fixes.append(fix_entry)
+            pending = [
+                item for item in pending
+                if (item.get("issue_type") or item.get("type")) != issue_type
+            ]
+
+        elif action == "apply":
+            source_issue = suggested_target or pending_target
+            if source_issue is None:
+                return True
+            fix_entry = self._build_fix_entry_from_issue(source_issue)
+            if fix_entry is not None:
+                fixes.append(fix_entry)
+            pending = [
+                item for item in pending
+                if (item.get("issue_type") or item.get("type")) != issue_type
+            ]
+            suggested = [
+                item for item in suggested
+                if (item.get("issue_type") or item.get("type")) != issue_type
+            ]
+
+        elif action == "revert":
+            pending = [
+                item for item in pending
+                if (item.get("issue_type") or item.get("type")) != issue_type
+            ]
+            suggested = [
+                item for item in suggested
+                if (item.get("issue_type") or item.get("type")) != issue_type
+            ]
+
+        last_issues = self._normalize_preprocess_payload(config.get("last_issues")) or {
+            "auto_applied": [],
+            "ask_issues": [],
+            "inform_issues": [],
+        }
+        last_issues["ask_issues"] = [
+            item for item in last_issues.get("ask_issues", [])
+            if item.get("issue_type") != issue_type
+        ]
+        last_issues["inform_issues"] = [
+            item for item in last_issues.get("inform_issues", [])
+            if item.get("issue_type") != issue_type
+        ]
+
+        config["fixes"] = fixes
+        config["pending_confirmations"] = pending
+        config["suggested_fixes"] = suggested
+        config["last_issues"] = last_issues
+        config["requires_confirmation"] = bool(pending)
+
+        self._save_session_preprocess_config(session_id, config)
+        if self.data_engine is not None:
+            self._sync_data_engine_preprocess_state(session_id, data_engine=self.data_engine)
+        return True
+
+    def _check_and_advise_preprocessing(
+        self,
+        file_path: str,
+        query: str,
+        session_id: str,
+        status_callback=None,
+    ) -> Optional[Dict[str, Any]]:
+        existing = self._get_session_preprocess_config(session_id)
+        if existing is not None and existing.get("checked") is True:
+            cached_payload = self._normalize_preprocess_payload(existing.get("last_issues")) or {
+                "auto_applied": [],
+                "ask_issues": [],
+                "inform_issues": [],
+            }
+            if existing.get("requires_confirmation"):
+                self._sync_data_engine_preprocess_state(session_id, data_engine=None)
+                if status_callback:
+                    status_callback("status", {"message": "这份表格还有待确认的调整，我先把可调预览重新打开。"})
+                    status_callback("tool", {"name": "preprocess_data", "status": "done"})
+                    if cached_payload:
+                        status_callback("preprocessing_issues", cached_payload)
+                return {
+                    **cached_payload,
+                    "requires_confirmation": True,
+                } if cached_payload else {
+                    "auto_applied": [],
+                    "ask_issues": [],
+                    "inform_issues": [],
+                    "requires_confirmation": True,
+                }
+            if status_callback:
+                status_callback("status", {"message": "正在读取已确认的数据调整..."})
+            self._sync_data_engine_preprocess_state(
+                session_id,
+                data_engine=self.data_engine if self.data_engine is not None else None,
+            )
+            if status_callback and (existing.get("fixes") or []):
+                status_callback("status", {"message": "已沿用当前会话的数据调整设置"})
+                status_callback("tool", {"name": "preprocess_data", "status": "done"})
+            return None
+
+        data_engine = self._ensure_data_engine()
+        if not hasattr(data_engine, "load_data") or not hasattr(data_engine, "preprocessor"):
+            logger.info("当前数据引擎不支持预处理诊断，跳过 preprocessing advisor")
+            return None
+
+        if status_callback:
+            status_callback("status", {"message": "正在检查数据格式..."})
+            status_callback("tool", {"name": "preprocess_data", "status": "running"})
+
+        try:
+            df = data_engine.load_data(file_path)
+        except Exception as exc:
+            logger.warning(f"预处理诊断加载文件失败，跳过: {exc}")
+            if status_callback:
+                status_callback("tool", {
+                    "name": "preprocess_data",
+                    "status": "error",
+                    "errorMsg": "读取数据失败，无法执行预处理检查",
+                })
+            return None
+
+        preprocessor = getattr(data_engine, "preprocessor", None)
+        if preprocessor is None or not hasattr(preprocessor, "llm_diagnose_and_evaluate"):
+            if status_callback:
+                status_callback("tool", {
+                    "name": "preprocess_data",
+                    "status": "error",
+                    "errorMsg": "当前环境未启用预处理能力",
+                })
+            return None
+
+        if status_callback:
+            status_callback("status", {"message": "正在识别表头、时间列和异常结构..."})
+
+        evaluated = preprocessor.llm_diagnose_and_evaluate(df, query)
+
+        auto_applied: List[Dict[str, Any]] = []
+        ask_issues: List[Dict[str, Any]] = []
+        inform_issues: List[Dict[str, Any]] = []
+        persisted_fixes: List[Dict[str, Any]] = []
+        pending_confirmations: List[Dict[str, Any]] = []
+        suggested_fixes: List[Dict[str, Any]] = []
+
+        for issue in evaluated:
+            payload = issue.to_payload() if hasattr(issue, "to_payload") else self._normalize_preprocess_issue(issue)
+            decision = getattr(issue, "decision", None)
+            if decision is None and isinstance(issue, dict):
+                decision = issue.get("decision")
+            if decision is None:
+                decision = payload.get("decision")
+            decision = str(decision or "").strip().lower()
+            fix_entry = self._build_fix_entry_from_issue(payload)
+
+            if decision == "auto":
+                auto_applied.append(payload)
+                if fix_entry is not None:
+                    persisted_fixes.append(fix_entry)
+            elif decision == "ask":
+                ask_issues.append(payload)
+                pending_confirmations.append(payload)
+            elif decision == "inform":
+                inform_issues.append(payload)
+                suggested_fixes.append(payload)
+
+        payload = {
+            "auto_applied": auto_applied,
+            "ask_issues": ask_issues,
+            "inform_issues": inform_issues,
+            "requires_confirmation": bool(ask_issues),
+        }
+
+        self._save_session_preprocess_config(
+            session_id,
+            {
+                "checked": True,
+                "fixes": persisted_fixes,
+                "pending_confirmations": pending_confirmations,
+                "suggested_fixes": suggested_fixes,
+                "requires_confirmation": bool(ask_issues),
+                "last_issues": payload if (auto_applied or ask_issues or inform_issues) else {},
+            },
+        )
+        self._sync_data_engine_preprocess_state(session_id, data_engine=data_engine)
+
+        if status_callback:
+            if auto_applied:
+                status_callback(
+                    "status",
+                    {"message": "已自动修复：" + "；".join(item["user_message"] for item in auto_applied)},
+                )
+            if auto_applied or ask_issues or inform_issues:
+                if ask_issues:
+                    status_callback("status", {"message": "发现需要你确认的结构调整，先看一下预处理卡片。"})
+                status_callback("preprocessing_issues", payload)
+            status_callback("tool", {"name": "preprocess_data", "status": "done"})
+
+        if auto_applied or ask_issues or inform_issues:
+            return payload
+        return None
 
     def _derive_route_capabilities(
         self,
@@ -461,6 +1142,7 @@ class OpsMindCore:
         route_info: Dict[str, Any],
         *,
         has_file: bool,
+        has_db_connection: bool = False,
     ) -> Tuple[IntentType, Dict[str, Any]]:
         """
         对低置信度 CHAT 结果做保守降级。
@@ -474,10 +1156,28 @@ class OpsMindCore:
         except (TypeError, ValueError):
             return intent, route_info
 
+        normalized = query.lower()
+
+        if intent == IntentType.CHAT and has_db_connection:
+            db_keywords = (
+                "数据库", "sql", "schema", "表结构", "字段",
+                "select", "from ", "where ", "join ", "查询表",
+            )
+            if any(keyword in normalized for keyword in db_keywords):
+                logger.info("CHAT 命中数据库信号且会话已配置数据库，降级为 DATA 处理")
+                return (
+                    IntentType.DATA,
+                    {
+                        **route_info,
+                        "primary": IntentType.DATA.value,
+                        "needs_data": True,
+                        "route_reason": "db_capability_chat_demoted_to_data",
+                    },
+                )
+
         if intent != IntentType.CHAT or confidence >= 0.65 or not has_file:
             return intent, route_info
 
-        normalized = query.lower()
         data_keywords = (
             "分析", "统计", "图表", "趋势", "异常", "核查",
             "检查", "对比", "数据", "表", "报表", "明细",
@@ -515,7 +1215,7 @@ class OpsMindCore:
 
     def _analyze_with_optional_business_context(
         self,
-        data_engine: DataAnalysisEngine,
+        data_engine: "DataAnalysisEngine",
         file_path: str,
         query: str,
         *,
@@ -628,6 +1328,7 @@ class OpsMindCore:
                 "answer": response,
                 "sources": kb_sources,
                 "tool_calls_log": tool_calls_log,
+                "response_blocks": build_response_blocks_from_markdown(response),
                 "logic": logic,
                 "domain": domain,
                 "timestamp": datetime.now().isoformat(),
@@ -635,7 +1336,7 @@ class OpsMindCore:
             }
 
         data_engine = self._ensure_data_engine()
-        data_engine.set_table_config(self._get_session_table_config(session_id))
+        self._sync_data_engine_preprocess_state(session_id, data_engine=data_engine)
 
         if status_callback:
             status_callback("status", {"message": "正在结合规则分析数据..."})
@@ -693,6 +1394,14 @@ class OpsMindCore:
         else:
             mixed_response = data_response or mixed_intro
 
+        kb_blocks = build_response_blocks_from_markdown(mixed_intro) if mixed_intro else []
+        data_blocks = list(data_result.get("response_blocks", []) or [])
+        mixed_blocks = kb_blocks + (
+            [*build_response_blocks_from_markdown("基于上述规则的数据分析结果：")] + data_blocks
+            if mixed_intro and data_blocks
+            else data_blocks
+        )
+
         self.current_state = WorkflowState.SUCCESS
         return {
             **data_result,
@@ -703,6 +1412,7 @@ class OpsMindCore:
             "answer": mixed_response,
             "sources": kb_sources,
             "tool_calls_log": tool_calls_log,
+            "response_blocks": mixed_blocks or data_result.get("response_blocks"),
             "domain": domain,
             "logic": logic,
             "session_id": session_id,
@@ -743,6 +1453,7 @@ class OpsMindCore:
                 "answer": response,
                 "sources": [],
                 "tool_calls_log": tool_calls_log,
+                "response_blocks": build_response_blocks_from_markdown(response),
                 "logic": logic,
                 "domain": domain,
                 "timestamp": datetime.now().isoformat(),
@@ -750,7 +1461,7 @@ class OpsMindCore:
             }
 
         data_engine = self._ensure_data_engine()
-        data_engine.set_table_config(self._get_session_table_config(session_id))
+        self._sync_data_engine_preprocess_state(session_id, data_engine=data_engine)
 
         if status_callback:
             status_callback("status", {"message": "先分析数据中的异常与关键指标..."})
@@ -846,6 +1557,7 @@ class OpsMindCore:
                 "answer": mixed_response,
                 "sources": [],
                 "tool_calls_log": tool_calls_log,
+                "response_blocks": build_response_blocks_from_markdown(mixed_response),
                 "logic": logic,
                 "domain": domain,
                 "timestamp": datetime.now().isoformat(),
@@ -861,6 +1573,10 @@ class OpsMindCore:
         else:
             mixed_response = data_response or kb_intro
 
+        mixed_blocks = list(data_result.get("response_blocks", []) or [])
+        if kb_intro:
+            mixed_blocks = mixed_blocks + build_response_blocks_from_markdown(kb_intro)
+
         self.current_state = WorkflowState.SUCCESS
         return {
             **data_result,
@@ -871,6 +1587,7 @@ class OpsMindCore:
             "answer": mixed_response,
             "sources": kb_sources,
             "tool_calls_log": tool_calls_log,
+            "response_blocks": mixed_blocks or data_result.get("response_blocks"),
             "domain": domain,
             "logic": logic,
             "session_id": session_id,
@@ -914,7 +1631,7 @@ class OpsMindCore:
             
             if not os.path.exists(uploaded_file):
                 logger.error("上传的文件已被删除或移动")
-                self.context_manager.set_session_file(session_id, None)
+                self.clear_uploaded_file(session_id)
                 self.current_state = WorkflowState.WAITING_FILE
                 
                 return {
@@ -932,11 +1649,7 @@ class OpsMindCore:
             domain = ir.domain if ir else None
             logic  = ir.logic  if ir else None
             data_engine = self._ensure_data_engine()
-
-            # 从 session metadata 读取用户确认的宽表转换配置
-            session_meta = self.context_manager.db.get_session(session_id)
-            table_config = (session_meta or {}).get("metadata") or {}
-            data_engine.set_table_config(table_config.get("table_config"))
+            self._sync_data_engine_preprocess_state(session_id, data_engine=data_engine)
 
             logger.info(f"分析文件: {uploaded_file} (domain={domain}, logic={logic})")
             result = data_engine.analyze(uploaded_file, query, domain=domain, logic=logic)
@@ -1005,11 +1718,13 @@ class OpsMindCore:
 
             # 获取会话关联的文件
             file_path = self.context_manager.get_session_file(session_id)
+            session_metadata = self._get_session_metadata(session_id)
+            has_db_connection = isinstance(session_metadata.get("db_connection"), dict)
 
             # 若有文件但文件已不存在，清除并提示
             if file_path and not os.path.exists(file_path):
                 logger.warning(f"文件已丢失: {file_path}，清除会话文件记录")
-                self.context_manager.set_session_file(session_id, None)
+                self.clear_uploaded_file(session_id)
                 file_path = None
 
             # 获取会话历史（最近 10 条）供 Agent 使用
@@ -1024,6 +1739,7 @@ class OpsMindCore:
                 intent=intent,
                 route_info=route_info,
                 has_file=file_path is not None,
+                has_db_connection=has_db_connection,
             )
             capabilities = self._derive_route_capabilities(
                 query=query,
@@ -1031,11 +1747,82 @@ class OpsMindCore:
                 route_info=route_info,
                 has_file=file_path is not None,
             )
+            preprocessing_issues = None
+            if file_path and capabilities.get("needs_data"):
+                preprocessing_issues = self._check_and_advise_preprocessing(
+                    file_path=file_path,
+                    query=query,
+                    session_id=session_id,
+                    status_callback=status_callback,
+                )
+                if preprocessing_issues and preprocessing_issues.get("requires_confirmation"):
+                    waiting_response = (
+                        "我先替你试做了一版数据整理，但这份表格还有歧义。"
+                        "你可以直接看预览并调整源表理解方式，确认后我再继续分析。"
+                    )
+                    result = {
+                        "status": "waiting",
+                        "intent": intent.value,
+                        "query": query,
+                        "type": "预处理确认",
+                        "message": "请先确认数据整理方式，我会在你确认后继续分析",
+                        "response": waiting_response,
+                        "answer": waiting_response,
+                        "accepted_formats": [".xlsx", ".xls", ".csv"],
+                        "preprocessing_issues": preprocessing_issues,
+                        "domain": route_info.get("domain"),
+                        "logic": route_info.get("logic"),
+                        "tool_calls_log": [{"name": "preprocess_data", "status": "done"}],
+                    }
+                    result["session_id"] = session_id
+                    result.setdefault("timestamp", datetime.now().isoformat())
+                    asset_ts = build_asset_timestamp(result.get("timestamp"))
+                    result["chart_items"] = build_chart_items(result, asset_ts)
+                    result["table_items"] = build_table_items(result, asset_ts)
+                    result["tool_items"] = build_tool_items(result.get("tool_calls_log", []))
+                    result["response_blocks"] = normalize_response_blocks(
+                        result.get("response_blocks"),
+                        content=result.get("response") or result.get("answer", ""),
+                        charts=result.get("chart_items"),
+                        tables=result.get("table_items"),
+                    )
+
+                    self.current_state = WorkflowState.WAITING_FILE
+                    self.current_intent = intent
+
+                    self.context_manager.add_message(
+                        role="assistant",
+                        content=waiting_response,
+                        intent=intent.value,
+                        session_id=session_id,
+                        metadata={
+                            "sources": [],
+                            "charts": [],
+                            "tables": [],
+                            "tool_calls": result.get("tool_calls_log", []),
+                            "tools": result.get("tool_items", []),
+                            "agent_trace": result.get("agent_trace", []),
+                            "response_blocks": result.get("response_blocks", []),
+                            "logic": result.get("logic"),
+                            "domain": result.get("domain"),
+                            "analysis_query": query,
+                            "preprocessing_issues": preprocessing_issues,
+                        }
+                    )
+                    self.context_manager.auto_title_from_first_message(session_id)
+                    return result
+
             if intent == IntentType.CHAT:
                 result = self._handle_chat_query(
                     query=query,
                     session_id=session_id,
                     session_messages=history,
+                    status_callback=status_callback,
+                )
+            elif intent == IntentType.RAG and not capabilities["needs_data"]:
+                result = self._handle_rag_query(
+                    query=query,
+                    session_id=session_id,
                     status_callback=status_callback,
                 )
             elif (
@@ -1055,6 +1842,8 @@ class OpsMindCore:
                 result = self._ensure_agent().run(
                     query=query,
                     file_path=file_path,
+                    session_id=session_id,
+                    session_metadata=session_metadata,
                     session_messages=history,
                     progress_callback=status_callback,
                 )
@@ -1064,8 +1853,16 @@ class OpsMindCore:
             result.setdefault("timestamp", datetime.now().isoformat())
             asset_ts = build_asset_timestamp(result.get("timestamp"))
             result["chart_items"] = build_chart_items(result, asset_ts)
-            result["table_items"] = build_table_items(result, asset_ts)
+            result["table_items"] = result.get("table_items") or build_table_items(result, asset_ts)
             result["tool_items"] = build_tool_items(result.get("tool_calls_log", []))
+            result["response_blocks"] = normalize_response_blocks(
+                result.get("response_blocks"),
+                content=result.get("response") or result.get("answer", ""),
+                charts=result.get("chart_items"),
+                tables=result.get("table_items"),
+            )
+            if preprocessing_issues is not None:
+                result["preprocessing_issues"] = preprocessing_issues
 
             # 更新当前意图状态（兼容 get_status()）
             intent_str = result.get("intent", "RAG")
@@ -1085,7 +1882,9 @@ class OpsMindCore:
 
             # 保存助手回复到会话
             answer_content = result.get("response") or result.get("answer", "")
-            if result.get("status") in ("success", "waiting") and answer_content:
+            if result.get("status") in ("success", "waiting") and (
+                answer_content or result.get("response_blocks")
+            ):
                 self.context_manager.add_message(
                     role="assistant",
                     content=answer_content,
@@ -1097,6 +1896,8 @@ class OpsMindCore:
                         "tables": result.get("table_items", []),
                         "tool_calls": result.get("tool_calls_log", []),
                         "tools": result.get("tool_items", []),
+                        "agent_trace": result.get("agent_trace", []),
+                        "response_blocks": result.get("response_blocks", []),
                         "logic": result.get("logic"),
                         "domain": result.get("domain"),
                         "analysis_query": result.get("query") or query,
@@ -1104,6 +1905,8 @@ class OpsMindCore:
                         "columns": result.get("columns", []),
                         "chart_plan": result.get("chart_plan"),
                         "table_plan": result.get("table_plan"),
+                        "preprocessing_issues": result.get("preprocessing_issues"),
+                        "db_query_export": result.get("db_query_export"),
                     }
                 )
                 self.context_manager.auto_title_from_first_message(session_id)

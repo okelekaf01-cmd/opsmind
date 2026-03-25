@@ -7,6 +7,7 @@ OpsMind ReAct Agent
 import os
 import sys
 import json
+import inspect
 import logging
 from time import monotonic
 from typing import Dict, List, Optional, Any, Callable, Union
@@ -24,6 +25,7 @@ from src.utils.llm_timeouts import (
     LLM_TIMEOUT_SECONDS,
     MIN_AGENT_FINALIZATION_TIMEOUT_SECONDS,
 )
+from src.utils.chat_assets import build_response_blocks_from_markdown
 
 load_dotenv()
 
@@ -157,6 +159,51 @@ TOOLS: List[Dict] = [
                 "required": ["file_path", "query", "chart_plan", "table_plan"]
             }
         }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_db_schema",
+            "description": (
+                "获取当前 session 关联数据库的表结构。"
+                "执行 SQL 查询前应先调用，确认可用的表和字段。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "keyword": {
+                        "type": "string",
+                        "description": "按表名关键词过滤（可选）"
+                    },
+                    "table_names": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "指定要查看的表名列表（可选）"
+                    }
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "execute_sql",
+            "description": (
+                "对当前 session 关联的数据库执行只读 SELECT 查询。"
+                "查询结果会自动注册为当前会话的数据集，可继续分析。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "sql": {
+                        "type": "string",
+                        "description": "要执行的 SELECT SQL 语句"
+                    }
+                },
+                "required": ["sql"]
+            }
+        }
     }
 ]
 
@@ -178,6 +225,8 @@ class OpsMindAgent:
     def __init__(self,
                  knowledge_engine: Union[Any, Callable[[], Any]],
                  data_engine: Union[Any, Callable[[], Any]],
+                 db_engine: Optional[Union[Any, Callable[[], Any]]] = None,
+                 attach_data_file: Optional[Callable[[str, str], None]] = None,
                  charts_path: str = "./data/exports/charts",
                  max_iterations: int = 6):
         """
@@ -191,6 +240,8 @@ class OpsMindAgent:
         """
         self.knowledge_engine = knowledge_engine
         self.data_engine = data_engine
+        self.db_engine = db_engine
+        self.attach_data_file = attach_data_file
         self.charts_path = charts_path
         self.max_iterations = max_iterations
 
@@ -198,6 +249,7 @@ class OpsMindAgent:
 
         # 存储最近一次 analyze_data 完整结果，供 run() 合并到返回值
         self._last_analysis_result: Optional[Dict] = None
+        self._last_db_query_result: Optional[Dict[str, Any]] = None
 
         logger.info("OpsMindAgent 初始化完成")
 
@@ -212,6 +264,12 @@ class OpsMindAgent:
         if callable(self.data_engine):
             self.data_engine = self.data_engine()
         return self.data_engine
+
+    def _get_db_engine(self):
+        """按需获取数据库引擎。"""
+        if callable(self.db_engine):
+            self.db_engine = self.db_engine()
+        return self.db_engine
 
     def _get_client(self) -> OpenAI:
         """按需创建 LLM 客户端，避免在构造阶段因缺 key 阻断整个链路。"""
@@ -230,6 +288,8 @@ class OpsMindAgent:
     def run(self,
             query: str,
             file_path: Optional[str] = None,
+            session_id: Optional[str] = None,
+            session_metadata: Optional[Dict[str, Any]] = None,
             session_messages: Optional[List[Dict]] = None,
             progress_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None) -> Dict[str, Any]:
         """
@@ -244,14 +304,17 @@ class OpsMindAgent:
             与原 pipeline 兼容的结果字典
         """
         self._last_analysis_result = None
+        self._last_db_query_result = None
         tool_calls_log: List[Dict] = []
+        agent_trace: List[Dict[str, Any]] = []
         tools_used: List[str] = []
         # 方案 A：重复调用指纹集合，key = (tool_name, sorted_args_json)
         call_fingerprints: set = set()
         started_at = monotonic()
 
         # ── 构建初始 messages ────────────────────────────────────────────────
-        system_prompt = self._build_system_prompt(file_path)
+        session_metadata = dict(session_metadata or {})
+        system_prompt = self._build_system_prompt(file_path, session_metadata)
         raw_history = (session_messages or [])[-10:]
         analysis_memory_message = self._build_analysis_memory_message(raw_history)
         # 只保留 role/content 字段，去除数据库附加字段（id, session_id, metadata 等）
@@ -276,6 +339,12 @@ class OpsMindAgent:
                 break
 
             logger.info(f"[Agent] 第 {iteration + 1} 轮 LLM 调用")
+            self._record_trace(
+                agent_trace,
+                progress_callback,
+                f"第 {iteration + 1} 轮推理：分析当前问题并决定下一步动作。",
+                phase="agent_loop",
+            )
             self._emit_progress(
                 progress_callback,
                 "status",
@@ -300,6 +369,12 @@ class OpsMindAgent:
             if not msg.tool_calls:
                 final_text = msg.content or ""
                 logger.info(f"[Agent] 完成，无工具调用，直接回复")
+                self._record_trace(
+                    agent_trace,
+                    progress_callback,
+                    "本轮无需继续调用工具，开始整理最终回答。",
+                    phase="agent_loop",
+                )
                 self._emit_final_answer_events(
                     final_text,
                     tools_used,
@@ -309,6 +384,7 @@ class OpsMindAgent:
                     final_text,
                     tools_used,
                     tool_calls_log,
+                    agent_trace=agent_trace,
                     response_streamed=True,
                 )
 
@@ -339,6 +415,12 @@ class OpsMindAgent:
                     args = {}
 
                 logger.info(f"[Agent] 调用工具: {tool_name}, 参数: {args}")
+                self._record_trace(
+                    agent_trace,
+                    progress_callback,
+                    f"准备调用工具 `{tool_name}`。",
+                    phase="tool_dispatch",
+                )
                 self._emit_progress(
                     progress_callback,
                     "tool",
@@ -355,19 +437,41 @@ class OpsMindAgent:
                 remaining_budget = self._remaining_agent_budget(started_at)
                 if remaining_budget <= MIN_AGENT_FINALIZATION_TIMEOUT_SECONDS:
                     logger.warning("[Agent] 剩余预算不足，停止开启新工具调用")
+                    self._record_trace(
+                        agent_trace,
+                        progress_callback,
+                        "剩余预算不足，停止新的工具调用，转入结论整理。",
+                        phase="guardrail",
+                        level="warning",
+                    )
                     tool_result = json.dumps(
                         {"error": "剩余处理时间不足，已停止新的工具调用，请基于已有结果给出结论。"},
                         ensure_ascii=False
                     )
                 elif fingerprint in call_fingerprints:
                     logger.warning(f"[Agent] 重复调用拦截: {tool_name}，参数与上次完全相同，跳过执行")
+                    self._record_trace(
+                        agent_trace,
+                        progress_callback,
+                        f"检测到 `{tool_name}` 重复调用，已跳过并要求重新决策。",
+                        phase="guardrail",
+                        level="warning",
+                    )
                     tool_result = json.dumps(
                         {"error": "已重复调用相同参数，本次跳过。请换用不同参数或直接给出结论。"},
                         ensure_ascii=False
                     )
                 else:
                     call_fingerprints.add(fingerprint)
-                    tool_result = self._execute_tool(tool_name, args, file_path)
+                    tool_result = self._execute_tool(
+                        tool_name,
+                        args,
+                        file_path,
+                        session_id=session_id,
+                        session_metadata=session_metadata,
+                        progress_callback=progress_callback,
+                        agent_trace=agent_trace,
+                    )
 
                 # 方案 B：修复 status 判断，兼容 {"success": false} 和 {"error": ...} 两种格式
                 try:
@@ -393,6 +497,20 @@ class OpsMindAgent:
                 if _is_error:
                     tool_event["errorMsg"] = _rd.get("error", "工具执行失败")
                     failed_tool_reflections.append(f"{tool_name}: {tool_event['errorMsg']}")
+                    self._record_trace(
+                        agent_trace,
+                        progress_callback,
+                        f"工具 `{tool_name}` 执行失败：{tool_event['errorMsg']}",
+                        phase="tool_result",
+                        level="warning",
+                    )
+                else:
+                    self._record_trace(
+                        agent_trace,
+                        progress_callback,
+                        f"工具 `{tool_name}` 执行完成，已拿到结果。",
+                        phase="tool_result",
+                    )
                 self._emit_progress(progress_callback, "tool", tool_event)
 
                 # 追加 tool result 消息
@@ -415,6 +533,13 @@ class OpsMindAgent:
 
         # 超过最大迭代次数，强制最后一次调用（不带工具）
         logger.warning(f"[Agent] 达到最大迭代次数 {self.max_iterations}，强制终止")
+        self._record_trace(
+            agent_trace,
+            progress_callback,
+            f"达到最大迭代次数 {self.max_iterations}，停止继续调用工具并整理当前结果。",
+            phase="guardrail",
+            level="warning",
+        )
 
         # 方案 D：压缩 messages 中的 tool result 噪声，提取成功/失败摘要，避免 LLM 在嘈杂上下文中生成低质量结论
         tool_summaries = []
@@ -446,6 +571,12 @@ class OpsMindAgent:
             "status",
             {"message": "正在整理最终回答..."},
         )
+        self._record_trace(
+            agent_trace,
+            progress_callback,
+            "开始汇总已有结果并生成最终回答。",
+            phase="finalize",
+        )
         remaining_budget = self._remaining_agent_budget(started_at)
         if remaining_budget <= MIN_AGENT_FINALIZATION_TIMEOUT_SECONDS:
             final_text = (
@@ -462,6 +593,7 @@ class OpsMindAgent:
                 final_text,
                 tools_used,
                 tool_calls_log,
+                agent_trace=agent_trace,
                 response_streamed=True,
             )
 
@@ -493,6 +625,7 @@ class OpsMindAgent:
             final_text,
             tools_used,
             tool_calls_log,
+            agent_trace=agent_trace,
             response_streamed=True,
         )
 
@@ -500,7 +633,16 @@ class OpsMindAgent:
     # 工具执行分发
     # ─────────────────────────────────────────────────────────────────────────
 
-    def _execute_tool(self, name: str, args: Dict, file_path: Optional[str]) -> str:
+    def _execute_tool(
+        self,
+        name: str,
+        args: Dict,
+        file_path: Optional[str],
+        session_id: Optional[str] = None,
+        session_metadata: Optional[Dict[str, Any]] = None,
+        progress_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+        agent_trace: Optional[List[Dict[str, Any]]] = None,
+    ) -> str:
         """
         分发工具调用，返回 JSON 字符串
 
@@ -525,6 +667,8 @@ class OpsMindAgent:
                     query=args.get("query", ""),
                     domain=args.get("domain"),
                     logic=args.get("logic"),
+                    progress_callback=progress_callback,
+                    agent_trace=agent_trace,
                 )
 
             elif name == "execute_analysis":
@@ -543,6 +687,29 @@ class OpsMindAgent:
                     table_plan=args.get("table_plan", {}),
                     domain=args.get("domain"),
                     logic=args.get("logic"),
+                    progress_callback=progress_callback,
+                    agent_trace=agent_trace,
+                )
+
+            elif name == "get_db_schema":
+                if not session_id:
+                    return json.dumps({"error": "缺少 session_id，无法访问数据库"}, ensure_ascii=False)
+                return self._handle_get_db_schema(
+                    session_id=session_id,
+                    session_metadata=session_metadata or {},
+                    keyword=args.get("keyword"),
+                    table_names=args.get("table_names"),
+                )
+
+            elif name == "execute_sql":
+                if not session_id:
+                    return json.dumps({"error": "缺少 session_id，无法执行数据库查询"}, ensure_ascii=False)
+                return self._handle_execute_sql(
+                    sql=args.get("sql", ""),
+                    session_id=session_id,
+                    session_metadata=session_metadata or {},
+                    progress_callback=progress_callback,
+                    agent_trace=agent_trace,
                 )
 
             else:
@@ -565,6 +732,25 @@ class OpsMindAgent:
             progress_callback(event_type, payload)
         except Exception:
             logger.debug("[Agent] progress_callback 发送失败", exc_info=True)
+
+    def _record_trace(
+        self,
+        agent_trace: Optional[List[Dict[str, Any]]],
+        progress_callback: Optional[Callable[[str, Dict[str, Any]], None]],
+        message: str,
+        *,
+        phase: str,
+        level: str = "info",
+    ) -> None:
+        entry = {
+            "message": message,
+            "phase": phase,
+            "level": level,
+            "timestamp": datetime.now().strftime("%H:%M:%S"),
+        }
+        if agent_trace is not None:
+            agent_trace.append(entry)
+        self._emit_progress(progress_callback, "agent_trace", entry)
 
     @staticmethod
     def _remaining_agent_budget(started_at: float) -> float:
@@ -612,6 +798,8 @@ class OpsMindAgent:
             "get_data_info": "正在读取数据结构...",
             "plan_analysis": "正在规划分析步骤...",
             "execute_analysis": "正在生成图表、表格与洞察...",
+            "get_db_schema": "正在读取数据库表结构...",
+            "execute_sql": "正在执行数据库查询...",
         }.get(tool_name, f"正在执行 {tool_name} ...")
 
     def _emit_final_answer_events(
@@ -722,7 +910,9 @@ class OpsMindAgent:
                                file_path: str,
                                query: str,
                                domain: Optional[str] = None,
-                               logic: Optional[str] = None) -> str:
+                               logic: Optional[str] = None,
+                               progress_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+                               agent_trace: Optional[List[Dict[str, Any]]] = None) -> str:
         """
         调用 DataAnalysisEngine.plan_analysis()，
         返回规划摘要给 Agent LLM（ok_charts / skip_charts / ok_tables + 完整 plan）。
@@ -735,9 +925,17 @@ class OpsMindAgent:
             )
 
         try:
-            result = self._get_data_engine().plan_analysis(
-                file_path, query, domain=domain, logic=logic
-            )
+            plan_sig = inspect.signature(self._get_data_engine().plan_analysis)
+            kwargs: Dict[str, Any] = {"domain": domain, "logic": logic}
+            if "progress_callback" in plan_sig.parameters:
+                kwargs["progress_callback"] = lambda payload: self._record_trace(
+                    agent_trace,
+                    progress_callback,
+                    str(payload.get("message") or "").strip(),
+                    phase=str(payload.get("phase") or "plan_analysis"),
+                    level=str(payload.get("level") or "info"),
+                )
+            result = self._get_data_engine().plan_analysis(file_path, query, **kwargs)
         except Exception as e:
             logger.error(f"[Agent] plan_analysis 异常: {e}", exc_info=True)
             return json.dumps({"success": False, "error": str(e)}, ensure_ascii=False)
@@ -767,12 +965,14 @@ class OpsMindAgent:
         return json.dumps(payload, ensure_ascii=False)
 
     def _handle_execute_analysis(self,
-                                  file_path: str,
-                                  query: str,
-                                  chart_plan: Dict,
-                                  table_plan: Dict,
+                                 file_path: str,
+                                 query: str,
+                                 chart_plan: Dict,
+                                 table_plan: Dict,
                                   domain: Optional[str] = None,
-                                  logic: Optional[str] = None) -> str:
+                                  logic: Optional[str] = None,
+                                  progress_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+                                  agent_trace: Optional[List[Dict[str, Any]]] = None) -> str:
         """
         调用 DataAnalysisEngine.execute_analysis()，
         存储完整结果到 self._last_analysis_result，
@@ -785,13 +985,22 @@ class OpsMindAgent:
             )
 
         try:
-            result = self._get_data_engine().execute_analysis(
-                file_path, query,
-                chart_plan=chart_plan,
-                table_plan=table_plan,
-                domain=domain,
-                logic=logic,
-            )
+            exec_sig = inspect.signature(self._get_data_engine().execute_analysis)
+            kwargs: Dict[str, Any] = {
+                "chart_plan": chart_plan,
+                "table_plan": table_plan,
+                "domain": domain,
+                "logic": logic,
+            }
+            if "progress_callback" in exec_sig.parameters:
+                kwargs["progress_callback"] = lambda payload: self._record_trace(
+                    agent_trace,
+                    progress_callback,
+                    str(payload.get("message") or "").strip(),
+                    phase=str(payload.get("phase") or "execute_analysis"),
+                    level=str(payload.get("level") or "info"),
+                )
+            result = self._get_data_engine().execute_analysis(file_path, query, **kwargs)
         except Exception as e:
             logger.error(f"[Agent] execute_analysis 异常: {e}", exc_info=True)
             return json.dumps({"success": False, "error": str(e)}, ensure_ascii=False)
@@ -833,13 +1042,103 @@ class OpsMindAgent:
 
         return json.dumps(payload, ensure_ascii=False)
 
+    def _get_db_connection_config(self, session_metadata: Dict[str, Any]) -> Dict[str, Any]:
+        conn_config = (session_metadata or {}).get("db_connection")
+        if not isinstance(conn_config, dict):
+            raise ValueError("当前会话未配置数据库连接，请先在侧边栏配置数据源")
+        return conn_config
+
+    def _handle_get_db_schema(
+        self,
+        *,
+        session_id: str,
+        session_metadata: Dict[str, Any],
+        keyword: Optional[str] = None,
+        table_names: Optional[List[str]] = None,
+    ) -> str:
+        db_engine = self._get_db_engine()
+        if db_engine is None:
+            return json.dumps({"error": "数据库能力未启用"}, ensure_ascii=False)
+
+        schema = db_engine.get_schema(
+            session_id=session_id,
+            conn_config=self._get_db_connection_config(session_metadata),
+            keyword=keyword,
+            table_names=table_names if isinstance(table_names, list) else None,
+        )
+        return json.dumps({"success": True, **schema}, ensure_ascii=False)
+
+    def _handle_execute_sql(
+        self,
+        *,
+        sql: str,
+        session_id: str,
+        session_metadata: Dict[str, Any],
+        progress_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+        agent_trace: Optional[List[Dict[str, Any]]] = None,
+    ) -> str:
+        db_engine = self._get_db_engine()
+        if db_engine is None:
+            return json.dumps({"error": "数据库能力未启用"}, ensure_ascii=False)
+        if self.attach_data_file is None:
+            return json.dumps({"error": "当前环境不支持注册数据库查询结果"}, ensure_ascii=False)
+
+        self._record_trace(
+            agent_trace,
+            progress_callback,
+            "开始执行只读 SQL，并把结果注册为当前会话的数据集。",
+            phase="tool_execute_sql",
+        )
+
+        execution = db_engine.execute_safe_sql(
+            sql,
+            session_id=session_id,
+            conn_config=self._get_db_connection_config(session_metadata),
+        )
+        export_payload = db_engine.handle_query_result(
+            execution["dataframe"],
+            session_id=session_id,
+            sql=execution["requested_sql"],
+            status_callback=progress_callback,
+            attach_file=self.attach_data_file,
+        )
+        self._last_db_query_result = export_payload
+
+        return json.dumps(
+            {
+                "success": True,
+                "rows": execution["rows"],
+                "columns": execution["columns"],
+                "mode": export_payload["mode"],
+                "filename": export_payload["filename"],
+                "preview_rows": export_payload["preview_rows"],
+                "message": export_payload["message"],
+                "truncated": execution.get("truncated", False),
+            },
+            ensure_ascii=False,
+        )
+
     # ─────────────────────────────────────────────────────────────────────────
     # 辅助方法
     # ─────────────────────────────────────────────────────────────────────────
 
-    def _build_system_prompt(self, file_path: Optional[str]) -> str:
+    def _build_system_prompt(
+        self,
+        file_path: Optional[str],
+        session_metadata: Optional[Dict[str, Any]] = None,
+    ) -> str:
         """构建 System Prompt"""
         has_file = bool(file_path and os.path.exists(file_path))
+        db_conn = ((session_metadata or {}).get("db_connection"))
+        db_section = ""
+        if isinstance(db_conn, dict):
+            db_section = (
+                "\n"
+                "数据库补充能力：\n"
+                f"- 当前已连接数据库：{db_conn.get('name')}（{db_conn.get('db_type')} / {db_conn.get('database')}）\n"
+                "- 先调用 get_db_schema 理解表结构，再调用 execute_sql 执行只读查询\n"
+                "- execute_sql 的结果会自动登记为当前会话数据集，后续可继续走数据分析工具\n"
+            )
 
         # ── 基础身份 ──────────────────────────────────────────────────────────
         base = (
@@ -871,6 +1170,8 @@ class OpsMindAgent:
                 "你拥有以下工具（无文件时仅 query_knowledge_base 有意义）：\n"
                 "1. query_knowledge_base：查询企业知识库（政策/制度/规范/流程）\n"
                 "2-4. get_data_info / plan_analysis / execute_analysis：数据分析三步骤（需先上传文件）\n"
+                "5-6. get_db_schema / execute_sql：数据库直连分析（需当前会话已配置数据库）\n"
+                + db_section
             )
         else:
             # ── 有文件模式：数据分析专家 ─────────────────────────────────────
@@ -882,7 +1183,9 @@ class OpsMindAgent:
                 "1. query_knowledge_base：查询企业知识库（政策/制度/规范/流程）\n"
                 "2. get_data_info：获取数据文件结构信息（列名、缺失率、唯一值数、高基数标记）\n"
                 "3. plan_analysis：制定分析计划（确定图表/表格类型和列映射），不渲染图表\n"
-                "4. execute_analysis：执行分析计划（渲染图表、生成表格、撰写洞察）\n\n"
+                "4. execute_analysis：执行分析计划（渲染图表、生成表格、撰写洞察）\n"
+                "5. get_db_schema：读取数据库表结构（如果当前会话已绑定数据库）\n"
+                "6. execute_sql：执行只读 SQL 并把结果注册为当前数据集（如果当前会话已绑定数据库）\n\n"
                 "数据分析标准流程（必须按顺序）：\n"
                 "  步骤1: get_data_info → 了解数据结构\n"
                 "  步骤2: plan_analysis → 制定图表/表格计划，检查 skip_charts\n"
@@ -902,13 +1205,14 @@ class OpsMindAgent:
                 "- 若 execute_analysis 返回 failed_charts 非空，说明渲染时出错；\n"
                 "  向用户说明原因，不要重复调用相同参数的工具\n"
                 "- 工具调用失败时，告知用户失败原因，不要重复调用相同参数\n"
+                + db_section
             )
 
     def _infer_intent(self, tools_used: List[str]) -> str:
         """根据实际调用的工具推断意图类型"""
         has_rag = "query_knowledge_base" in tools_used
         has_data = any(t in tools_used for t in (
-            "get_data_info", "plan_analysis", "execute_analysis"
+            "get_data_info", "plan_analysis", "execute_analysis", "get_db_schema", "execute_sql"
         ))
 
         if has_rag and has_data:
@@ -924,6 +1228,7 @@ class OpsMindAgent:
                       response_text: str,
                       tools_used: List[str],
                       tool_calls_log: List[Dict],
+                      agent_trace: Optional[List[Dict[str, Any]]] = None,
                       response_streamed: bool = False) -> Dict[str, Any]:
         """
         合并最终文字回答与 analyze_data 完整结果，
@@ -948,6 +1253,10 @@ class OpsMindAgent:
             "chart_analysis": "",
             "data_shape": "",
             "columns": [],
+            "agent_trace": agent_trace or [],
+            "response_blocks": build_response_blocks_from_markdown(response_text),
+            "db_query_export": None,
+            "table_items": [],
         }
 
         # 若有 analyze_data 结果，合并完整数据字段
@@ -969,6 +1278,16 @@ class OpsMindAgent:
                 "table_plan": r.get("table_plan"),
                 "domain": r.get("domain"),
                 "logic": r.get("logic"),
+            })
+            if intent == "DATA" and r.get("response_blocks"):
+                base["response_blocks"] = r.get("response_blocks", [])
+
+        if self._last_db_query_result and not self._last_analysis_result:
+            base.update({
+                "db_query_export": self._last_db_query_result,
+                "table_items": list(self._last_db_query_result.get("table_items", []) or []),
+                "columns": list(self._last_db_query_result.get("columns", []) or []),
+                "data_shape": f"{self._last_db_query_result.get('total_rows', 0)} rows",
             })
 
         return base

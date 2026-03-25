@@ -92,7 +92,7 @@ def test_agent_adds_failure_reflection_before_forced_final_answer(tmp_path, monk
     monkeypatch.setattr(
         agent,
         "_execute_tool",
-        lambda name, args, file_path: json.dumps(
+        lambda name, args, file_path, **kwargs: json.dumps(
             {"error": "缺少 file_path，无法继续"},
             ensure_ascii=False,
         ),

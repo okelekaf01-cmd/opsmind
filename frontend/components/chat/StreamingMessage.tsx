@@ -1,12 +1,25 @@
 'use client'
 
+import { AgentTraceCard }   from '@/components/chat/AgentTraceCard'
+import { AssistantResponseBlocks } from '@/components/chat/AssistantResponseBlocks'
+import { DBQueryExportCard } from '@/components/chat/DBQueryExportCard'
 import { ErrorBanner }     from '@/components/ui/ErrorBanner'
 import { IntentBadge }     from '@/components/chat/IntentBadge'
+import { PreprocessingAdvisorCard } from '@/components/chat/PreprocessingAdvisorCard'
 import { ToolCallCard }    from '@/components/chat/ToolCallCard'
 import { ChartViewer }     from '@/components/visualization/ChartViewer'
 import { TableViewer }     from '@/components/visualization/TableViewer'
 import { MarkdownContent } from '@/components/chat/MarkdownContent'
-import type { ChartItem, TableItem, ToolCall } from '@/types'
+import { extractResponseBlocks } from '@/lib/responseBlocks'
+import type {
+  AgentTraceEntry,
+  AssistantResponseBlock,
+  ChartItem,
+  DBQueryExport,
+  PreprocessingIssues,
+  TableItem,
+  ToolCall,
+} from '@/types'
 
 export interface StreamingState {
   statusMessage?: string
@@ -15,13 +28,18 @@ export interface StreamingState {
   logic?:   string
   domain?:  string
   tools:    ToolCall[]
+  blocks:   AssistantResponseBlock[]
+  agentTrace: AgentTraceEntry[]
   charts:   ChartItem[]
   tables:   TableItem[]
+  preprocessingIssues?: PreprocessingIssues
+  dbQueryExport?: DBQueryExport
   error:    boolean
   errorMessage?: string
 }
 
 interface StreamingMessageProps extends StreamingState {
+  sessionId?: string
   onRetry: () => void
 }
 
@@ -32,12 +50,20 @@ export function StreamingMessage({
   logic,
   domain,
   tools,
+  blocks,
+  agentTrace,
   charts,
   tables,
+  preprocessingIssues,
+  dbQueryExport,
+  sessionId,
   error,
   errorMessage,
   onRetry,
 }: StreamingMessageProps) {
+  const responseBlocks = extractResponseBlocks({ blocks })
+  const renderBlocks = responseBlocks.length > 0
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', padding: '2px 0' }}>
 
@@ -72,59 +98,86 @@ export function StreamingMessage({
         <ToolCallCard tools={tools} streamDone={false} disconnected={error} />
       )}
 
-      <div style={{ fontSize: '16px' }}>
-        {content
-          ? <MarkdownContent content={content} showCursor={!error} />
-          : <span style={{ color: 'var(--text-subtle)', fontSize: '14px' }}>
-              正在生成…
-              {!error && (
-                <span style={{
-                  display:       'inline-block',
-                  width:         '2px',
-                  height:        '13px',
-                  background:    'var(--text-muted)',
-                  marginLeft:    '2px',
-                  verticalAlign: 'text-bottom',
-                  animation:     'cursor-blink 1s step-start infinite',
-                }} />
-              )}
-            </span>
-        }
-      </div>
-
-      {charts.length > 0 && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          {charts.map(c => c.type === 'png' ? (
-            <a
-              key={c.filename}
-              href={c.url}
-              download={c.filename}
-              style={{
-                display:        'inline-flex',
-                alignItems:     'center',
-                gap:            '6px',
-                padding:        '7px 14px',
-                borderRadius:   'var(--radius)',
-                border:         '1px solid var(--border)',
-                background:     'var(--surface)',
-                color:          'var(--text-muted)',
-                fontSize:       '13px',
-                textDecoration: 'none',
-                width:          'fit-content',
-              }}
-            >
-              ↓ 下载静态图（{c.chart_type ?? 'PNG'}）
-            </a>
-          ) : (
-            <ChartViewer key={c.filename} filename={c.filename} />
-          ))}
-        </div>
+      {agentTrace.length > 0 && (
+        <AgentTraceCard traces={agentTrace} streamDone={false} />
       )}
 
-      {tables.length > 0 && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          {tables.map(t => <TableViewer key={t.filename} table={t} />)}
-        </div>
+      {preprocessingIssues && (
+        <PreprocessingAdvisorCard
+          issues={preprocessingIssues}
+          sessionId={sessionId}
+        />
+      )}
+
+      {dbQueryExport && (
+        <DBQueryExportCard payload={dbQueryExport} />
+      )}
+
+      {renderBlocks ? (
+        <AssistantResponseBlocks
+          blocks={responseBlocks}
+          charts={charts}
+          tables={tables}
+          showCursor={!error}
+          isStreaming={true}
+        />
+      ) : (
+        <>
+          <div style={{ fontSize: '16px' }}>
+            {content
+              ? <MarkdownContent content={content} showCursor={!error} />
+              : <span style={{ color: 'var(--text-subtle)', fontSize: '14px' }}>
+                  正在生成…
+                  {!error && (
+                    <span style={{
+                      display:       'inline-block',
+                      width:         '2px',
+                      height:        '13px',
+                      background:    'var(--text-muted)',
+                      marginLeft:    '2px',
+                      verticalAlign: 'text-bottom',
+                      animation:     'cursor-blink 1s step-start infinite',
+                    }} />
+                  )}
+                </span>
+            }
+          </div>
+
+          {charts.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              {charts.map(c => c.type === 'png' ? (
+                <a
+                  key={c.filename}
+                  href={c.url}
+                  download={c.filename}
+                  style={{
+                    display:        'inline-flex',
+                    alignItems:     'center',
+                    gap:            '6px',
+                    padding:        '7px 14px',
+                    borderRadius:   'var(--radius)',
+                    border:         '1px solid var(--border)',
+                    background:     'var(--surface)',
+                    color:          'var(--text-muted)',
+                    fontSize:       '13px',
+                    textDecoration: 'none',
+                    width:          'fit-content',
+                  }}
+                >
+                  ↓ 下载静态图（{c.chart_type ?? 'PNG'}）
+                </a>
+              ) : (
+                <ChartViewer key={c.filename} filename={c.filename} />
+              ))}
+            </div>
+          )}
+
+          {tables.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              {tables.map(t => <TableViewer key={t.filename} table={t} />)}
+            </div>
+          )}
+        </>
       )}
 
       {error && <ErrorBanner onRetry={onRetry} message={errorMessage} />}

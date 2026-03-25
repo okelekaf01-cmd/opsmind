@@ -14,6 +14,8 @@ from src.api.schemas import (
     DeleteSessionResponse,
     MessageItem,
     MessagesResponse,
+    PreprocessFixRequest,
+    PreprocessFixResponse,
     RenameSessionRequest,
     RenameSessionResponse,
     SessionInfo,
@@ -23,11 +25,71 @@ from src.api.schemas import (
 from src.main_workflow import OpsMindCore
 from src.utils.chat_assets import (
     normalize_chart_items,
+    normalize_response_blocks,
     normalize_table_items,
     normalize_tool_items,
 )
 
 router = APIRouter()
+
+
+def _normalize_preprocessing_issues(payload):
+    if not isinstance(payload, dict):
+        return payload
+
+    normalized = {
+        "auto_applied": [],
+        "ask_issues": [],
+        "inform_issues": [],
+    }
+    for bucket in ("auto_applied", "ask_issues", "inform_issues"):
+        for raw_issue in payload.get(bucket, []) or []:
+            if not isinstance(raw_issue, dict):
+                continue
+            issue_type = raw_issue.get("issue_type") or raw_issue.get("type")
+            params = raw_issue.get("params")
+            if params is None:
+                params = raw_issue.get("fix_params")
+            confidence = raw_issue.get("confidence")
+            if confidence is None:
+                confidence = raw_issue.get("llm_confidence", 0.0)
+            user_message = (
+                raw_issue.get("user_message")
+                or raw_issue.get("suggestion_text")
+                or raw_issue.get("summary")
+                or ""
+            )
+            if issue_type:
+                normalized[bucket].append({
+                    "issue_type": str(issue_type),
+                    "user_message": str(user_message or "").strip(),
+                    "params": dict(params or {}),
+                    "confidence": float(confidence or 0.0),
+                })
+
+    if "requires_confirmation" in payload:
+        normalized["requires_confirmation"] = bool(payload.get("requires_confirmation"))
+    return normalized
+
+
+def _normalize_db_query_export(payload):
+    if not isinstance(payload, dict):
+        return payload
+
+    normalized = {
+        "mode": str(payload.get("mode") or ""),
+        "filename": str(payload.get("filename") or ""),
+        "total_rows": int(payload.get("total_rows") or 0),
+        "columns": [str(column) for column in payload.get("columns", []) or []],
+        "preview_rows": [
+            row for row in payload.get("preview_rows", []) or []
+            if isinstance(row, dict)
+        ],
+        "message": str(payload.get("message") or "").strip(),
+    }
+    if payload.get("file_path"):
+        normalized["file_path"] = str(payload.get("file_path"))
+    return normalized
 
 
 @router.get("/sessions", response_model=SessionListResponse)
@@ -76,13 +138,24 @@ def get_messages(
     messages = []
     for message in raw:
         metadata = message.get("metadata") or {}
+        charts = normalize_chart_items(metadata.get("charts"))
+        tables = normalize_table_items(metadata.get("tables"))
         messages.append(MessageItem(
             **message,
             logic=metadata.get("logic"),
             domain=metadata.get("domain"),
-            charts=normalize_chart_items(metadata.get("charts")),
-            tables=normalize_table_items(metadata.get("tables")),
+            charts=charts,
+            tables=tables,
             tools=normalize_tool_items(metadata.get("tools"), metadata.get("tool_calls")),
+            agentTrace=metadata.get("agent_trace"),
+            response_blocks=normalize_response_blocks(
+                metadata.get("response_blocks"),
+                content=message.get("content") or "",
+                charts=charts,
+                tables=tables,
+            ),
+            preprocessingIssues=_normalize_preprocessing_issues(metadata.get("preprocessing_issues")),
+            dbQueryExport=_normalize_db_query_export(metadata.get("db_query_export")),
         ))
     return MessagesResponse(session_id=session_id, messages=messages)
 
@@ -122,6 +195,26 @@ def set_table_config(
     meta["table_config"] = body.config
     core.context_manager.db.update_session(session_id, metadata=meta)
     return {"success": True, "config": body.config}
+
+
+@router.patch("/sessions/{session_id}/preprocess", response_model=PreprocessFixResponse)
+def update_preprocess_fix(
+    session_id: str,
+    body: PreprocessFixRequest,
+    core: OpsMindCore = Depends(get_opsmind_core),
+):
+    """
+    更新会话级预处理修复配置。
+    """
+    result = core.update_preprocess_fix(session_id, body.issue_type, body.action, body.params)
+    if result is False:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    return PreprocessFixResponse(
+        success=True,
+        issue_type=body.issue_type,
+        action=body.action,
+        params=body.params,
+    )
 
 
 @router.patch("/sessions/{session_id}", response_model=RenameSessionResponse)

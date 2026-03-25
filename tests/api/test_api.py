@@ -42,6 +42,17 @@ def _collect_sse_messages(response) -> list[tuple[str, str]]:
     return items
 
 
+def _extract_response_blocks(payload):
+    if isinstance(payload, list):
+        return payload
+    if isinstance(payload, dict):
+        if isinstance(payload.get("blocks"), list):
+            return payload["blocks"]
+        if isinstance(payload.get("response_blocks"), list):
+            return payload["response_blocks"]
+    return None
+
+
 # ─────────────────────────── 1. 健康检查 ─────────────────────────────────────
 
 def test_health(client):
@@ -155,6 +166,11 @@ def test_get_messages(client):
     assert assistant["charts"][0]["type"] == "html"
     assert assistant["tables"][0]["table_type"] == "trend"
     assert assistant["tools"][0]["name"] == "plan_analysis"
+    assert assistant["agentTrace"][0]["phase"] == "agent_loop"
+    issue = assistant["preprocessingIssues"]["ask_issues"][0]
+    assert issue["issue_type"] == "wide_table"
+    assert issue["params"]["action"] == "melt"
+    assert issue["confidence"] == pytest.approx(0.78)
 
 
 def test_get_messages_normalizes_legacy_chart_and_tool_metadata(client, mock_core):
@@ -182,6 +198,69 @@ def test_get_messages_normalizes_legacy_chart_and_tool_metadata(client, mock_cor
     assert message["tools"][0]["name"] == "get_data_info"
 
 
+def test_get_messages_exposes_response_blocks_field(client, mock_core):
+    expected_blocks = [
+        {
+            "type": "paragraph",
+            "content": "先看结论：本月销售额环比增长 12%。",
+        },
+        {
+            "type": "chart_ref",
+            "ref": "line",
+        },
+    ]
+    mock_core.context_manager.get_messages.return_value = [
+        {
+            "id": 11,
+            "session_id": "sess-001",
+            "role": "assistant",
+            "content": "先看结论：本月销售额环比增长 12%。",
+            "timestamp": "2026-03-25T09:00:00",
+            "intent": "DATA",
+            "metadata": {
+                "response_blocks": expected_blocks,
+            },
+        }
+    ]
+
+    resp = client.get("/api/sessions/sess-001/messages")
+
+    assert resp.status_code == 200
+    message = resp.json()["messages"][0]
+    assert message["response_blocks"] == expected_blocks
+    assert message["metadata"]["response_blocks"] == expected_blocks
+
+
+def test_get_messages_exposes_db_query_export_field(client, mock_core):
+    mock_core.context_manager.get_messages.return_value = [
+        {
+            "id": 12,
+            "session_id": "sess-001",
+            "role": "assistant",
+            "content": "我已经把数据库查询结果挂到当前会话。",
+            "timestamp": "2026-03-25T09:05:00",
+            "intent": "DATA",
+            "metadata": {
+                "db_query_export": {
+                    "mode": "exported",
+                    "filename": "db_sess-001_123.xlsx",
+                    "total_rows": 1240,
+                    "columns": ["部门", "人数"],
+                    "preview_rows": [{"部门": "研发", "人数": 120}],
+                    "message": "查询返回 1240 行，已导出为当前会话数据集。",
+                },
+            },
+        }
+    ]
+
+    resp = client.get("/api/sessions/sess-001/messages")
+
+    assert resp.status_code == 200
+    message = resp.json()["messages"][0]
+    assert message["dbQueryExport"]["mode"] == "exported"
+    assert message["dbQueryExport"]["total_rows"] == 1240
+
+
 def test_get_messages_session_not_found(client, mock_core):
     mock_core.context_manager.get_messages.return_value = None
     resp = client.get("/api/sessions/no-such-id/messages")
@@ -198,6 +277,118 @@ def test_clear_session_messages(client, mock_core):
 def test_clear_session_messages_not_found(client, mock_core):
     mock_core.clear_session.return_value = False
     resp = client.delete("/api/sessions/no-such-id/messages")
+    assert resp.status_code == 404
+
+
+def test_get_db_connection_returns_null_when_not_configured(client, mock_core):
+    mock_core.get_db_connection_info.return_value = None
+    resp = client.get("/api/sessions/sess-001/db-connection")
+    assert resp.status_code == 200
+    assert resp.json() is None
+    mock_core.get_db_connection_info.assert_called_once_with("sess-001")
+
+
+def test_set_db_connection(client, mock_core):
+    payload = {
+        "name": "HR 数据库",
+        "db_type": "mysql",
+        "host": "127.0.0.1",
+        "port": 3306,
+        "database": "hr_db",
+        "username": "readonly",
+        "password": "secret",
+    }
+    resp = client.post("/api/sessions/sess-001/db-connection", json=payload)
+    assert resp.status_code == 200
+    assert resp.json()["name"] == "HR 数据库"
+    mock_core.set_db_connection.assert_called_once()
+
+
+def test_remove_db_connection(client, mock_core):
+    resp = client.delete("/api/sessions/sess-001/db-connection")
+    assert resp.status_code == 200
+    assert resp.json()["success"] is True
+    mock_core.remove_db_connection.assert_called_once_with("sess-001")
+
+
+def test_test_saved_db_connection(client, mock_core):
+    resp = client.post("/api/sessions/sess-001/db-connection/test", json=None)
+    assert resp.status_code == 200
+    assert resp.json()["success"] is True
+    mock_core.test_session_db_connection.assert_called_once_with("sess-001")
+
+
+def test_test_unsaved_db_connection(client, mock_core):
+    payload = {
+        "name": "临时 SQLite",
+        "db_type": "sqlite",
+        "host": "/tmp/demo.sqlite3",
+        "port": None,
+        "database": None,
+        "username": None,
+        "password": None,
+    }
+    resp = client.post("/api/sessions/sess-001/db-connection/test", json=payload)
+    assert resp.status_code == 200
+    assert resp.json()["latency_ms"] == 18
+    mock_core.test_db_connection.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {
+            "action": "confirm",
+            "issue_type": "wide_table",
+            "params": {
+                "action": "melt",
+                "id_vars": ["省份"],
+                "value_vars": ["2021", "2022"],
+            },
+        },
+        {
+            "action": "apply",
+            "issue_type": "metadata_rows",
+            "params": {
+                "header_row": 1,
+                "skip_rows": [0],
+            },
+        },
+        {
+            "action": "revert",
+            "issue_type": "wide_table",
+            "params": None,
+        },
+    ],
+)
+def test_update_preprocess_fix_actions(client, mock_core, payload):
+    resp = client.patch("/api/sessions/sess-001/preprocess", json=payload)
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["success"] is True
+    assert body["action"] == payload["action"]
+    assert body["issue_type"] == payload["issue_type"]
+    assert body["params"] == payload["params"]
+
+    call_args = mock_core.update_preprocess_fix.call_args.args
+    assert call_args[0] == "sess-001"
+    assert payload["action"] in call_args
+    assert payload["issue_type"] in call_args
+    if payload["params"] is None:
+        assert any(arg is None for arg in call_args)
+    else:
+        assert payload["params"] in call_args
+
+
+def test_update_preprocess_fix_session_not_found(client, mock_core):
+    mock_core.update_preprocess_fix.return_value = False
+
+    resp = client.patch(
+        "/api/sessions/no-such-id/preprocess",
+        json={"action": "revert", "issue_type": "subtotal_rows", "params": None},
+    )
+
     assert resp.status_code == 404
 
 
@@ -229,6 +420,42 @@ def test_upload_invalid_type(client):
     )
     assert resp.status_code == 400
     assert ".txt" in resp.json()["detail"]
+
+
+def test_upload_knowledge_document(client, mock_core):
+    resp = client.post(
+        "/api/kb/upload",
+        files={"file": ("员工请假制度.md", "# 员工请假制度\n请假需审批".encode("utf-8"), "text/markdown")},
+    )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["success"] is True
+    assert body["filename"] == "员工请假制度.md"
+    assert body["chunks_added"] == 6
+    mock_core.ingest_knowledge_document.assert_called_once()
+
+
+def test_list_knowledge_documents(client, mock_core):
+    resp = client.get("/api/kb/documents")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["total_chunks"] == 42
+    assert body["total_documents"] == 1
+    assert body["has_more"] is False
+    assert body["documents"][0]["filename"] == "员工请假制度.md"
+    mock_core.list_knowledge_documents.assert_called_once_with(search="", offset=0, limit=20)
+
+
+def test_delete_knowledge_document(client, mock_core):
+    resp = client.delete("/api/kb/documents/%E5%91%98%E5%B7%A5%E8%AF%B7%E5%81%87%E5%88%B6%E5%BA%A6.md")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["success"] is True
+    assert body["removed_chunks"] == 6
+    mock_core.delete_knowledge_document.assert_called_once_with("员工请假制度.md")
 
 
 # ─────────────────────────── 4. SSE 流式对话 ─────────────────────────────────
@@ -363,6 +590,216 @@ def test_chat_stream_emits_status_and_tool_progress(client, mock_core):
     assert tool_payloads[0]["name"] == "get_data_info"
     assert tool_payloads[0]["status"] == "running"
     assert tool_payloads[1]["status"] == "done"
+
+
+def test_chat_stream_emits_preprocessing_issues_event(client, mock_core):
+    def side_effect(query, session_id, status_callback):
+        status_callback("status", {"message": "正在检查数据格式..."})
+        status_callback("tool", {"name": "preprocess_data", "status": "running"})
+        status_callback(
+            "preprocessing_issues",
+            {
+                "auto_applied": [],
+                "ask_issues": [
+                    {
+                        "issue_type": "wide_table",
+                        "user_message": "检测到宽表格式，建议把年份改成单独一列后再继续分析。",
+                        "params": {
+                            "action": "melt",
+                            "id_vars": ["省份"],
+                            "value_vars": ["2021", "2022"],
+                        },
+                        "confidence": 0.82,
+                    }
+                ],
+                "inform_issues": [],
+            },
+        )
+        status_callback("tool", {"name": "preprocess_data", "status": "done"})
+        return {
+            "status": "success",
+            "response": "我先帮你整理了一下数据。",
+            "answer": "我先帮你整理了一下数据。",
+            "intent": "DATA",
+            "logic": "TREND",
+            "domain": "FINANCE",
+            "chart_files": [],
+            "interactive_charts": {},
+            "tables": [],
+            "table_config_file": None,
+            "preprocessing_issues": {
+                "auto_applied": [],
+                "ask_issues": [
+                    {
+                        "issue_type": "wide_table",
+                        "user_message": "检测到宽表格式，建议把年份改成单独一列后再继续分析。",
+                        "params": {
+                            "action": "melt",
+                            "id_vars": ["省份"],
+                            "value_vars": ["2021", "2022"],
+                        },
+                        "confidence": 0.82,
+                    }
+                ],
+                "inform_issues": [],
+            },
+        }
+
+    mock_core.process_query.side_effect = side_effect
+    stream_ctx = client.stream(
+        "POST",
+        "/api/chat/stream",
+        json={"session_id": "sess-001", "query": "分析这份数据"},
+    )
+    messages = _collect_sse_messages(stream_ctx)
+
+    event_names = [event for event, _ in messages]
+    assert "preprocessing_issues" in event_names, f"缺少 preprocessing_issues 事件，实际: {event_names}"
+
+    preprocessing_payload = next(
+        json.loads(data)
+        for event, data in messages
+        if event == "preprocessing_issues"
+    )
+    assert preprocessing_payload["ask_issues"][0]["issue_type"] == "wide_table"
+
+
+def test_chat_stream_emits_agent_trace_event(client, mock_core):
+    def side_effect(query, session_id, status_callback):
+        status_callback("status", {"message": "正在思考..."})
+        status_callback(
+            "agent_trace",
+            {
+                "message": "第 1 轮推理：分析当前问题并决定下一步动作。",
+                "phase": "agent_loop",
+                "level": "info",
+                "timestamp": "10:00:01",
+            },
+        )
+        return {
+            "status": "success",
+            "response": "分析完成",
+            "answer": "分析完成",
+            "intent": "DATA",
+            "logic": "TREND",
+            "domain": "FINANCE",
+            "chart_files": [],
+            "interactive_charts": {},
+            "tables": [],
+            "table_config_file": None,
+            "agent_trace": [
+                {
+                    "message": "第 1 轮推理：分析当前问题并决定下一步动作。",
+                    "phase": "agent_loop",
+                    "level": "info",
+                    "timestamp": "10:00:01",
+                }
+            ],
+        }
+
+    mock_core.process_query.side_effect = side_effect
+    stream_ctx = client.stream(
+        "POST",
+        "/api/chat/stream",
+        json={"session_id": "sess-001", "query": "分析这份数据"},
+    )
+    messages = _collect_sse_messages(stream_ctx)
+
+    trace_payload = next(
+        json.loads(data)
+        for event, data in messages
+        if event == "agent_trace"
+    )
+    assert trace_payload["phase"] == "agent_loop"
+    assert "第 1 轮推理" in trace_payload["message"]
+
+
+def test_chat_stream_emits_response_blocks_event(client, mock_core):
+    expected_blocks = [
+        {
+            "type": "paragraph",
+            "content": "这是结构化回答。",
+        },
+        {
+            "type": "chart_ref",
+            "ref": "bar",
+        },
+    ]
+
+    def side_effect(query, session_id, status_callback):
+        status_callback("status", {"message": "正在组织结构化回答..."})
+        return {
+            "status": "success",
+            "response": "这是结构化回答。",
+            "answer": "这是结构化回答。",
+            "intent": "DATA",
+            "logic": "TREND",
+            "domain": "FINANCE",
+            "response_blocks": expected_blocks,
+            "chart_files": [],
+            "interactive_charts": {},
+            "tables": [],
+            "table_config_file": None,
+        }
+
+    mock_core.process_query.side_effect = side_effect
+    stream_ctx = client.stream(
+        "POST",
+        "/api/chat/stream",
+        json={"session_id": "sess-001", "query": "请用结构化块回答"},
+    )
+    messages = _collect_sse_messages(stream_ctx)
+
+    response_blocks_payloads = [
+        json.loads(data)
+        for event, data in messages
+        if event == "response_blocks"
+    ]
+
+    assert response_blocks_payloads, "缺少 response_blocks 事件"
+    assert _extract_response_blocks(response_blocks_payloads[0]) == expected_blocks
+
+
+def test_chat_stream_emits_db_query_export_event(client, mock_core):
+    def side_effect(query, session_id, status_callback):
+        status_callback("status", {"message": "正在执行数据库查询..."})
+        return {
+            "status": "success",
+            "response": "已完成数据库查询。",
+            "answer": "已完成数据库查询。",
+            "intent": "DATA",
+            "logic": None,
+            "domain": None,
+            "db_query_export": {
+                "mode": "inline",
+                "filename": "db_sess-001_123.xlsx",
+                "total_rows": 36,
+                "columns": ["部门", "人数"],
+                "preview_rows": [{"部门": "研发", "人数": 120}],
+                "message": "查询返回 36 行，已加载为当前会话的数据集。",
+            },
+            "chart_files": [],
+            "interactive_charts": {},
+            "tables": [],
+            "table_config_file": None,
+        }
+
+    mock_core.process_query.side_effect = side_effect
+    stream_ctx = client.stream(
+        "POST",
+        "/api/chat/stream",
+        json={"session_id": "sess-001", "query": "查一下部门人数"},
+    )
+    messages = _collect_sse_messages(stream_ctx)
+
+    payloads = [
+        json.loads(data)
+        for event, data in messages
+        if event == "db_query_export"
+    ]
+
+    assert payloads, "缺少 db_query_export 事件"
+    assert payloads[0]["filename"] == "db_sess-001_123.xlsx"
 
 
 def test_chat_stream_skips_token_replay_when_response_already_streamed(client, mock_core):

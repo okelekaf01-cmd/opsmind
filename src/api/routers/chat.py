@@ -5,12 +5,16 @@ POST /api/chat/stream  → text/event-stream (SSE)
 SSE 事件规范：
   event: status   data: {"message": "..."}
   event: tool     data: {"name": "...", "status": "running"|"done"|"error", "errorMsg": "..."}
+  event: agent_trace data: {"message": "...", "phase": "...", "level": "info"|"warning"|"error", "timestamp": "HH:MM:SS"}
   event: intent   data: {"primary": "DATA", "logic": "TREND", "domain": "FINANCE"}
   event: token    data: {"content": "..."}       ← 模拟流式，按 CHUNK_SIZE 切割
+  event: response_blocks data: {"blocks": [{"type":"paragraph"|"chart_ref"|"table_ref", ...}, ...]}
   event: charts   data: {"files": [ChartItem, ...]}
     ChartItem: {"filename", "url", "type": "html"|"png", "chart_type": "bar"|"scatter"|...}
   event: tables   data: {"files": [TableItem, ...]}
     TableItem: {"filename", "url", "table_type": "groupby"|"pivot"|...}
+  event: preprocessing_issues data: {"auto_applied": [...], "ask_issues": [...], "inform_issues": [...]}
+  event: db_query_export data: {"mode": "inline"|"exported", "filename": "...", "total_rows": 123, ...}
   event: done     data: {"session_id": "abc123"}
   event: error    data: {"message": "..."}
 """
@@ -109,6 +113,10 @@ async def stream_chat(
 
     async def event_generator():
         result = None
+        preprocessing_streamed = False
+        agent_trace_streamed = False
+        response_blocks_streamed = False
+        db_query_export_streamed = False
 
         # 收集 process_query 执行期间的中间事件（status 等）
         while True:
@@ -120,6 +128,14 @@ async def stream_chat(
             if event == "__result__":
                 result = data
             else:
+                if event == "preprocessing_issues":
+                    preprocessing_streamed = True
+                if event == "agent_trace":
+                    agent_trace_streamed = True
+                if event == "response_blocks":
+                    response_blocks_streamed = True
+                if event == "db_query_export":
+                    db_query_export_streamed = True
                 yield _sse(event, data)
 
         # process_query 已返回，后处理结果
@@ -156,6 +172,20 @@ async def stream_chat(
         table_items = result.get("table_items") or build_table_items(result, ts)
         if table_items:
             yield _sse("tables", {"files": table_items})
+
+        if result.get("db_query_export") and not db_query_export_streamed:
+            yield _sse("db_query_export", result["db_query_export"])
+
+        if result.get("response_blocks") and not response_blocks_streamed:
+            yield _sse("response_blocks", {"blocks": result["response_blocks"]})
+
+        if result.get("preprocessing_issues") and not preprocessing_streamed:
+            yield _sse("preprocessing_issues", result["preprocessing_issues"])
+
+        if result.get("agent_trace") and not agent_trace_streamed:
+            for trace in result["agent_trace"]:
+                if isinstance(trace, dict):
+                    yield _sse("agent_trace", trace)
 
         yield _sse("done", {"session_id": body.session_id})
 

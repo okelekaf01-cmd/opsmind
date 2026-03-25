@@ -5,12 +5,6 @@ import src.main_workflow as main_workflow
 
 
 def test_session_routes_do_not_require_runtime_engines(monkeypatch, tmp_path):
-    def fail(*args, **kwargs):
-        raise AssertionError("session routes should not initialize runtime engines")
-
-    monkeypatch.setattr(main_workflow, "ChromaKBEngine", fail)
-    monkeypatch.setattr(main_workflow, "DataAnalysisEngine", fail)
-    monkeypatch.setattr(main_workflow, "OpsMindAgent", fail)
     monkeypatch.setattr(main_workflow, "_core_instance", None)
 
     core = main_workflow.OpsMindCore(db_path=str(tmp_path / "opsmind.db"))
@@ -36,6 +30,7 @@ def test_session_routes_do_not_require_runtime_engines(monkeypatch, tmp_path):
 
         assert core.kb_engine is None
         assert core.data_engine is None
+        assert core.db_engine is None
         assert core.agent is None
     finally:
         app.dependency_overrides.clear()

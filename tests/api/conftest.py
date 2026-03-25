@@ -31,6 +31,27 @@ def mock_core():
     core.create_session.return_value = "sess-new"
     core.delete_session.return_value = True
     core.clear_session.return_value = True
+    core.update_preprocess_fix.return_value = True
+    core.get_db_connection_info.return_value = None
+    core.set_db_connection.return_value = {
+        "name": "HR 数据库",
+        "db_type": "mysql",
+        "host": "127.0.0.1",
+        "port": 3306,
+        "database": "hr_db",
+        "username": "readonly",
+    }
+    core.remove_db_connection.return_value = True
+    core.test_db_connection.return_value = {
+        "success": True,
+        "latency_ms": 18,
+        "error": None,
+    }
+    core.test_session_db_connection.return_value = {
+        "success": True,
+        "latency_ms": 22,
+        "error": None,
+    }
     core.get_status.return_value = {
         "state": "idle",
         "intent": None,
@@ -81,6 +102,30 @@ def mock_core():
                 "tools": [
                     {"name": "plan_analysis", "status": "done"}
                 ],
+                "agent_trace": [
+                    {
+                        "message": "第 1 轮推理：分析当前问题并决定下一步动作。",
+                        "phase": "agent_loop",
+                        "level": "info",
+                        "timestamp": "10:00:01",
+                    }
+                ],
+                "preprocessing_issues": {
+                    "auto_applied": [],
+                    "ask_issues": [
+                        {
+                            "issue_type": "wide_table",
+                            "user_message": "检测到宽表格式，建议把年份改成单独一列后再继续分析。",
+                            "params": {
+                                "action": "melt",
+                                "id_vars": ["省份"],
+                                "value_vars": ["2021", "2022"],
+                            },
+                            "confidence": 0.78,
+                        }
+                    ],
+                    "inform_issues": [],
+                },
             },
             "session_id": "sess-001",
         }
@@ -90,6 +135,35 @@ def mock_core():
 
     # 文件上传
     core.set_uploaded_file.return_value = None
+    core.ingest_knowledge_document.return_value = {
+        "success": True,
+        "filename": "员工请假制度.md",
+        "chunks_added": 6,
+        "replaced_chunks_removed": 0,
+        "total_chunks": 42,
+        "collection": "opsmind_kb_api",
+    }
+    core.list_knowledge_documents.return_value = {
+        "documents": [
+            {
+                "filename": "员工请假制度.md",
+                "size_bytes": 2048,
+                "updated_at": "2026-03-24T12:00:00",
+            }
+        ],
+        "total_documents": 1,
+        "offset": 0,
+        "limit": 20,
+        "has_more": False,
+    }
+    core.delete_knowledge_document.return_value = {
+        "success": True,
+        "filename": "员工请假制度.md",
+        "removed_chunks": 6,
+    }
+    core._ensure_kb_engine.return_value.get_stats.return_value = {
+        "document_chunks": 42,
+    }
 
     # 流式对话（RAG 正常返回，无图表/表格）
     core.process_query.return_value = {

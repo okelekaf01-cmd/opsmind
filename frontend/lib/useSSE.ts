@@ -14,7 +14,15 @@ import {
   fetchEventSource,
   type EventSourceMessage,
 } from '@microsoft/fetch-event-source'
-import type { ChartItem, TableItem, ToolCall } from '@/types'
+import type {
+  AgentTraceEntry,
+  AssistantResponseBlock,
+  ChartItem,
+  DBQueryExport,
+  PreprocessingIssues,
+  TableItem,
+  ToolCall,
+} from '@/types'
 import { resolveApiUrl } from '@/lib/api'
 
 // ── 事件类型 ──────────────────────────────────────────────────
@@ -22,10 +30,15 @@ import { resolveApiUrl } from '@/lib/api'
 export type SSEMessage =
   | { event: 'status';  data: { message: string } }
   | { event: 'tool';    data: ToolCall }
+  | { event: 'agent_trace'; data: AgentTraceEntry }
   | { event: 'intent';  data: { primary: string; logic?: string; domain?: string } }
   | { event: 'token';   data: { content: string } }
+  | { event: 'blocks'; data: AssistantResponseBlock[] | { blocks?: AssistantResponseBlock[]; responseBlocks?: AssistantResponseBlock[]; response_blocks?: AssistantResponseBlock[] } }
+  | { event: 'response_blocks'; data: AssistantResponseBlock[] | { blocks?: AssistantResponseBlock[]; responseBlocks?: AssistantResponseBlock[]; response_blocks?: AssistantResponseBlock[] } }
   | { event: 'charts';  data: { files: ChartItem[] } }
   | { event: 'tables';  data: { files: TableItem[] } }
+  | { event: 'preprocessing_issues'; data: PreprocessingIssues }
+  | { event: 'db_query_export'; data: DBQueryExport }
   | { event: 'done';    data: { session_id: string } }
   | { event: 'error';   data: { message: string } }
 

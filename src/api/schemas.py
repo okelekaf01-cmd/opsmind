@@ -2,7 +2,7 @@
 FastAPI 数据模型定义
 所有请求/响应的 Pydantic 模型
 """
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel
 
@@ -73,6 +73,49 @@ class TableConfigRequest(BaseModel):
     config: Optional[Dict[str, Any]]      # None = 保持原格式；否则为 melt config
 
 
+class PreprocessFixRequest(BaseModel):
+    issue_type: str
+    action: str
+    params: Optional[Dict[str, Any]] = None
+
+
+class PreprocessFixResponse(BaseModel):
+    success: bool
+    issue_type: str
+    action: str
+    params: Optional[Dict[str, Any]] = None
+
+
+class KnowledgeUploadResponse(BaseModel):
+    success: bool
+    filename: str
+    chunks_added: int
+    replaced_chunks_removed: int
+    total_chunks: int
+    collection: Optional[str] = None
+
+
+class KnowledgeDocumentInfo(BaseModel):
+    filename: str
+    size_bytes: int
+    updated_at: str
+
+
+class KnowledgeDocumentListResponse(BaseModel):
+    documents: List[KnowledgeDocumentInfo]
+    total_chunks: int
+    total_documents: int
+    offset: int
+    limit: int
+    has_more: bool
+
+
+class DeleteKnowledgeDocumentResponse(BaseModel):
+    success: bool
+    filename: str
+    removed_chunks: int
+
+
 # ── 历史消息 ────────────────────────────────────────────────────────────────
 
 class MessageItem(BaseModel):
@@ -86,6 +129,10 @@ class MessageItem(BaseModel):
     charts: Optional[List[Dict[str, Any]]] = None
     tables: Optional[List[Dict[str, Any]]] = None
     tools: Optional[List[Dict[str, Any]]] = None
+    agentTrace: Optional[List[Dict[str, Any]]] = None
+    response_blocks: Optional[List[Dict[str, Any]]] = None
+    preprocessingIssues: Optional[Dict[str, Any]] = None
+    dbQueryExport: Optional[Dict[str, Any]] = None
     metadata: Optional[Dict[str, Any]] = None
 
 
@@ -102,6 +149,7 @@ class ChartItem(BaseModel):
     url: str            # 可直接访问的路径，如 /api/charts/chart_20260321_bar.html
     type: str           # 文件类型："html"（Plotly 交互图）或 "png"（matplotlib 静态图）
     chart_type: str     # 图表种类，如 "bar" / "scatter" / "population_pyramid"
+    ref: Optional[str] = None
 
 
 class TableItem(BaseModel):
@@ -109,11 +157,37 @@ class TableItem(BaseModel):
     filename: str       # 文件名，如 table_20260321_0.html
     url: str            # 可直接访问的路径，如 /api/charts/table_20260321_0.html
     table_type: str     # 表格种类，如 "groupby" / "pivot" / "basic_stats"
+    ref: Optional[str] = None
 
 
 class ChatRequest(BaseModel):
     session_id: str
     query: str
+
+
+class DBConnectionCreate(BaseModel):
+    name: str
+    db_type: Literal["mysql", "sqlite"]
+    host: str
+    port: Optional[int] = None
+    database: Optional[str] = None
+    username: Optional[str] = None
+    password: Optional[str] = None
+
+
+class DBConnectionInfo(BaseModel):
+    name: str
+    db_type: str
+    host: str
+    port: Optional[int] = None
+    database: Optional[str] = None
+    username: Optional[str] = None
+
+
+class DBTestResponse(BaseModel):
+    success: bool
+    latency_ms: Optional[int] = None
+    error: Optional[str] = None
 
 
 # ── 文件清除 ────────────────────────────────────────────────────────────────

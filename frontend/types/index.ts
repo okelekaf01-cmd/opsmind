@@ -33,11 +33,14 @@ export interface ChartItem {
   url:        string              // "/api/charts/chart_20260321_143022_bar.html"
   type?:      'html' | 'png'     // html → Plotly 交互图；png → 下载
   chart_type?: string            // e.g. "bar"
+  ref?:       string
 }
 
 export interface TableItem {
   filename: string   // e.g. "table_20260321_143022_0.html"
   url:      string   // "/api/charts/table_20260321_143022_0.html"
+  table_type?: string
+  ref?: string
 }
 
 // ── 工具调用（ToolCallCard 使用）─────────────────────────────
@@ -46,6 +49,107 @@ export interface ToolCall {
   name:      string
   status:    'running' | 'done' | 'error'
   errorMsg?: string
+}
+
+export interface AssistantParagraphBlock {
+  type: 'paragraph'
+  id?: string
+  text?: string
+  content?: string
+}
+
+export interface AssistantChartRefBlock {
+  type: 'chart_ref'
+  id?: string
+  ref?: string | number
+  index?: number
+  filename?: string
+  url?: string
+  chart?: ChartItem
+  chart_type?: string
+}
+
+export interface AssistantTableRefBlock {
+  type: 'table_ref'
+  id?: string
+  ref?: string | number
+  index?: number
+  filename?: string
+  url?: string
+  table?: TableItem
+  table_type?: string
+}
+
+export type AssistantResponseBlock =
+  | AssistantParagraphBlock
+  | AssistantChartRefBlock
+  | AssistantTableRefBlock
+
+export interface AgentTraceEntry {
+  message: string
+  phase?: string
+  level?: 'info' | 'warning' | 'error'
+  timestamp?: string
+}
+
+export type PreprocessIssueType =
+  | 'wide_table'
+  | 'subtotal_rows'
+  | 'unit_in_colname'
+  | 'multi_header'
+  | 'metadata_rows'
+  | 'special_missing'
+  | 'transposed'
+  | 'duplicate_cols'
+
+export type PreprocessAction = 'confirm' | 'revert' | 'apply'
+
+export interface PreprocessIssue {
+  issue_type?:         PreprocessIssueType
+  user_message?:       string
+  params?:             Record<string, unknown> | null
+  confidence?:         number
+  type?:               PreprocessIssueType
+  summary?:            string
+  suggestion_text?:    string
+  fix_params?:         Record<string, unknown> | null
+  columns_explanation?: string
+  llm_confidence?:     number
+}
+
+export interface PreprocessingIssues {
+  auto_applied: PreprocessIssue[]
+  ask_issues:   PreprocessIssue[]
+  inform_issues: PreprocessIssue[]
+}
+
+export interface DBConnectionInfo {
+  name: string
+  db_type: 'mysql' | 'sqlite'
+  host: string
+  port?: number | null
+  database?: string | null
+  username?: string | null
+}
+
+export interface DBConnectionDraft extends DBConnectionInfo {
+  password?: string | null
+}
+
+export interface DBTestResponse {
+  success: boolean
+  latency_ms?: number | null
+  error?: string | null
+}
+
+export interface DBQueryExport {
+  mode: 'inline' | 'exported'
+  filename: string
+  total_rows: number
+  columns: string[]
+  preview_rows: Record<string, unknown>[]
+  message: string
+  file_path?: string
 }
 
 // ── 消息 ──────────────────────────────────────────────────────
@@ -59,9 +163,15 @@ export interface Message {
   intent?:     IntentType
   logic?:      string                       // e.g. "TREND"
   domain?:     string                       // e.g. "FINANCE"
+  blocks?:     AssistantResponseBlock[]
+  response_blocks?: AssistantResponseBlock[]
+  responseBlocks?: AssistantResponseBlock[]
   charts?:     ChartItem[]
   tables?:     TableItem[]
   tools?:      ToolCall[]                   // 降级方案合成的工具调用列表
+  agentTrace?: AgentTraceEntry[]
+  preprocessingIssues?: PreprocessingIssues
+  dbQueryExport?: DBQueryExport
   isStreaming?: boolean                     // 流式进行中标记
   error?:      boolean                      // 断线/失败态
   metadata?:   Record<string, unknown>

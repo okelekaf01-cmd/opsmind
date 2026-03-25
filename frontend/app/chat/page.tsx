@@ -3,11 +3,13 @@
 import { useCallback, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { useAppContext }                  from '@/lib/context'
+import { extractResponseBlocks }          from '@/lib/responseBlocks'
 import { useSSE }                         from '@/lib/useSSE'
-import type { ChartItem, TableItem, ToolCall } from '@/types'
+import type { AgentTraceEntry, ChartItem, DBQueryExport, PreprocessingIssues, TableItem, ToolCall } from '@/types'
 import { ChatPanel }                      from '@/components/chat/ChatPanel'
 import { MessageInput }                   from '@/components/chat/MessageInput'
 import { StatusBar }                      from '@/components/chat/StatusBar'
+import { WorkspaceToolbar }               from '@/components/chat/WorkspaceToolbar'
 import type { StreamingState }            from '@/components/chat/StreamingMessage'
 
 // ── helpers ───────────────────────────────────────────────────
@@ -31,10 +33,41 @@ function applyToolProgress(tools: ToolCall[], nextTool: ToolCall): ToolCall[] {
   return updated
 }
 
+function appendAgentTrace(traces: AgentTraceEntry[], nextTrace: AgentTraceEntry): AgentTraceEntry[] {
+  const normalized: AgentTraceEntry = {
+    ...nextTrace,
+    message: nextTrace.message?.trim() || '',
+  }
+  if (!normalized.message) return traces
+
+  const previous = traces[traces.length - 1]
+  if (
+    previous &&
+    previous.message === normalized.message &&
+    previous.phase === normalized.phase &&
+    previous.level === normalized.level
+  ) {
+    return traces
+  }
+
+  return [...traces, normalized]
+}
+
+function hasPreprocessingIssues(issues?: PreprocessingIssues): boolean {
+  if (!issues) return false
+  return (
+    issues.auto_applied.length > 0 ||
+    issues.ask_issues.length > 0 ||
+    issues.inform_issues.length > 0
+  )
+}
+
 const EMPTY_STREAMING: StreamingState = {
   statusMessage: '正在思考中...',
   content: '',
   tools:   [],
+  blocks:  [],
+  agentTrace: [],
   charts:  [],
   tables:  [],
   error:   false,
@@ -44,6 +77,8 @@ type SessionStreamingState = StreamingState & {
   sessionId: string
 }
 
+type WorkspacePanel = 'knowledge' | 'tools' | 'status' | null
+
 // ── Page ──────────────────────────────────────────────────────
 
 export default function ChatPage() {
@@ -52,6 +87,7 @@ export default function ChatPage() {
 
   const [streaming,     setStreaming]     = useState<SessionStreamingState | null>(null)
   const [currentQuery,  setCurrentQuery]  = useState('')
+  const [activePanel,   setActivePanel]   = useState<WorkspacePanel>(null)
   const abortRef = useRef<AbortController | null>(null)
 
   // 镜像 streaming 状态，供 finalize 在 updater 外部同步读取
@@ -61,6 +97,17 @@ export default function ChatPage() {
   // 标识当前正在流式的会话（防止跨会话污染）
   const streamingSessionRef = useRef<string | null>(null)
 
+  const commitStreaming = useCallback((
+    updater: SessionStreamingState | null | ((prev: SessionStreamingState | null) => SessionStreamingState | null),
+  ) => {
+    const next =
+      typeof updater === 'function'
+        ? (updater as (prev: SessionStreamingState | null) => SessionStreamingState | null)(streamingRef.current)
+        : updater
+    streamingRef.current = next
+    setStreaming(next)
+  }, [])
+
   // ── 发送消息 ─────────────────────────────────────────────────
   const handleSend = useCallback((query: string) => {
     const sid = state.activeSessionId
@@ -68,7 +115,7 @@ export default function ChatPage() {
     if (!sid) return
     if (streaming !== null && !streaming.error) return
     // 清除上一次的 error 态，避免 StreamingMessage 遗留
-    if (streaming?.error) setStreaming(null)
+    if (streaming?.error) commitStreaming(null)
 
     setCurrentQuery(query)
     streamingSessionRef.current = sid
@@ -86,7 +133,7 @@ export default function ChatPage() {
     })
 
     // 2. 初始化流式状态
-    setStreaming({ ...EMPTY_STREAMING, sessionId: sid })
+    commitStreaming({ ...EMPTY_STREAMING, sessionId: sid })
     dispatch({ type: 'SET_STREAMING', isStreaming: true })
 
     // 3. 发起 SSE
@@ -100,7 +147,7 @@ export default function ChatPage() {
         onMessage(msg) {
           if (streamingSessionRef.current !== sid) return
           if (msg.event === 'error') {
-            setStreaming(prev => prev ? {
+            commitStreaming(prev => prev ? {
               ...prev,
               error: true,
               errorMessage: msg.data.message,
@@ -108,7 +155,7 @@ export default function ChatPage() {
             dispatch({ type: 'SET_STREAMING', isStreaming: false })
             return
           }
-          setStreaming(prev => {
+          commitStreaming(prev => {
             if (!prev) return prev
             switch (msg.event) {
               case 'status':
@@ -120,11 +167,24 @@ export default function ChatPage() {
                   tools: applyToolProgress(prev.tools, msg.data),
                 }
 
+              case 'agent_trace':
+                return {
+                  ...prev,
+                  agentTrace: appendAgentTrace(prev.agentTrace, msg.data),
+                }
+
               case 'token':
                 return {
                   ...prev,
                   statusMessage: '正在生成回答...',
                   content: prev.content + msg.data.content,
+                }
+
+              case 'blocks':
+              case 'response_blocks':
+                return {
+                  ...prev,
+                  blocks: extractResponseBlocks(msg.data),
                 }
 
               case 'intent': {
@@ -154,9 +214,21 @@ export default function ChatPage() {
               case 'tables':
                 return { ...prev, tables: msg.data.files as TableItem[] }
 
+              case 'db_query_export':
+                return { ...prev, dbQueryExport: msg.data as DBQueryExport }
+
               default:
-                return prev
+                break
             }
+
+            if ((msg.event as string) === 'preprocessing_issues') {
+              return {
+                ...prev,
+                preprocessingIssues: msg.data as unknown as PreprocessingIssues,
+              }
+            }
+
+            return prev
           })
         },
 
@@ -165,7 +237,7 @@ export default function ChatPage() {
         },
 
         onError() {
-          setStreaming(prev => prev ? {
+          commitStreaming(prev => prev ? {
             ...prev,
             error: true,
             errorMessage: '连接中断，内容可能不完整',
@@ -194,13 +266,17 @@ export default function ChatPage() {
     )
 
     const hasRenderableResult =
+      prev.blocks.length > 0 ||
       prev.content.trim().length > 0 ||
       prev.charts.length > 0 ||
       prev.tables.length > 0 ||
-      tools.length > 0
+      tools.length > 0 ||
+      prev.agentTrace.length > 0 ||
+      !!prev.dbQueryExport ||
+      hasPreprocessingIssues(prev.preprocessingIssues)
 
     if (!hasRenderableResult) {
-      flushSync(() => setStreaming(null))
+      flushSync(() => commitStreaming(null))
       dispatch({ type: 'SET_STREAMING', isStreaming: false })
       streamingSessionRef.current = null
       return
@@ -208,7 +284,7 @@ export default function ChatPage() {
 
     // 先用 flushSync 同步清除 streaming，确保 StreamingMessage 先从 DOM 移除，
     // 再向 context 添加 MessageBubble，防止两者同时渲染导致答案重复
-    flushSync(() => setStreaming(null))
+    flushSync(() => commitStreaming(null))
     dispatch({
       type: 'ADD_MESSAGE',
       message: {
@@ -220,9 +296,15 @@ export default function ChatPage() {
         intent:     prev.intent as 'CHAT' | 'RAG' | 'DATA' | 'MIXED' | undefined,
         logic:      prev.logic,
         domain:     prev.domain,
+        blocks:     prev.blocks.length > 0 ? prev.blocks : undefined,
         tools:      tools.length > 0 ? tools : undefined,
+        agentTrace: prev.agentTrace.length > 0 ? prev.agentTrace : undefined,
         charts:     prev.charts.length > 0 ? prev.charts : undefined,
         tables:     prev.tables.length > 0 ? prev.tables : undefined,
+        dbQueryExport: prev.dbQueryExport,
+        preprocessingIssues: hasPreprocessingIssues(prev.preprocessingIssues)
+          ? prev.preprocessingIssues
+          : undefined,
       },
     })
     dispatch({ type: 'SET_STREAMING', isStreaming: false })
@@ -232,23 +314,31 @@ export default function ChatPage() {
   // ── 停止生成 ─────────────────────────────────────────────────
   const handleStop = useCallback(() => {
     abortRef.current?.abort()
-    setStreaming(prev => prev ? {
+    commitStreaming(prev => prev ? {
       ...prev,
       error: true,
       errorMessage: '已停止生成',
     } : prev)
     dispatch({ type: 'SET_STREAMING', isStreaming: false })
-  }, [dispatch])
+  }, [commitStreaming, dispatch])
 
   // ── 重新发送 ─────────────────────────────────────────────────
   const handleRetry = useCallback(() => {
-    setStreaming(null)
+    commitStreaming(null)
     dispatch({ type: 'SET_STREAMING', isStreaming: false })
     if (currentQuery) {
       // 等本轮渲染后重发，避免 streaming 状态竞争
       setTimeout(() => handleSend(currentQuery), 0)
     }
-  }, [currentQuery, handleSend, dispatch])
+  }, [commitStreaming, currentQuery, handleSend, dispatch])
+
+  const handleTogglePanel = useCallback((panel: Exclude<WorkspacePanel, null>) => {
+    setActivePanel(prev => (prev === panel ? null : panel))
+  }, [])
+
+  const handleOpenKnowledgeBase = useCallback(() => {
+    setActivePanel('knowledge')
+  }, [])
 
   const visibleStreaming =
     streaming && streaming.sessionId === state.activeSessionId ? streaming : null
@@ -259,12 +349,14 @@ export default function ChatPage() {
     !streaming.error &&
     streaming.sessionId !== state.activeSessionId
   const inputDisabled =
-    !state.activeSessionId || hasBackgroundStreaming
+    !state.activeSessionId || hasBackgroundStreaming || activePanel === 'knowledge'
   const inputDisabledReason =
     !state.activeSessionId
       ? '请先选择或新建一个对话'
       : hasBackgroundStreaming
       ? '另一个对话正在生成，请切回该对话等待完成'
+      : activePanel === 'knowledge'
+      ? '知识库面板已展开，收起后继续聊天'
       : undefined
 
   return (
@@ -275,6 +367,10 @@ export default function ChatPage() {
       overflow:      'hidden',
     }}>
       <StatusBar />
+      <WorkspaceToolbar
+        activePanel={activePanel}
+        onToggle={handleTogglePanel}
+      />
       <ChatPanel
         streaming={visibleStreaming}
         onRetry={handleRetry}
@@ -285,6 +381,7 @@ export default function ChatPage() {
         disabledReason={inputDisabledReason}
         onSend={handleSend}
         onStop={handleStop}
+        onOpenKnowledgeBase={handleOpenKnowledgeBase}
       />
     </div>
   )

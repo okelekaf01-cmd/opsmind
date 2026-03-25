@@ -1,17 +1,15 @@
 'use client'
 
 import { useEffect, useRef } from 'react'
+import { Sparkles } from 'lucide-react'
 import { getSessions, getFileInfo } from '@/lib/api'
 import { useAppContext } from '@/lib/context'
 import type { FileInfo } from '@/types'
-import { Separator } from '@/components/ui/separator'
-import { NewChatButton }        from './NewChatButton'
-import { SessionItem }          from './SessionItem'
-import { FileUploadZone }       from './FileUploadZone'
-import { SidebarChartSettings } from './SidebarChartSettings'
-import { SidebarSessionTools }  from './SidebarSessionTools'
-import { SidebarSystemStatus }  from './SidebarSystemStatus'
-import { ThemeToggle }          from '@/components/ui/ThemeToggle'
+import { ThemeToggle } from '@/components/ui/ThemeToggle'
+import { BrandMark } from './BrandMark'
+import { DBConnectionPanel } from './DBConnectionPanel'
+import { NewChatButton } from './NewChatButton'
+import { SessionItem } from './SessionItem'
 
 interface SidebarProps {
   onClose?: () => void
@@ -22,7 +20,6 @@ export function Sidebar({ onClose }: SidebarProps = {}) {
   const { sessions, activeSessionId, uploadedFile, uploadedFiles } = state
   const restoringSessions = useRef<Set<string>>(new Set())
 
-  // 初始加载会话列表
   useEffect(() => {
     getSessions()
       .then(list => {
@@ -35,7 +32,6 @@ export function Sidebar({ onClose }: SidebarProps = {}) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // 切换会话时恢复文件状态（刷新后或切换时）
   useEffect(() => {
     if (!activeSessionId) return
     const session = sessions.find(s => s.id === activeSessionId)
@@ -47,11 +43,11 @@ export function Sidebar({ onClose }: SidebarProps = {}) {
     getFileInfo(activeSessionId)
       .then(res => {
         const info: FileInfo = {
-          name:      res.filename,
-          rows:      res.rows,
-          columns:   res.columns,
+          name: res.filename,
+          rows: res.rows,
+          columns: res.columns,
           sessionId: activeSessionId,
-          preview:   res.preview,
+          preview: res.preview,
           structure: res.structure,
         }
         dispatch({ type: 'SET_UPLOADED_FILE', file: info })
@@ -62,136 +58,163 @@ export function Sidebar({ onClose }: SidebarProps = {}) {
       .finally(() => {
         restoringSessions.current.delete(activeSessionId)
       })
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSessionId, sessions, uploadedFiles, uploadedFile])
 
   return (
-    <aside style={{
-      width:         '288px',
-      flexShrink:    0,
-      height:        '100%',
-      background:    'var(--surface)',
-      borderRight:   '1px solid var(--layer-border)',
-      display:       'flex',
-      flexDirection: 'column',
-      overflow:      'hidden',
-    }}>
-
-      {/* Brand */}
-      <div style={{
-        padding:    '20px 18px 14px',
-        display:    'flex',
-        alignItems: 'center',
-        gap:        '10px',
+    <aside
+      style={{
+        width: '304px',
         flexShrink: 0,
-      }}>
-        <span style={{
-          width:          '26px',
-          height:         '26px',
-          borderRadius:   '7px',
-          background:     'var(--brand)',
-          display:        'flex',
-          alignItems:     'center',
-          justifyContent: 'center',
-          fontSize:       '13px',
-          flexShrink:     0,
-        }}>⚡</span>
-        <span style={{
-          fontFamily:    'var(--font-red-hat-display)',
-          fontWeight:    700,
-          fontSize:      '15px',
-          color:         '#e4e4e7',
-          letterSpacing: '-0.02em',
-          flex:          1,
-        }}>OpsMind</span>
-
-        {onClose && (
-          <button
-            onClick={onClose}
-            title="收起侧边栏"
-            style={{
-              background:   'none',
-              border:       'none',
-              color:        'var(--text-muted)',
-              cursor:       'pointer',
-              padding:      '4px',
-              lineHeight:   1,
-              fontSize:     '14px',
-              borderRadius: 'var(--radius)',
-              flexShrink:   0,
-            }}
-          >✕</button>
-        )}
-      </div>
-
-      {/* New Chat */}
-      <div style={{ padding: '0 12px 10px', flexShrink: 0 }}>
-        <NewChatButton />
-      </div>
-
-      {/* Session List */}
-      <div style={{
-        flex:          1,
-        overflowY:     'auto',
-        padding:       '2px 8px',
-        display:       'flex',
+        height: '100%',
+        background: 'var(--surface)',
+        borderRight: '1px solid var(--layer-border)',
+        display: 'flex',
         flexDirection: 'column',
-        gap:           '1px',
-      }}>
-        {sessions.length === 0 && (
-          <p style={{
-            color:      'var(--text-muted)',
-            fontSize:   '13px',
-            padding:    '24px 10px',
-            textAlign:  'center',
-            lineHeight: 1.7,
-          }}>
-            暂无对话<br />点击「新建对话」开始
-          </p>
-        )}
-        {sessions.map(s => (
-          <SessionItem
-            key={s.id}
-            session={s}
-            isActive={s.id === activeSessionId}
-          />
-        ))}
+        overflow: 'hidden',
+        backgroundImage: 'radial-gradient(circle at top, rgba(139,83,255,0.08), transparent 22%)',
+      }}
+    >
+      <div
+        style={{
+          padding: '18px 18px 14px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '6px',
+          flexShrink: 0,
+          borderBottom: '1px solid var(--layer-border)',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <BrandMark size={30} />
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div
+              style={{
+                fontFamily: 'var(--font-red-hat-display)',
+                fontWeight: 700,
+                fontSize: '15px',
+                color: 'var(--text-bright)',
+                letterSpacing: '-0.03em',
+              }}
+            >
+              OpsMind
+            </div>
+            <div
+              style={{
+                color: 'var(--text-muted)',
+                fontSize: '11px',
+                marginTop: '2px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '5px',
+              }}
+            >
+              <Sparkles size={11} />
+              智能工作台
+            </div>
+          </div>
+
+          {onClose && (
+            <button
+              onClick={onClose}
+              title="收起侧边栏"
+              style={{
+                background: 'none',
+                border: 'none',
+                color: 'var(--text-muted)',
+                cursor: 'pointer',
+                padding: '4px',
+                lineHeight: 1,
+                fontSize: '14px',
+                borderRadius: 'var(--radius)',
+                flexShrink: 0,
+              }}
+            >
+              ✕
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* 底部工具栏 */}
-      <div style={{
-        borderTop:  '1px solid var(--layer-border)',
-        overflowY:  'auto',
-        flexShrink: 0,
-        maxHeight:  '52vh',
-      }}>
-        <div style={{ padding: '14px 14px 10px' }}>
-          <p style={{
-            fontSize:      '10px',
-            color:         'var(--text-muted)',
-            marginBottom:  '8px',
-            fontWeight:    600,
-            letterSpacing: '0.07em',
-            textTransform: 'uppercase',
-          }}>数据文件</p>
-          <FileUploadZone />
-        </div>
+      <div
+        style={{
+          flex: 1,
+          minHeight: 0,
+          overflow: 'hidden',
+          padding: '12px 10px 14px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '14px',
+        }}
+      >
+        <section
+          style={{
+            flex: 1,
+            minHeight: 0,
+            border: '1px solid var(--layer-border)',
+            borderRadius: '16px',
+            background: 'rgba(255,255,255,0.02)',
+            overflow: 'hidden',
+            display: 'flex',
+            flexDirection: 'column',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '12px 14px 8px',
+              color: 'var(--text-bright)',
+              fontSize: '13px',
+              fontWeight: 700,
+              letterSpacing: '-0.01em',
+            }}
+          >
+            <span>对话列表</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <span style={{ color: 'var(--text-muted)', fontSize: '11px', fontWeight: 600 }}>{sessions.length}</span>
+              <NewChatButton compact />
+            </div>
+          </div>
 
-        <Separator style={{ background: 'var(--layer-border)' }} />
-        <SidebarChartSettings />
+          <div
+            style={{
+              flex: 1,
+              minHeight: 0,
+              overflowY: 'auto',
+              padding: '0 8px 8px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '4px',
+            }}
+          >
+            {sessions.length === 0 ? (
+              <p
+                style={{
+                  color: 'var(--text-muted)',
+                  fontSize: '13px',
+                  padding: '20px 10px 18px',
+                  textAlign: 'center',
+                  lineHeight: 1.7,
+                }}
+              >
+                暂无对话
+                <br />
+                点击上方按钮开始
+              </p>
+            ) : (
+              sessions.map(session => (
+                <SessionItem key={session.id} session={session} isActive={session.id === activeSessionId} />
+              ))
+            )}
+          </div>
+        </section>
 
-        <Separator style={{ background: 'var(--layer-border)' }} />
-        <SidebarSessionTools />
+        <DBConnectionPanel />
 
-        <Separator style={{ background: 'var(--layer-border)' }} />
-        <SidebarSystemStatus />
-
-        <Separator style={{ background: 'var(--layer-border)' }} />
-        <div style={{ padding: '4px 6px 10px' }}>
-          <ThemeToggle />
-        </div>
+        <ThemeToggle />
       </div>
-
     </aside>
   )
 }
