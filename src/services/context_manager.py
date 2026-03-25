@@ -94,6 +94,7 @@ class ContextManager:
             新会话的ID
         """
         session_id = self.db.create_session(title)
+        self._current_session_id = session_id
         self._session_cache.pop(session_id, None)
         logger.info(f"创建会话: {session_id}")
         return session_id

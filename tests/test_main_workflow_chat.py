@@ -43,6 +43,19 @@ class FakeKBEngine:
         }
 
 
+def test_create_session_switches_current_session(tmp_path):
+    core = main_workflow.OpsMindCore(db_path=str(tmp_path / "opsmind.db"))
+    original_session_id = core.current_session_id
+
+    new_session_id = core.create_session("新的对话")
+
+    assert new_session_id != original_session_id
+    assert core.current_session_id == new_session_id
+    current_session = core.get_current_session()
+    assert current_session.session_id == new_session_id
+    assert current_session.title == "新的对话"
+
+
 def test_process_query_bypasses_agent_for_chat(monkeypatch, tmp_path):
     core = main_workflow.OpsMindCore(db_path=str(tmp_path / "opsmind.db"))
 

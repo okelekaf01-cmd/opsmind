@@ -25,7 +25,13 @@ from src.utils.llm_timeouts import (
     LLM_TIMEOUT_SECONDS,
     MIN_AGENT_FINALIZATION_TIMEOUT_SECONDS,
 )
-from src.utils.chat_assets import build_response_blocks_from_markdown
+from src.utils.chat_assets import (
+    build_response_blocks_from_markdown,
+    normalize_chart_items,
+    normalize_response_blocks,
+    normalize_table_items,
+    parse_response_blocks,
+)
 
 load_dotenv()
 
@@ -250,6 +256,7 @@ class OpsMindAgent:
         # 存储最近一次 analyze_data 完整结果，供 run() 合并到返回值
         self._last_analysis_result: Optional[Dict] = None
         self._last_db_query_result: Optional[Dict[str, Any]] = None
+        self._analysis_memory_snapshot: Optional[Dict[str, Any]] = None
 
         logger.info("OpsMindAgent 初始化完成")
 
@@ -305,6 +312,7 @@ class OpsMindAgent:
         """
         self._last_analysis_result = None
         self._last_db_query_result = None
+        self._analysis_memory_snapshot = None
         tool_calls_log: List[Dict] = []
         agent_trace: List[Dict[str, Any]] = []
         tools_used: List[str] = []
@@ -316,7 +324,8 @@ class OpsMindAgent:
         session_metadata = dict(session_metadata or {})
         system_prompt = self._build_system_prompt(file_path, session_metadata)
         raw_history = (session_messages or [])[-10:]
-        analysis_memory_message = self._build_analysis_memory_message(raw_history)
+        self._analysis_memory_snapshot = self._extract_recent_analysis_memory(raw_history)
+        analysis_memory_message = self._build_analysis_memory_message(self._analysis_memory_snapshot)
         # 只保留 role/content 字段，去除数据库附加字段（id, session_id, metadata 等）
         history = [
             {"role": m["role"], "content": m.get("content") or ""}
@@ -758,8 +767,8 @@ class OpsMindAgent:
         return max(0.0, AGENT_TOTAL_TIMEOUT_SECONDS - (monotonic() - started_at))
 
     @staticmethod
-    def _build_analysis_memory_message(raw_history: List[Dict[str, Any]]) -> Optional[Dict[str, str]]:
-        """从会话消息 metadata 中提取最近一次分析配置，注入为 system context。"""
+    def _extract_recent_analysis_memory(raw_history: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """提取最近一次分析记忆，并为图表/表格生成可复用的稳定 memory refs。"""
         for message in reversed(raw_history):
             if message.get("role") != "assistant":
                 continue
@@ -767,10 +776,57 @@ class OpsMindAgent:
             metadata = message.get("metadata") or {}
             chart_plan = metadata.get("chart_plan") or {}
             table_plan = metadata.get("table_plan") or {}
-            if not chart_plan and not table_plan:
+            charts = normalize_chart_items(metadata.get("charts"))
+            tables = normalize_table_items(metadata.get("tables"))
+            blocks = normalize_response_blocks(
+                metadata.get("response_blocks"),
+                content=message.get("content") or "",
+                charts=charts,
+                tables=tables,
+            )
+            if not chart_plan and not table_plan and not charts and not tables and not blocks:
                 continue
 
-            snapshot = {
+            chart_alias_map: Dict[str, str] = {}
+            aliased_charts: List[Dict[str, Any]] = []
+            for index, chart in enumerate(charts):
+                original_ref = chart.get("ref") or chart.get("chart_type") or chart.get("filename")
+                memory_ref = f"memory_latest_chart_{index}"
+                if original_ref:
+                    chart_alias_map[str(original_ref)] = memory_ref
+                aliased_chart = {
+                    **chart,
+                    "ref": memory_ref,
+                    "memory_scope": "current_session",
+                }
+                aliased_charts.append(aliased_chart)
+
+            table_alias_map: Dict[str, str] = {}
+            aliased_tables: List[Dict[str, Any]] = []
+            for index, table in enumerate(tables):
+                original_ref = table.get("ref") or table.get("table_type") or table.get("filename")
+                memory_ref = f"memory_latest_table_{index}"
+                if original_ref:
+                    table_alias_map[str(original_ref)] = memory_ref
+                aliased_table = {
+                    **table,
+                    "ref": memory_ref,
+                    "memory_scope": "current_session",
+                }
+                aliased_tables.append(aliased_table)
+
+            aliased_blocks: List[Dict[str, Any]] = []
+            for block in blocks:
+                if not isinstance(block, dict):
+                    continue
+                next_block = dict(block)
+                if next_block.get("type") == "chart_ref" and next_block.get("ref") is not None:
+                    next_block["ref"] = chart_alias_map.get(str(next_block["ref"]), next_block["ref"])
+                if next_block.get("type") == "table_ref" and next_block.get("ref") is not None:
+                    next_block["ref"] = table_alias_map.get(str(next_block["ref"]), next_block["ref"])
+                aliased_blocks.append(next_block)
+
+            return {
                 "analysis_query": metadata.get("analysis_query"),
                 "data_shape": metadata.get("data_shape"),
                 "columns": metadata.get("columns", []),
@@ -778,18 +834,59 @@ class OpsMindAgent:
                 "logic": metadata.get("logic"),
                 "chart_plan": chart_plan,
                 "table_plan": table_plan,
-            }
-            return {
-                "role": "system",
-                "content": (
-                    "以下是当前会话最近一次数据分析的配置记忆。"
-                    "如果用户提出“换成折线图”“沿用上次分析”“加上环比/同比”这类延续性请求，"
-                    "请把它当作已有分析的增量修改基线，而不是从零开始规划。\n"
-                    f"{json.dumps(snapshot, ensure_ascii=False)}"
-                ),
+                "chart_items": aliased_charts,
+                "table_items": aliased_tables,
+                "response_blocks": aliased_blocks,
             }
 
         return None
+
+    @staticmethod
+    def _build_analysis_memory_message(snapshot: Optional[Dict[str, Any]]) -> Optional[Dict[str, str]]:
+        """将最近一次分析记忆注入 system context，让 Agent 能复用旧图和旧配置。"""
+        if not snapshot:
+            return None
+
+        visual_memory = {
+            "chart_refs": [
+                {
+                    "ref": item.get("ref"),
+                    "chart_type": item.get("chart_type"),
+                    "filename": item.get("filename"),
+                }
+                for item in snapshot.get("chart_items", []) or []
+            ],
+            "table_refs": [
+                {
+                    "ref": item.get("ref"),
+                    "table_type": item.get("table_type"),
+                    "filename": item.get("filename"),
+                }
+                for item in snapshot.get("table_items", []) or []
+            ],
+            "response_blocks": snapshot.get("response_blocks", []),
+        }
+
+        memory_payload = {
+            "analysis_query": snapshot.get("analysis_query"),
+            "data_shape": snapshot.get("data_shape"),
+            "columns": snapshot.get("columns", []),
+            "domain": snapshot.get("domain"),
+            "logic": snapshot.get("logic"),
+            "chart_plan": snapshot.get("chart_plan", {}),
+            "table_plan": snapshot.get("table_plan", {}),
+            "visual_memory": visual_memory,
+        }
+        return {
+            "role": "system",
+            "content": (
+                "以下是当前会话最近一次数据分析的结构化记忆。"
+                "如果用户提出“换成折线图”“沿用上次分析”“把上次那张图拿出来”“对比之前那张图”这类延续性请求，"
+                "请优先复用这些图表/表格 memory refs 与已有分析配置，而不是从零开始规划。"
+                "当你希望把旧图或旧表重新带到当前回答里时，请直接在回答中使用对应的 [[chart_ref:...]] 或 [[table_ref:...]] 标记。\n"
+                f"{json.dumps(memory_payload, ensure_ascii=False)}"
+            ),
+        }
 
     def _tool_status_message(self, tool_name: str) -> str:
         """将工具名转换成更友好的执行状态文案。"""
@@ -1235,6 +1332,16 @@ class OpsMindAgent:
         返回与原 pipeline 兼容的字典结构
         """
         intent = self._infer_intent(tools_used)
+        memory_snapshot = self._analysis_memory_snapshot or {}
+        memory_chart_items = list(memory_snapshot.get("chart_items", []) or [])
+        memory_table_items = list(memory_snapshot.get("table_items", []) or [])
+        memory_chart_refs = [item.get("ref") for item in memory_chart_items if item.get("ref")]
+        memory_table_refs = [item.get("ref") for item in memory_table_items if item.get("ref")]
+        memory_blocks = parse_response_blocks(
+            response_text,
+            available_chart_refs=memory_chart_refs,
+            available_table_refs=memory_table_refs,
+        )
 
         base = {
             "status": "success",
@@ -1254,9 +1361,10 @@ class OpsMindAgent:
             "data_shape": "",
             "columns": [],
             "agent_trace": agent_trace or [],
-            "response_blocks": build_response_blocks_from_markdown(response_text),
+            "chart_items": memory_chart_items,
+            "table_items": memory_table_items,
+            "response_blocks": memory_blocks or build_response_blocks_from_markdown(response_text),
             "db_query_export": None,
-            "table_items": [],
         }
 
         # 若有 analyze_data 结果，合并完整数据字段
@@ -1281,6 +1389,10 @@ class OpsMindAgent:
             })
             if intent == "DATA" and r.get("response_blocks"):
                 base["response_blocks"] = r.get("response_blocks", [])
+            if r.get("chart_items"):
+                base["chart_items"] = r.get("chart_items", [])
+            if r.get("table_items"):
+                base["table_items"] = r.get("table_items", [])
 
         if self._last_db_query_result and not self._last_analysis_result:
             base.update({

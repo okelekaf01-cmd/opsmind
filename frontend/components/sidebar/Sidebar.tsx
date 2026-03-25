@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Sparkles } from 'lucide-react'
 import { getSessions, getFileInfo } from '@/lib/api'
 import { useAppContext } from '@/lib/context'
@@ -19,18 +19,31 @@ export function Sidebar({ onClose }: SidebarProps = {}) {
   const { state, dispatch } = useAppContext()
   const { sessions, activeSessionId, uploadedFile, uploadedFiles } = state
   const restoringSessions = useRef<Set<string>>(new Set())
+  const [loadError, setLoadError] = useState<string | null>(null)
 
   useEffect(() => {
+    let cancelled = false
+
     getSessions()
       .then(list => {
+        if (cancelled) return
+        setLoadError(null)
         dispatch({ type: 'SET_SESSIONS', sessions: list })
-        if (list.length > 0 && !activeSessionId) {
-          dispatch({ type: 'SET_ACTIVE_SESSION', id: list[0].id })
-        }
       })
-      .catch(() => {})
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+      .catch(() => {
+        if (cancelled) return
+        setLoadError('后端不可用，无法加载对话列表')
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [dispatch])
+
+  useEffect(() => {
+    if (activeSessionId || sessions.length === 0) return
+    dispatch({ type: 'SET_ACTIVE_SESSION', id: sessions[0].id })
+  }, [activeSessionId, sessions, dispatch])
 
   useEffect(() => {
     if (!activeSessionId) return
@@ -174,7 +187,7 @@ export function Sidebar({ onClose }: SidebarProps = {}) {
             <span>对话列表</span>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <span style={{ color: 'var(--text-muted)', fontSize: '11px', fontWeight: 600 }}>{sessions.length}</span>
-              <NewChatButton compact />
+              <NewChatButton compact onError={setLoadError} />
             </div>
           </div>
 
@@ -189,7 +202,22 @@ export function Sidebar({ onClose }: SidebarProps = {}) {
               gap: '4px',
             }}
           >
-            {sessions.length === 0 ? (
+            {loadError ? (
+              <div
+                style={{
+                  margin: '8px 6px 12px',
+                  borderRadius: '12px',
+                  border: '1px solid rgba(248,113,113,0.24)',
+                  background: 'rgba(248,113,113,0.08)',
+                  color: 'var(--error)',
+                  fontSize: '12px',
+                  lineHeight: 1.55,
+                  padding: '10px 12px',
+                }}
+              >
+                {loadError}
+              </div>
+            ) : sessions.length === 0 ? (
               <p
                 style={{
                   color: 'var(--text-muted)',

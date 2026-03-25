@@ -23,6 +23,8 @@ export function ChatPanel({ streaming, onRetry }: ChatPanelProps) {
   const containerRef        = useRef<HTMLDivElement>(null)
   const bottomRef           = useRef<HTMLDivElement>(null)
   const shouldAutoScrollRef = useRef(true)
+  const previousLastMessageIdRef = useRef<string | null>(null)
+  const previousStreamingVisibleRef = useRef(false)
   const [isLoading, setIsLoading] = useState(false)
 
   useEffect(() => {
@@ -35,12 +37,36 @@ export function ChatPanel({ streaming, onRetry }: ChatPanelProps) {
   }, [activeSessionId, dispatch])
 
   useEffect(() => {
-    if (!shouldAutoScrollRef.current) return
+    const latestMessage = messages[messages.length - 1]
+    const latestMessageId =
+      latestMessage && (typeof latestMessage.id === 'string' || typeof latestMessage.id === 'number')
+        ? String(latestMessage.id)
+        : null
+    const userJustSent =
+      latestMessage?.role === 'user' &&
+      latestMessageId !== null &&
+      latestMessageId !== previousLastMessageIdRef.current
+    const streamingJustStarted = Boolean(streaming) && !previousStreamingVisibleRef.current
+
+    if (userJustSent || streamingJustStarted) {
+      shouldAutoScrollRef.current = true
+    }
+
+    if (!shouldAutoScrollRef.current) {
+      previousLastMessageIdRef.current = latestMessageId
+      previousStreamingVisibleRef.current = Boolean(streaming)
+      return
+    }
+
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-  }, [messages.length, streaming?.content, streaming?.preprocessingIssues, streaming?.dbQueryExport, streaming?.blocks, streaming?.charts.length, streaming?.tables.length])
+    previousLastMessageIdRef.current = latestMessageId
+    previousStreamingVisibleRef.current = Boolean(streaming)
+  }, [messages, streaming, streaming?.content, streaming?.preprocessingIssues, streaming?.dbQueryExport, streaming?.blocks, streaming?.charts.length, streaming?.tables.length])
 
   useEffect(() => {
     shouldAutoScrollRef.current = true
+    previousLastMessageIdRef.current = null
+    previousStreamingVisibleRef.current = false
     requestAnimationFrame(() => {
       bottomRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' })
     })

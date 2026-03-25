@@ -1,622 +1,278 @@
-# OpsMind - 智能运营助手 🤖
+# OpsMind
 
-一个基于 **Python + Streamlit + DeepSeek LLM + MaxKB** 的智能运营助手系统。通过 AI 能力和知识库集成，为用户提供数据分析、文档查询、流程咨询等一站式运营支持。
+本文档更新时间：2026-03-25。
 
-**项目状态**: 🚧 开发中（功能完善阶段）
+本 README 只以当前代码为准。仓库里仍保留了不少历史方案、旧设计稿和已过期说明，阅读项目时请优先看这里，以及 `PROJECT_STRUCTURE.md`。
 
----
+## 项目定位
 
-## 📋 目录
+OpsMind 是一个面向企业运营场景的智能工作台，当前主线已经不是早期的 `Streamlit + MaxKB` 组合，而是：
 
-- [项目概述](#项目概述)
-- [技术栈](#技术栈)
-- [已实现功能](#已实现功能)
-- [项目结构](#项目结构)
-- [快速开始](#快速开始)
-- [API 文档](#api-文档)
-- [开发进度](#开发进度)
-- [下一步计划](#下一步计划)
+- 前端：Next.js 单页聊天工作台
+- 后端：FastAPI API 层
+- 编排中枢：`OpsMindCore`
+- 推理方式：意图识别 + 显式 mixed 编排 + ReAct Agent
+- 知识库：Chroma 本地向量库
+- 数据分析：Pandas + Plotly + Matplotlib
+- 会话持久化：SQLite
+- 数据库接入：会话级 `MySQL / SQLite` 直连
 
----
+## 当前状态
 
-## 项目概述
+当前代码已经形成一条可工作的主链路：
 
-OpsMind 是一个智能运营辅助系统，核心功能包括：
+- 会话管理
+- SSE 流式聊天
+- 数据文件上传与预处理建议
+- 企业知识库文档上传、检索、删除
+- 混合问答与数据分析
+- 会话级数据库连接配置与只读查询
+- 图表、表格、结构化回答块回显
 
-### 🎯 核心能力
+同时也要明确几件事：
 
-| 功能 | 描述 | 技术方案 |
-|------|------|--------|
-| **意图识别** | 自动识别用户查询类型 | DeepSeek LLM |
-| **知识库查询** | RAG 式的文档检索和问答 | MaxKB API |
-| **数据分析** | Excel/CSV 数据分析和可视化 | DeepSeek LLM |
-| **图表生成** | 自动生成数据分析图表 | Plotly + Matplotlib |
-| **多轮对话** | 支持上下文相关的对话 | Streamlit + DeepSeek |
+- 当前主线是 `FastAPI + Next.js`
+- `src/main.py` 和 `run.sh` 对应的 Streamlit 入口仍在，但更像遗留/兼容入口
+- 登录系统、菜单体系、企业知识库管理深化、部署标准化都还没有完成
 
-### 💡 应用场景
+## 主线架构
 
-- **运营查询**: "请假流程是什么？" → 从知识库返回相关规定
-- **数据分析**: "统计本月各部门销售额" → 分析 Excel 数据并生成图表
-- **混合查询**: 结合知识库和数据分析的综合查询
-- **话术支持**: "如何应对投诉客户？" → 返回话术方案
+### 前端
 
----
+- 唯一业务主页面是 `/chat`
+- 根路由 `/` 会重定向到 `/chat`
+- 当前前端更像“单页聊天工作台”，不是多页面后台系统
+- 已实现会话列表、流式消息、上传数据、知识库面板、工具面板、系统状态面板、数据库连接面板
 
-## 技术栈
+### 后端
 
-### 核心技术
+- API 入口：`src/api/main.py`
+- 核心编排：`src/main_workflow.py`
+- 意图路由：`src/router.py`
+- Agent：`src/agent.py`
+- 服务层按需懒加载，避免在纯聊天或纯知识库场景提前初始化重型分析依赖
 
-```
-Frontend:        Streamlit
-Backend:         Python 3.8+
-LLM:             DeepSeek API
-知识库:          MaxKB API
-数据分析:        Pandas + DeepSeek
-数据处理:        Pandas + NumPy
-```
+### 工作流
 
-### 主要依赖
+用户请求进入 `OpsMindCore.process_query()` 后，当前会按以下思路处理：
 
-| 库 | 版本 | 用途 |
-|----|------|------|
-| `streamlit` | 1.28.0 | Web UI 框架 |
-| `pandas` | 2.0.3 | 数据处理 |
-| `openai` | 1.3.0 | LLM API 客户端 |
-| `python-dotenv` | 1.0.0 | 环境变量管理 |
-| `requests` | 2.31.0 | HTTP 请求 |
-| `langchain-openai` | - | LLM 集成 |
+1. 保存用户消息到会话
+2. 识别意图与能力信号
+3. 如果是纯聊天，直接进入轻量聊天引擎
+4. 如果是纯知识问答，直接进入 Chroma 知识库
+5. 如果是明显混合问题，走显式 mixed 编排
+6. 其余复杂场景交给 ReAct Agent，自主调用知识库、数据分析、数据库工具
+7. 将结果以 SSE 推送给前端，并落库保存消息、图表、表格、工具轨迹等 metadata
 
-### 外部服务
+## 已实现能力
 
-- **DeepSeek API** - 智能推理和分析的 LLM 后端
-- **MaxKB** - 知识库服务（私有化部署）
+### 会话与聊天
 
----
+- 多会话创建、切换、重命名、删除
+- 会话消息持久化
+- SSE 流式事件输出
+- 工具调用状态、Agent 轨迹、结构化回答块展示
+- 对话清空与导出
+- 首条消息自动生成会话标题
 
-## ✅ 已实现功能
+### 数据分析
 
-### 阶段 1: 基础架构与核心模块 ✓
+- 支持 `.xlsx`、`.xls`、`.csv`
+- 文件绑定到当前会话
+- 上传后返回预览数据
+- 宽表检测与前端 `melt` 配置确认
+- 预处理建议、确认、回滚
+- 图表与表格输出
+- 分析结果可回写为结构化消息 metadata
 
-#### 1. 项目初始化
-- ✅ `.env` 环境变量模板
-- ✅ `requirements.txt` 依赖声明
-- ✅ 项目目录结构规划
-- ✅ README 项目文档
+### 企业知识库
 
-#### 2. 意图识别模块 (`src/router.py`) ✓
-- ✅ 使用 DeepSeek LLM 进行意图分类
-- ✅ 两种意图类型: `RAG` (知识库) 和 `DATA` (数据分析)
-- ✅ 精确的 prompt 设计确保输出稳定
-- ✅ 完整的错误处理和日志
-- ✅ 10 个测试用例验证准确性
+- 当前主实现是 Chroma，本地持久化向量库
+- 支持 `.txt`、`.md`、`.pdf`、`.docx`
+- 文档上传后会分块入库
+- 同名文档上传会替换旧 chunks
+- 支持文档列表、搜索、删除
+- 混合问题里可以把知识库规则摘要注入数据分析流程
 
-**关键函数:**
-```python
-get_intent(user_query: str) -> str  # 返回 "RAG" 或 "DATA"
-route_query(user_query: str) -> dict  # 完整路由信息
-```
+### 数据库接入
 
-#### 3. 数据分析引擎 (`src/services/data_engine.py`) ✓
-- ✅ 支持 Excel/CSV 文件读取
-- ✅ 集成 DeepSeek LLM 进行智能数据分析
-- ✅ 智能图表生成（支持 14 种图表类型）
-  - 基础图表：直方图、箱线图、热力图、折线图、条形图、散点图
-  - 高级图表：饼图、堆叠条形图、分组条形图、小提琴图、核密度图、面积图、堆叠面积图、雷达图、配对图
-- ✅ 智能表格生成（支持 8 种表格类型，保存为 Excel 文件）
-  - 基础统计表、交叉表、透视表、分组汇总表、排序表、相关性表、对比表、趋势表
-- ✅ 数据摘要获取
-- ✅ 完整的错误处理和日志
+- 支持会话级 `MySQL` 与 `SQLite` 连接
+- MySQL 密码加密存储
+- SQLite 路径受白名单限制
+- 支持测试连接、获取 schema、执行 SQL
+- 只允许单条只读 `SELECT`
+- 查询结果会自动导出并重新挂回当前会话，作为后续分析数据集
 
-**核心类:**
-```python
-class DataAnalysisEngine:
-    def load_data(file_path) -> DataFrame
-    def analyze(file_path, query) -> Dict
-    def quick_analyze(df, query) -> Dict
-    def get_data_summary(file_path) -> Dict
-```
+## API 概览
 
-**便利函数:**
-```python
-analyze_data(file_path, query) -> Dict  # 快速分析
-```
+当前主要 API 路由如下：
 
-#### 4. 知识库引擎 (`src/services/knowledge_engine.py`) ✓
-- ✅ MaxKB API 集成
-- ✅ Bearer Token 认证
-- ✅ 知识库查询和文档搜索
-- ✅ 知识库列表获取
-- ✅ 服务健康检查
-- ✅ 完整的错误处理和日志
+- `GET /api/health`
+- `GET /api/status`
+- `GET /api/sessions`
+- `POST /api/sessions`
+- `PATCH /api/sessions/{session_id}`
+- `DELETE /api/sessions/{session_id}`
+- `GET /api/sessions/{session_id}/messages`
+- `DELETE /api/sessions/{session_id}/messages`
+- `DELETE /api/sessions/{session_id}/file`
+- `PATCH /api/sessions/{session_id}/table-config`
+- `PATCH /api/sessions/{session_id}/preprocess`
+- `POST /api/chat/stream`
+- `POST /api/files/upload`
+- `GET /api/files/{session_id}/info`
+- `POST /api/kb/upload`
+- `GET /api/kb/documents`
+- `DELETE /api/kb/documents/{filename}`
+- `POST /api/sessions/{session_id}/db-connection`
+- `GET /api/sessions/{session_id}/db-connection`
+- `DELETE /api/sessions/{session_id}/db-connection`
+- `POST /api/sessions/{session_id}/db-connection/test`
+- `PATCH /api/settings/charts-path`
 
-**核心类:**
-```python
-class MaxKBEngine:
-    def ask_knowledge_base(query) -> Dict
-    def search_documents(keyword) -> Dict
-    def get_knowledge_bases() -> Dict
-    def health_check() -> bool
-```
+## 运行方式
 
-**便利函数:**
-```python
-ask_knowledge_base(query) -> Dict
-search_documents(keyword) -> Dict
-```
+### 1. 后端
 
-#### 5. 模块集成
-- ✅ Services 模块导出配置 (`src/services/__init__.py`)
-- ✅ 统一的接口导出
-
----
-
-## 📂 项目结构
-
-```
-opsmind/
-├── .env                              # 环境变量配置（本地使用）
-├── .gitignore                        # Git 忽略规则
-├── requirements.txt                  # Python 依赖列表
-├── README.md                         # 本文档
-├── PROJECT_STRUCTURE.md              # 详细结构说明
-│
-├── src/                              # 源代码目录
-│   ├── __init__.py
-│   ├── main.py                       # Streamlit 应用入口
-│   ├── config.py                     # 配置管理
-│   ├── router.py                     # ✅ 意图识别路由器
-│   │
-│   ├── services/                     # 业务逻辑层
-│   │   ├── __init__.py               # ✅ 模块导出
-│   │   ├── data_engine.py           # ✅ 数据分析引擎
-│   │   ├── knowledge_engine.py       # ✅ 知识库引擎
-│   │   └── deepseek_service.py       # 待开发
-│   │
-│   ├── utils/                        # 工具函数
-│   │   ├── __init__.py
-│   │   ├── api_client.py
-│   │   ├── data_processor.py
-│   │   └── logger.py
-│   │
-│   └── ui/                           # UI 组件
-│       ├── __init__.py
-│       ├── sidebar.py
-│       ├── pages.py
-│       └── components.py
-│
-├── data/                             # 数据目录
-│   ├── raw/                          # 原始数据
-│   ├── processed/                    # 处理后的数据
-│   └── exports/                      # 导出数据和图表
-│       └── charts/
-│
-├── tests/                            # 测试目录
-│   ├── __init__.py
-│   ├── test_services.py
-│   ├── test_utils.py
-│   └── fixtures/
-│
-├── docs/                             # 文档目录
-│   ├── API_USAGE.md
-│   ├── SETUP.md
-│   └── ARCHITECTURE.md
-│
-└── logs/                             # 日志目录（运行时生成）
-```
-
----
-
-## 🚀 快速开始
-
-### 1️⃣ 前置条件
-
-- Python 3.8+
-- pip 或 conda 包管理器
-- DeepSeek API Key（[获取地址](https://platform.deepseek.com)）
-- MaxKB 实例及 API Key
-
-### 2️⃣ 环境安装
+安装依赖：
 
 ```bash
-# 克隆项目
-git clone https://github.com/your-org/opsmind.git
-cd opsmind
-
-# 创建虚拟环境（推荐）
-python -m venv venv
-source venv/bin/activate  # Linux/Mac
-# 或
-venv\Scripts\activate  # Windows
-
-# 安装依赖
 pip install -r requirements.txt
 ```
 
-### 3️⃣ 配置环境变量
-
-复制 `.env` 文件并填入实际的 API Key：
+启动 FastAPI：
 
 ```bash
-cp .env .env.local
+uvicorn src.api.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-编辑 `.env.local`：
-
-```dotenv
-# DeepSeek API 配置
-DEEPSEEK_API_KEY=sk-your-api-key-here
-DEEPSEEK_API_BASE=https://api.deepseek.com/v1
-
-# MaxKB API 配置
-MAXKB_API_KEY=your_maxkb_api_key_here
-MAXKB_BASE_URL=http://your-maxkb-server:8080
-
-# 应用配置
-APP_ENV=development
-LOG_LEVEL=INFO
-```
-
-### 4️⃣ 测试核心模块
+也可以直接使用脚本：
 
 ```bash
-# 测试意图识别
-python src/router.py
-
-# 测试数据分析引擎
-python src/services/data_engine.py
-
-# 测试知识库引擎
-python src/services/knowledge_engine.py
+./run_api.sh
 ```
 
-### 5️⃣ 启动应用
+后端默认地址：
+
+- API: [http://127.0.0.1:8000](http://127.0.0.1:8000)
+- Docs: [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
+
+### 2. 前端
 
 ```bash
-streamlit run src/main.py
+cd frontend
+npm install
+npm run dev
 ```
 
-访问 `http://localhost:8501` 即可使用
+默认地址：
 
----
+- Frontend: [http://localhost:3000](http://localhost:3000)
 
-## 📚 API 文档
-
-### 意图识别 API
-
-#### `get_intent(user_query: str) -> str`
-
-识别用户查询的意图类型。
-
-**参数:**
-- `user_query` (str): 用户输入的查询文本
-
-**返回值:**
-- `"RAG"`: 知识库查询类问题
-- `"DATA"`: 数据分析类问题
-
-**示例:**
-```python
-from src.router import get_intent
-
-intent = get_intent("公司的请假流程是什么？")
-print(intent)  # 输出: RAG
-
-intent = get_intent("统计本月销售额")
-print(intent)  # 输出: DATA
-```
-
----
-
-### 数据分析 API
-
-#### `analyze_data(file_path: str, query: str) -> Dict`
-
-分析 Excel/CSV 文件数据。
-
-**参数:**
-- `file_path` (str): 数据文件路径
-- `query` (str): 分析需求
-
-**返回值:**
-```python
-{
-    "status": "success" | "error",
-    "query": str,
-    "response": str,           # 分析结果
-    "data_shape": str,         # 数据形状
-    "columns": List[str],      # 列名
-    "charts_saved": bool,      # 图表是否已保存
-    "chart_files": List[str], # 生成的图表文件列表
-    "charts_path": str,       # 图表保存路径
-    "tables": List[str],       # 生成的表格文件列表（新增）
-    "table_types": List[str]    # 表格类型列表（新增）
-}
-```
-
-**示例:**
-```python
-from src.services import analyze_data
-
-result = analyze_data(
-    "sales_data.xlsx",
-    "对比各渠道的转化率并生成柱状图"
-)
-
-if result["status"] == "success":
-    print(result["response"])
-    print(f"图表: {result['chart_files']}")
-    print(f"表格: {result['tables']}")  # 新增
-```
-
-#### `DataAnalysisEngine` 类
-
-```python
-from src.services import DataAnalysisEngine
-
-engine = DataAnalysisEngine(
-    save_charts=True,
-    charts_path="./data/exports/charts"
-)
-
-# 加载数据
-df = engine.load_data("data.xlsx")
-
-# 获取摘要
-summary = engine.get_data_summary("data.xlsx")
-
-# 快速分析
-result = engine.quick_analyze(df, "计算平均值")
-```
-
----
-
-### 知识库 API
-
-#### `ask_knowledge_base(query: str) -> Dict`
-
-向知识库提问。
-
-**参数:**
-- `query` (str): 问题文本
-- `knowledge_base_id` (str, optional): 知识库 ID
-- `top_k` (int): 返回结果数（默认 5）
-
-**返回值:**
-```python
-{
-    "status": "success" | "error",
-    "query": str,
-    "answer": str,             # 答案文本
-    "sources": List[str],      # 来源文档
-    "confidence": float,       # 置信度
-    "raw_response": Dict       # 原始响应
-}
-```
-
-**示例:**
-```python
-from src.services import ask_knowledge_base
-
-result = ask_knowledge_base("请假流程是什么？")
-
-if result["status"] == "success":
-    print(f"答案: {result['answer']}")
-    print(f"来源: {result['sources']}")
-```
-
-#### `MaxKBEngine` 类
-
-```python
-from src.services import MaxKBEngine
-
-engine = MaxKBEngine()
-
-# 检查服务健康状态
-if engine.health_check():
-    print("MaxKB 服务正常")
-
-# 获取知识库列表
-kbs = engine.get_knowledge_bases()
-
-# 搜索文档
-search = engine.search_documents("公司制度", limit=10)
-
-# 提问
-result = engine.ask_knowledge_base("如何申报费用？")
-```
-
----
-
-## 📊 开发进度
-
-### 🟢 已完成 (15/18)
-
-- ✅ **阶段 1: 基础架构** - 100%
-  - [x] 项目初始化和环境配置
-  - [x] 三维意图识别模块 (router.py) - primary/domain/logic(10种)
-  - [x] 数据分析引擎 (data_engine.py)
-  - [x] 知识库引擎 (knowledge_engine.py)
-  - [x] 中枢大脑工作流 (main_workflow.py)
-
-- ✅ **阶段 2: Streamlit UI** - 100%
-  - [x] Streamlit 应用入口 (main.py)
-  - [x] 侧边栏和文件上传
-  - [x] ChatGPT 风格对话界面
-  - [x] 状态管理和消息历史
-
-- 🔄 **阶段 3: 功能完善** - 83%
-  - [x] 会话管理和上下文保持 (context_manager.py)
-  - [x] 高级数据可视化 (interactive_charts.py - 35+种图表)
-  - [x] 智能图表推荐 (chart_recommender.py)
-  - [x] 数据预处理模块 (data_preprocessor.py)
-  - [x] LLM 图表映射增强 - ✅ 完成
-  - [ ] 报表生成功能
-
-### 🔴 待开始 (3/18)
-
-- ⏳ **阶段 4: 生产部署** - 待开始
-  - [ ] 单元测试和集成测试
-  - [ ] Docker 容器化
-  - [ ] CI/CD 流程
-
-### 进度统计
-
-```
-总体进度: █████████████████████░░░░░ 83% (15/18)
-
-基础架构:  ██████████████████████████ 100% (5/5)
-UI 开发:   ██████████████████████████ 100% (4/4)
-功能完善:  ████████████████████░░░░░  83% (5/6)
-生产部署:  ░░░░░░░░░░░░░░░░░░░░░░░░░░   0% (0/3)
-```
-
----
-
-## 🗓️ 下一步计划
-
-### 本周任务 (2026.02.27 ~ 2026.03.05)
-
-#### 任务 1: 单元测试 (优先级: 高) 🔴
-- 为核心模块编写单元测试
-- 测试覆盖率目标 > 80%
-- 使用 pytest 框架
-- 配置 CI 自动测试
-
-#### 任务 2: 报表生成功能 (优先级: 中) 🟡
-- 创建 `src/services/report_service.py`
-- 实现报告模板系统（HTML/PDF）
-- 自动提取关键指标和洞察
-
-### 后续规划
-
-| 阶段 | 任务 | 预计时间 | 优先级 |
-|------|------|----------|--------|
-| **功能完善** | 报表生成功能 | 3-5天 | 🟡 中 |
-| **生产部署** | 单元测试和集成测试 | 3-5天 | 🔴 高 |
-| **生产部署** | Docker 容器化 | 2-3天 | 🔴 高 |
-| **生产部署** | CI/CD 流程 | 2-3天 | 🟢 低 |
-
-### 技术债务
-
-- [ ] 优化意图识别准确率
-- [ ] 添加更多错误处理和边界情况
-- [ ] 完善日志记录和监控
-- [ ] 添加 API 文档
-
----
-
-## 🔧 常见命令
+如需指定后端地址：
 
 ```bash
-# 运行意图识别测试
-python src/router.py
-
-# 运行数据分析演示
-python src/services/pandas_ai_service.py
-
-# 运行知识库演示
-python src/services/knowledge_engine.py
-
-# 运行中枢大脑演示
-python src/main_workflow.py
-
-# 启动 Streamlit 应用
-streamlit run src/main.py
-
-# 或使用启动脚本
-# Linux/Mac:
-./run.sh
-
-# Windows:
-run.bat
-
-# 运行所有测试（完成后）
-pytest tests/
-
-# 生成依赖树
-pip install pipdeptree
-pipdeptree
-
-# 更新依赖
-pip install -r requirements.txt --upgrade
+NEXT_PUBLIC_API_BASE=http://127.0.0.1:8000
 ```
 
----
+### 3. 遗留 Streamlit 入口
 
-## 📝 开发规范
+项目里仍保留：
 
-### 代码风格
+- `src/main.py`
+- `run.sh`
+- `run.bat`
 
-- 遵循 PEP 8 规范
-- 使用类型注解
-- 完整的 docstring 文档
+它们可以用于兼容性调试，但不应再视为项目当前主入口。
 
-### 日志记录
+## 关键环境变量
 
-```python
-import logging
+至少需要关注这些变量：
 
-logger = logging.getLogger(__name__)
+- `DEEPSEEK_API_KEY`
+- `DEEPSEEK_API_BASE`
+- `DB_ENCRYPTION_KEY`
+- `CHROMA_PERSIST_PATH`
+- `EMBEDDING_API_KEY`
+- `EMBEDDING_API_BASE`
+- `LOG_LEVEL`
 
-logger.info("信息级日志")
-logger.warning("警告级日志")
-logger.error("错误级日志")
+说明：
+
+- 没有 `DEEPSEEK_API_KEY` 时，聊天、路由、知识库问答和分析链路都无法完整运行
+- 没有 `DB_ENCRYPTION_KEY` 时，无法保存 MySQL 连接密码
+- `CHROMA_PERSIST_PATH` 默认使用 `./data/chroma_db`
+
+## 测试与验证
+
+仓库里已经有比较完整的测试体系，重点集中在后端 API、工作流编排、数据库直连和知识库入库。
+
+常见测试入口：
+
+```bash
+pytest tests/api/test_api.py -q
+pytest tests/test_main_workflow_mixed.py -q
+pytest tests/test_main_workflow_kb_docs.py -q
+pytest tests/test_db_engine.py -q
+pytest tests/test_kb_ingestor.py -q
 ```
 
-### 错误处理
+前端端到端测试使用 Playwright：
 
-```python
-try:
-    # 业务逻辑
-    result = some_function()
-except SpecificException as e:
-    logger.error(f"处理失败: {str(e)}")
-    raise
-except Exception as e:
-    logger.error(f"未预期的错误: {str(e)}")
-    raise
+```bash
+pytest tests/e2e/test_e2e.py -v --base-url http://localhost:3000 --browser chromium
 ```
 
----
+注意：
 
-## 🐛 问题排查
+- E2E 依赖前后端服务先启动
+- E2E 场景里有一部分会触发真实 LLM，执行成本较高
+- 当前前端没有单独的 `lint`、`test`、`typecheck` 脚本
 
-### 常见问题
+## 当前缺口
 
-#### Q: API Key 无效
-**A**: 检查 `.env` 文件是否正确配置，且 API Key 有效期未过期。
+当前最明显的未完成部分是：
 
-#### Q: MaxKB 连接失败
-**A**: 确保 MaxKB 服务正在运行，且 `MAXKB_BASE_URL` 指向正确的服务器地址。
+- 登录系统和鉴权基础设施
+- 正式菜单与多页面产品导航
+- 更完整的数据库接入产品化能力
+- 更完整的企业知识库管理能力
+- 部署标准化资产，例如 Docker、CI/CD、反向代理配置
 
-#### Q: 导入错误
-**A**: 运行 `pip install -r requirements.txt` 重新安装所有依赖。
+## 接下来的真实优先级
 
----
+结合当前代码现状，下一阶段建议严格按这个顺序推进：
 
-## 📞 联系方式
+1. 完善数据库接入
+2. 编写登录系统
+3. 设置正式菜单与导航结构
+4. 完善企业知识库模块
+5. 最后处理部署
 
-- **项目问题**: 提交 Issue
-- **功能建议**: 提交 PR
-- **技术讨论**: 加入讨论区
+这也是当前文档采用的统一口径。部署不是现阶段主任务，过早补部署文档只会再次过期。
 
----
+## 关键文件
 
-## 📄 许可证
+- `src/api/main.py`
+- `src/main_workflow.py`
+- `src/router.py`
+- `src/agent.py`
+- `src/services/db_engine.py`
+- `src/services/chroma_engine.py`
+- `src/services/kb_ingestor.py`
+- `src/services/data_engine.py`
+- `src/services/context_manager.py`
+- `src/utils/database.py`
+- `frontend/app/chat/page.tsx`
+- `frontend/components/sidebar/Sidebar.tsx`
+- `frontend/components/chat/WorkspaceToolbar.tsx`
+- `frontend/components/chat/MessageInput.tsx`
+- `tests/api/test_api.py`
+- `tests/test_main_workflow_mixed.py`
+- `tests/test_db_engine.py`
 
-MIT License - 详见 [LICENSE](LICENSE) 文件
+## 相关说明
 
----
-
-## 🙏 致谢
-
-感谢以下开源项目和服务：
-
-- [Streamlit](https://streamlit.io) - Web UI 框架
-- [DeepSeek](https://deepseek.com) - LLM 服务
-- [MaxKB](https://maxkb.com) - 知识库平台
-
----
-
-**最后更新**: 2026-02-23  
-**下次更新计划**: 2026-03-01 (完成报表生成功能)
+- `PROJECT_STRUCTURE.md` 记录当前目录结构与模块职责
+- `frontend/README.md` 记录前端工作台现状
+- `docs/` 目录下保留了很多历史方案、设计稿和博客式记录，它们不应再被当作当前实现说明

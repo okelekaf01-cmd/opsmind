@@ -166,9 +166,23 @@ class OpsMindCore:
         Returns:
             新会话ID
         """
+        previous_session_id = self.current_session_id
         session_id = self.context_manager.create_session(title)
         self.current_state = WorkflowState.IDLE
         self.current_intent = None
+
+        if (
+            self.db_engine is not None
+            and previous_session_id
+            and previous_session_id != session_id
+        ):
+            self.db_engine.release_session(previous_session_id)
+
+        if self.data_engine is not None:
+            if hasattr(self.data_engine, "set_table_config"):
+                self.data_engine.set_table_config(None)
+            if hasattr(self.data_engine, "set_preprocess_config"):
+                self.data_engine.set_preprocess_config(None)
         return session_id
     
     def switch_session(self, session_id: str) -> bool:
@@ -1213,6 +1227,45 @@ class OpsMindCore:
             f"规则摘要：{answer}"
         )
 
+    @staticmethod
+    def _query_mentions_visual_memory_reuse(query: str) -> bool:
+        normalized = str(query or "").lower()
+        keywords = (
+            "上次", "之前", "前面", "那张图", "这个图", "那份分析",
+            "沿用", "继续", "对比之前", "拿出来", "复用", "图表",
+        )
+        return any(keyword in normalized for keyword in keywords)
+
+    @staticmethod
+    def _history_has_visual_memory(history: List[Dict[str, Any]]) -> bool:
+        for message in history:
+            metadata = message.get("metadata") or {}
+            if metadata.get("charts") or metadata.get("response_blocks") or metadata.get("chart_plan"):
+                return True
+        return False
+
+    @staticmethod
+    def _merge_asset_items(
+        existing_items: Optional[List[Dict[str, Any]]],
+        generated_items: Optional[List[Dict[str, Any]]],
+        *,
+        key_fields: Tuple[str, ...],
+    ) -> List[Dict[str, Any]]:
+        merged: List[Dict[str, Any]] = []
+        seen = set()
+        for items in (existing_items or [], generated_items or []):
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                key = tuple(item.get(field) for field in key_fields)
+                if key in seen:
+                    continue
+                seen.add(key)
+                merged.append(item)
+        return merged
+
     def _analyze_with_optional_business_context(
         self,
         data_engine: "DataAnalysisEngine",
@@ -1747,6 +1800,13 @@ class OpsMindCore:
                 route_info=route_info,
                 has_file=file_path is not None,
             )
+            force_agent_for_visual_memory = (
+                intent == IntentType.CHAT
+                and self._query_mentions_visual_memory_reuse(query)
+                and self._history_has_visual_memory(history)
+            )
+            if force_agent_for_visual_memory:
+                logger.info("检测到视觉记忆复用请求，CHAT 直答改走 Agent")
             preprocessing_issues = None
             if file_path and capabilities.get("needs_data"):
                 preprocessing_issues = self._check_and_advise_preprocessing(
@@ -1777,8 +1837,16 @@ class OpsMindCore:
                     result["session_id"] = session_id
                     result.setdefault("timestamp", datetime.now().isoformat())
                     asset_ts = build_asset_timestamp(result.get("timestamp"))
-                    result["chart_items"] = build_chart_items(result, asset_ts)
-                    result["table_items"] = build_table_items(result, asset_ts)
+                    result["chart_items"] = self._merge_asset_items(
+                        result.get("chart_items"),
+                        build_chart_items(result, asset_ts),
+                        key_fields=("ref", "filename", "url"),
+                    )
+                    result["table_items"] = self._merge_asset_items(
+                        result.get("table_items"),
+                        build_table_items(result, asset_ts),
+                        key_fields=("ref", "filename", "url"),
+                    )
                     result["tool_items"] = build_tool_items(result.get("tool_calls_log", []))
                     result["response_blocks"] = normalize_response_blocks(
                         result.get("response_blocks"),
@@ -1812,7 +1880,7 @@ class OpsMindCore:
                     self.context_manager.auto_title_from_first_message(session_id)
                     return result
 
-            if intent == IntentType.CHAT:
+            if intent == IntentType.CHAT and not force_agent_for_visual_memory:
                 result = self._handle_chat_query(
                     query=query,
                     session_id=session_id,
@@ -1852,8 +1920,16 @@ class OpsMindCore:
             result["session_id"] = session_id
             result.setdefault("timestamp", datetime.now().isoformat())
             asset_ts = build_asset_timestamp(result.get("timestamp"))
-            result["chart_items"] = build_chart_items(result, asset_ts)
-            result["table_items"] = result.get("table_items") or build_table_items(result, asset_ts)
+            result["chart_items"] = self._merge_asset_items(
+                result.get("chart_items"),
+                build_chart_items(result, asset_ts),
+                key_fields=("ref", "filename", "url"),
+            )
+            result["table_items"] = self._merge_asset_items(
+                result.get("table_items"),
+                build_table_items(result, asset_ts),
+                key_fields=("ref", "filename", "url"),
+            )
             result["tool_items"] = build_tool_items(result.get("tool_calls_log", []))
             result["response_blocks"] = normalize_response_blocks(
                 result.get("response_blocks"),

@@ -170,13 +170,84 @@ def test_agent_injects_recent_analysis_memory_from_session_metadata(tmp_path, mo
     assert result["status"] == "success"
     first_call_messages = completions.calls[0]["messages"]
     assert any(
-        message["role"] == "system" and "最近一次数据分析的配置记忆" in message["content"]
+        message["role"] == "system" and "最近一次数据分析的结构化记忆" in message["content"]
         for message in first_call_messages
     )
     memory_message = next(
         message["content"]
         for message in first_call_messages
-        if message["role"] == "system" and "最近一次数据分析的配置记忆" in message["content"]
+        if message["role"] == "system" and "最近一次数据分析的结构化记忆" in message["content"]
     )
     assert "\"chart_types\": [\"bar\"]" in memory_message
     assert "销售额" in memory_message
+
+
+def test_agent_can_reuse_chart_assets_from_current_session_memory(tmp_path, monkeypatch):
+    class _FakeCompletions:
+        def __init__(self):
+            self.calls = []
+
+        def create(self, **kwargs):
+            self.calls.append(kwargs)
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content=(
+                                "我先把上次那张图拿出来：\n"
+                                "[[chart_ref:memory_latest_chart_0]]\n\n"
+                                "这张图可以继续作为后续对比的基线。"
+                            ),
+                            tool_calls=[],
+                        )
+                    )
+                ]
+            )
+
+    fake_client = SimpleNamespace(chat=SimpleNamespace(completions=_FakeCompletions()))
+    agent = OpsMindAgent(
+        knowledge_engine=FakeKnowledgeEngine(),
+        data_engine=FakeDataEngine(),
+        charts_path=str(tmp_path),
+    )
+    monkeypatch.setattr(agent, "_get_client", lambda: fake_client)
+
+    session_messages = [
+        {
+            "role": "assistant",
+            "content": "上次我已经生成了趋势图。",
+            "metadata": {
+                "analysis_query": "分析销售趋势",
+                "data_shape": "12 行 × 2 列",
+                "columns": ["月份", "销售额"],
+                "domain": "FINANCE",
+                "logic": "TREND",
+                "chart_plan": {"chart_types": ["line"], "column_mappings": {}},
+                "table_plan": {"table_types": [], "column_mappings": {}},
+                "charts": [
+                    {
+                        "filename": "chart_20260325_line.html",
+                        "url": "/api/charts/chart_20260325_line.html",
+                        "type": "html",
+                        "chart_type": "line",
+                        "ref": "line",
+                    }
+                ],
+                "response_blocks": [
+                    {"type": "paragraph", "content": "这是上次的趋势图。"},
+                    {"type": "chart_ref", "ref": "line"},
+                ],
+            },
+        }
+    ]
+
+    result = agent.run(
+        "把上次那张趋势图拿出来，我想继续比较。",
+        file_path=None,
+        session_messages=session_messages,
+    )
+
+    assert result["status"] == "success"
+    assert result["chart_items"][0]["ref"] == "memory_latest_chart_0"
+    assert result["response_blocks"][1]["type"] == "chart_ref"
+    assert result["response_blocks"][1]["ref"] == "memory_latest_chart_0"

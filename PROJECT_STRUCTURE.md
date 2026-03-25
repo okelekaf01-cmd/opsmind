@@ -1,273 +1,290 @@
-# OpsMind 项目目录结构
+# OpsMind 项目结构
 
-## 项目概述
-OpsMind 是一个智能运营助手，基于 Python + Streamlit + PandasAI + MaxKB API 的技术栈，用于数据分析和智能查询。
+本文档更新时间：2026-03-25。
 
-**当前版本**: v0.5.0  
-**最后更新**: 2026-02-27  
-**项目状态**: 🚧 开发中（功能完善阶段）
+本文件只描述当前代码结构和职责分工，不复述历史方案。当前项目主线是 `FastAPI + Next.js`，`Streamlit` 入口仍在仓库中，但属于遗留/兼容路径。
 
----
+## 总览
 
-## 当前目录结构
-
-```
+```text
 opsmind/
-├── .env                              # 环境变量配置（本地使用）
-├── .env.example                      # 环境变量模板
-├── .gitignore                        # Git 忽略规则
-├── requirements.txt                  # Python 依赖列表
-├── README.md                         # 项目说明文档
-├── PROJECT_STRUCTURE.md              # 本文档
-│
-├── src/                              # 源代码目录
-│   ├── __init__.py
-│   ├── main.py                       # ✅ Streamlit 应用入口
-│   ├── config.py                     # ✅ 配置管理模块
-│   ├── router.py                     # ✅ 三维意图识别路由器（10种逻辑模式）
-│   ├── main_workflow.py              # ✅ 中枢大脑工作流
-│   │
-│   ├── services/                     # 业务逻辑层
-│   │   ├── __init__.py               # ✅ 模块导出
-│   │   ├── data_engine.py            # ✅ 数据分析引擎（重构后）
-│   │   ├── knowledge_engine.py       # ✅ 知识库引擎
-│   │   ├── context_manager.py        # ✅ 会话上下文管理器
-│   │   ├── chart_recommender.py      # ✅ 智能图表推荐引擎
-│   │   ├── interactive_charts.py     # ✅ 交互式图表生成引擎（35+种图表）
-│   │   ├── data_preprocessor.py      # ✅ 数据预处理模块
-│   │   └── deepseek_service.py       # ⏳ 待开发
-│   │
-│   ├── utils/                        # 工具函数
-│   │   ├── __init__.py               # ✅ 模块导出
-│   │   ├── database.py               # ✅ 数据库持久化
-│   │   └── logger.py                 # ✅ 日志工具
-│   │
-│   └── ui/                           # UI 组件（待开发）
-│       └── __init__.py
-│
-├── data/                             # 数据目录
-│   ├── exports/                      # 导出数据
-│   │   └── charts/                   # ✅ 图表输出目录
-│   ├── uploads/                      # ✅ 上传文件目录
-│   ├── opsmind.db                    # ✅ SQLite 数据库
-│   └── test_opsmind.db               # ✅ 测试数据库
-│
-├── tests/                            # 测试目录（待开发）
-│   └── __init__.py
-│
-├── docs/                             # 文档目录（待开发）
-│
-└── logs/                             # 日志目录（运行时生成）
+├── README.md
+├── PROJECT_STRUCTURE.md
+├── requirements.txt
+├── requirements-dev.txt
+├── run_api.sh
+├── run.sh
+├── run_api.bat
+├── run.bat
+├── run_frontend.bat
+├── src/
+├── frontend/
+├── tests/
+├── data/
+└── docs/
 ```
 
----
+## 根目录
 
-## 核心模块说明
+- `README.md`
+  - 当前项目总说明
+- `PROJECT_STRUCTURE.md`
+  - 当前结构与模块职责
+- `requirements.txt`
+  - 后端运行依赖
+- `requirements-dev.txt`
+  - 开发与测试依赖
+- `run_api.sh` / `run_api.bat`
+  - FastAPI 主入口启动脚本
+- `run.sh` / `run.bat`
+  - 遗留 Streamlit 启动脚本
+- `run_frontend.bat`
+  - Next.js 前端启动脚本
+- `resume_project_description.md`
+  - 简历素材，不属于运行文档
 
-### 已完成模块
+## 后端目录 `src/`
 
-| 模块 | 文件 | 功能 | 主要类/函数 |
-|------|------|------|------------|
-| **配置管理** | `config.py` | 环境变量和配置管理 | `Config`, `setup_logging()` |
-| **三维意图识别** | `router.py` | primary/domain/logic 三维分类 | `classify_query()`, `IntentResult` |
-| **数据分析** | `data_engine.py` | AI 数据分析（重构后） | `DataEngine`, `analyze_data()` |
-| **知识库** | `knowledge_engine.py` | MaxKB 知识库查询 | `MaxKBEngine`, `ask_knowledge_base()` |
-| **工作流** | `main_workflow.py` | 中枢大脑协调 | `OpsMindCore`, `process_query()` |
-| **上下文管理** | `context_manager.py` | 会话和上下文管理 | `ContextManager`, `SessionContext` |
-| **图表推荐** | `chart_recommender.py` | 智能图表推荐 | `ChartRecommender`, `recommend_charts()` |
-| **交互图表** | `interactive_charts.py` | 35+种交互式图表 | `InteractiveChartGenerator` |
-| **数据预处理** | `data_preprocessor.py` | 数据清洗+衍生属性 | `DataPreprocessor`, `prepare()` |
-| **数据库** | `database.py` | SQLite 持久化 | `ChatDatabase` |
-| **Web UI** | `main.py` | Streamlit 应用 | ChatGPT 风格界面 |
-
-### 待开发模块
-
-| 模块 | 文件 | 功能 | 优先级 |
-|------|------|------|--------|
-| **报表服务** | `report_service.py` | 自动报表生成 | 🟡 中 |
-| **DeepSeek 服务** | `deepseek_service.py` | LLM 直接调用封装 | 🟢 低 |
-
----
-
-## 快速开始
-
-### 1. 环境配置
-```bash
-# 复制环境变量模板
-cp .env.example .env
-
-# 编辑 .env，填入实际的 API Key
-# DEEPSEEK_API_KEY=your_key
-# MAXKB_API_KEY=your_key
+```text
+src/
+├── api/
+├── services/
+├── ui/
+├── utils/
+├── agent.py
+├── config.py
+├── main.py
+├── main_workflow.py
+└── router.py
 ```
 
-### 2. 安装依赖
-```bash
-pip install -r requirements.txt
+### `src/api/`
+
+FastAPI 适配层。
+
+- `main.py`
+  - FastAPI 应用入口
+  - 注册 CORS、全局异常处理、各类路由
+- `deps.py`
+  - `OpsMindCore` 依赖注入
+- `schemas.py`
+  - API 请求/响应模型
+- `routers/sessions.py`
+  - 会话、消息、文件解绑、预处理修复、表格配置
+- `routers/chat.py`
+  - SSE 流式对话接口
+- `routers/files.py`
+  - 数据文件上传、文件信息恢复、图表静态资源访问
+- `routers/knowledge.py`
+  - 企业知识库文档上传、分页列表、删除
+- `routers/db_connections.py`
+  - 会话级数据库连接配置与测试
+- `routers/settings.py`
+  - 当前仅提供图表导出路径设置
+- `routers/status.py`
+  - 返回工作流状态、当前意图、消息数、文件状态
+
+### `src/services/`
+
+核心业务能力层。
+
+- `__init__.py`
+  - 懒加载导出，避免无关场景提前加载重型依赖
+- `context_manager.py`
+  - 多会话上下文管理
+  - 文件绑定、消息写入、摘要压缩、自动命名
+- `chat_engine.py`
+  - 纯聊天场景的轻量对话引擎
+- `chroma_engine.py`
+  - 当前主知识库实现
+  - 基于 Chroma 的本地 RAG
+- `kb_ingestor.py`
+  - 知识库文档分块与入库
+- `data_engine.py`
+  - 数据分析主引擎
+  - 数据读取、预处理、规划、执行、图表与表格输出
+- `data_preprocessor.py`
+  - 结构诊断、清洗、预处理建议
+- `chart_recommender.py`
+  - 图表与表格推荐逻辑
+- `interactive_charts.py`
+  - 图表生成器
+- `db_engine.py`
+  - 会话级数据库直连
+  - schema 获取、只读 SQL 执行、结果导出
+- `knowledge_engine.py`
+  - 历史 `MaxKB` 兼容实现，已不是当前主线
+
+### `src/`
+
+- `main_workflow.py`
+  - 项目中枢
+  - `OpsMindCore.process_query()` 是主流程入口
+- `router.py`
+  - 一级意图识别与能力信号推断
+  - 支持 `CHAT / RAG / DATA`，以及 mixed 能力提示
+- `agent.py`
+  - ReAct Agent
+  - 当前工具包括知识库查询、数据分析规划/执行、数据库 schema、SQL 查询
+- `config.py`
+  - 环境变量与日志配置
+- `main.py`
+  - 遗留 Streamlit 入口
+- `ui/`
+  - 旧 UI 组件残留，当前主线基本不依赖这里
+
+## 前端目录 `frontend/`
+
+```text
+frontend/
+├── app/
+├── components/
+├── lib/
+├── types/
+├── package.json
+├── next.config.ts
+└── README.md
 ```
 
-### 3. 运行应用
-```bash
-streamlit run src/main.py
+### `frontend/app/`
+
+- `layout.tsx`
+  - 根布局、主题初始化、全局 Provider
+- `page.tsx`
+  - 根路由，重定向到 `/chat`
+- `chat/layout.tsx`
+  - 聊天工作台整体布局
+  - 负责响应式侧边栏和移动端提示
+- `chat/page.tsx`
+  - 当前唯一业务主页面
+  - 串联状态栏、工作区面板、聊天区、输入区
+
+### `frontend/components/`
+
+- `sidebar/Sidebar.tsx`
+  - 会话列表与数据库连接入口
+- `sidebar/DBConnectionPanel.tsx`
+  - 会话级数据库连接配置 UI
+- `sidebar/KnowledgeUploadZone.tsx`
+  - 企业知识库文档管理第一版
+- `chat/WorkspaceToolbar.tsx`
+  - 知识库、工具、状态三个工作区面板
+- `chat/ChatPanel.tsx`
+  - 消息列表与流式消息渲染
+- `chat/MessageInput.tsx`
+  - 当前主数据上传入口
+  - 发送、停止、近期文件、知识库快捷入口
+- `chat/StreamingMessage.tsx`
+  - SSE 过程中的状态渲染
+- `chat/MessageBubble.tsx`
+  - 单条消息展示
+- `sidebar/FileUploadZone.tsx`
+  - 旧的数据文件上传组件，仓库中仍保留
+- `sidebar/SidebarFileSection.tsx`
+  - 过渡组件，当前主路径未直接使用
+
+### `frontend/lib/`
+
+- `api.ts`
+  - 非流式接口封装
+- `useSSE.ts`
+  - SSE 流式通信
+- `context.tsx`
+  - 全局状态管理
+- `responseBlocks.ts`
+  - 结构化响应块解析
+- `useTheme.ts` / `useBreakpoint.ts`
+  - 主题与断点逻辑
+
+### `frontend/types/`
+
+- `index.ts`
+  - 前端状态、消息、文件、图表、数据库连接等类型定义
+
+## 数据目录 `data/`
+
+```text
+data/
+├── kb_docs/
+├── exports/
+├── uploads/
+├── opsmind.db
+└── test_opsmind.db
 ```
 
----
+- `kb_docs/`
+  - 本地知识库源文档目录
+- `exports/charts/`
+  - 图表与表格 HTML/PNG 输出目录
+- `exports/db_queries/`
+  - 数据库查询导出结果
+- `uploads/`
+  - 会话上传的数据文件
+- `opsmind.db`
+  - 运行期 SQLite，会话与消息持久化
+- `test_opsmind.db`
+  - 测试用 SQLite
 
-## 环境变量说明
+## 测试目录 `tests/`
 
-| 变量名 | 说明 | 默认值 |
-|--------|------|--------|
-| `DEEPSEEK_API_KEY` | DeepSeek API Key | - |
-| `DEEPSEEK_API_BASE` | DeepSeek API 基础 URL | `https://api.deepseek.com/v1` |
-| `MAXKB_API_KEY` | MaxKB API Key | - |
-| `MAXKB_BASE_URL` | MaxKB 服务器地址 | `http://localhost:8080` |
-| `APP_ENV` | 应用环境 | `development` |
-| `LOG_LEVEL` | 日志级别 | `INFO` |
-| `CHART_THEME` | 图表主题 | `plotly_white` |
-| `CHART_WIDTH` | 图表宽度 | `800` |
-| `CHART_HEIGHT` | 图表高度 | `600` |
-| `CHART_EXPORT_FORMAT` | 图表导出格式 | `png` |
-| `RECOMMEND_MAX_CHARTS` | 最大推荐图表数 | `3` |
-| `RECOMMEND_MIN_SCORE` | 推荐最低分数 | `0.3` |
-
----
-
-## 开发规范
-
-- **Python 版本**: 3.8+
-- **代码风格**: PEP 8
-- **类型注解**: 必须使用
-- **文档字符串**: 必须包含
-- **异常处理**: 统一使用 try-except，记录日志
-- **日志输出**: 使用 logger 模块统一管理
-- **提交信息**: 遵循 Conventional Commits 规范
-
----
-
-## 架构说明
-
-### 核心工作流
-
-```
-用户输入
-    │
-    ▼
-┌─────────────────┐
-│   main.py       │  Streamlit UI
-│   (Web 入口)    │
-└────────┬────────┘
-         │
-         ▼
-┌─────────────────┐
-│ main_workflow   │  OpsMindCore
-│ (中枢大脑)      │  协调各模块
-└────────┬────────┘
-         │
-    ┌────┴────┐
-    ▼         ▼
-┌───────┐ ┌───────┐
-│router │ │context│
-│三维意图│ │上下文 │
-└───┬───┘ └───────┘
-    │
-    │ primary + domain + logic
-    │
-┌───┴───┐
-│       │
-▼       ▼
-┌─────┐ ┌─────┐
-│ RAG │ │DATA │
-│知识库│ │分析 │
-└─────┘ └─────┘
+```text
+tests/
+├── api/
+├── e2e/
+├── fixtures/
+└── test_*.py
 ```
 
-### 数据流（v0.5.0）
+- `api/test_api.py`
+  - FastAPI 路由契约测试
+- `api/test_session_runtime_lazy_init.py`
+  - 运行时懒初始化相关测试
+- `e2e/test_e2e.py`
+  - Playwright 端到端测试
+- `test_main_workflow_*.py`
+  - 工作流编排测试
+- `test_db_engine.py`
+  - 数据库只读查询与导出测试
+- `test_kb_ingestor.py`
+  - 知识库入库测试
+- `test_router_chat.py` / `test_router_mixed.py`
+  - 路由与能力信号测试
+- `test_preprocessing_advisor.py`
+  - 预处理建议与确认测试
 
-```
-1. 用户查询 → 三维意图识别 (primary/domain/logic)
-2. RAG 查询 → MaxKB 知识库 → 返回答案
-3. DATA 查询:
-   a. 数据预处理 (diagnose → clean → generate_derived)
-   b. LLM 判断图表类型 (注入 domain/logic 上下文)
-   c. LLM 推断精确列映射 (配置驱动)
-   d. 生成图表 (35+种专业图表)
-4. 上下文管理 → 会话持久化 → 多轮对话支持
-```
+## 文档目录 `docs/`
 
-### 三维意图识别（10种逻辑模式）
+- 当前 `docs/` 目录中混合了历史方案、设计稿、博客记录和阶段性计划
+- 这些文件对理解演进过程有帮助，但不应直接视为当前实现说明
+- 当前最应该信任的文档是：
+  - `README.md`
+  - `PROJECT_STRUCTURE.md`
+  - `frontend/README.md`
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    用户查询                                  │
-└─────────────────────┬───────────────────────────────────────┘
-                      ▼
-┌─────────────────────────────────────────────────────────────┐
-│  维度1: primary (必填)                                       │
-│  ├── RAG  : 知识库查询                                       │
-│  └── DATA : 数据分析                                         │
-├─────────────────────────────────────────────────────────────┤
-│  维度2: domain (业务领域)                                    │
-│  ├── FINANCE : 财务（收入/成本/利润/预算）                    │
-│  ├── GROWTH  : 增长（用户/转化/留存/LTV）                     │
-│  ├── HR      : 人力（员工/薪资/考勤/绩效）                    │
-│  └── GOVT    : 政务（审批/办事/投诉/公共服务）                │
-├─────────────────────────────────────────────────────────────┤
-│  维度3: logic (分析逻辑 - 10种)                              │
-│  ├── ACHIEVING    : 进度达成（实际 vs 目标）                  │
-│  ├── COMPOSITION  : 结构占比（部分构成整体）                  │
-│  ├── FLOW         : 流转损耗（状态转移/漏斗）                 │
-│  ├── DISTRIBUTION : 分布集中（区间/离群点）                   │
-│  ├── TREND        : 趋势波动（时间维度变化）                  │
-│  ├── CORRELATION  : 关联对比（变量间关系）                    │
-│  ├── COMPARISON   : 排名对比（横向多维比较）                  │
-│  ├── GEOSPATIAL   : 地理分布（区域/省份热力）                 │
-│  ├── QUALITY      : 工程质量（异常检测/帕累托）               │
-│  └── PROCESS      : 流程规划（进度/时序/甘特）                │
-└─────────────────────────────────────────────────────────────┘
-```
+## 当前主线与遗留部分
 
-### 图表分类（35+种）
+### 当前主线
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    图表类型矩阵                              │
-├─────────────────────────────────────────────────────────────┤
-│  通用基础图表（17种）                                        │
-│  histogram / scatter / line / bar / pie / boxplot          │
-│  heatmap / violin / kde / area / stacked_area / radar      │
-│  pairplot / population_pyramid / percent_stacked_bar       │
-│                                                              │
-│  ACHIEVING 进度达成（3种）                                   │
-│  kpi_card / bullet / gauge                                  │
-│                                                              │
-│  COMPOSITION 结构演变（4种）                                 │
-│  waterfall / treemap / waffle / sunburst                    │
-│                                                              │
-│  FLOW 流转损耗（2种）                                        │
-│  sankey / funnel                                            │
-│                                                              │
-│  DISTRIBUTION 分布集中（2种）                                │
-│  hexbin / choropleth                                        │
-│                                                              │
-│  CORRELATION 关联对比（2种）                                 │
-│  bubble / correlation_heatmap                               │
-│                                                              │
-│  COMPARISON 排名对比（2种）                                  │
-│  polar_bar / mirror_bar                                     │
-│                                                              │
-│  TREND 趋势波动（2种）                                       │
-│  candlestick / step                                         │
-│                                                              │
-│  QUALITY 工程质量（3种）                                     │
-│  pareto / control_chart / qqplot                            │
-│                                                              │
-│  PROCESS 流程进度（1种）                                     │
-│  gantt                                                      │
-└─────────────────────────────────────────────────────────────┘
-```
+- FastAPI API 层
+- Next.js 聊天工作台
+- `OpsMindCore`
+- ReAct Agent
+- Chroma 本地知识库
+- 会话级数据库直连
 
----
+### 遗留或兼容路径
 
-## 下一步计划
+- `src/main.py` 的 Streamlit 界面
+- `run.sh` / `run.bat`
+- `services/knowledge_engine.py` 中的 `MaxKBEngine`
+- 一些未完全清理的前端过渡组件
 
-详见 README.md 中的开发进度和任务规划。
+## 现阶段最重要的后续方向
+
+根据当前代码完成度，项目下一阶段应按以下顺序推进：
+
+1. 完善数据库接入
+2. 编写登录系统
+3. 设置正式菜单与导航结构
+4. 完善企业知识库模块
+5. 最后处理部署

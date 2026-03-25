@@ -44,6 +44,19 @@ const initialState: ChatState = {
   uploadedFile:    null,
 }
 
+function moveSessionToFront(
+  sessions: Session[],
+  sessionId: string,
+): Session[] {
+  const index = sessions.findIndex(session => session.id === sessionId)
+  if (index <= 0) return sessions
+
+  const next = [...sessions]
+  const [target] = next.splice(index, 1)
+  next.unshift(target)
+  return next
+}
+
 function getActiveUploadedFile(
   uploadedFiles: Record<string, FileInfo>,
   activeSessionId: string | null,
@@ -115,6 +128,7 @@ function reducer(state: ChatState, action: Action): ChatState {
       const existing = state.messages[sid] ?? []
       return {
         ...state,
+        sessions: moveSessionToFront(state.sessions, sid),
         messages: { ...state.messages, [sid]: [...existing, action.message] },
       }
     }

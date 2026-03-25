@@ -7,8 +7,10 @@ import { useAppContext } from '@/lib/context'
 
 export function NewChatButton({
   compact = false,
+  onError,
 }: {
   compact?: boolean
+  onError?: (message: string | null) => void
 } = {}) {
   const { dispatch } = useAppContext()
   const [loading, setLoading] = useState(false)
@@ -18,6 +20,7 @@ export function NewChatButton({
     if (loading) return
     setLoading(true)
     setError(null)
+    onError?.(null)
     try {
       const res = await createSession()
       dispatch({
@@ -31,8 +34,13 @@ export function NewChatButton({
       })
       dispatch({ type: 'SET_ACTIVE_SESSION', id: res.session_id })
     } catch {
-      setError('创建失败，请重试')
-      setTimeout(() => setError(null), 2200)
+      const message = '创建失败，请检查后端是否已启动'
+      setError(message)
+      onError?.(message)
+      setTimeout(() => {
+        setError(null)
+        onError?.(null)
+      }, 2600)
     } finally {
       setLoading(false)
     }
@@ -64,13 +72,13 @@ export function NewChatButton({
           boxShadow:      loading ? 'none' : '0 10px 28px rgba(0,0,0,0.18)',
           transition:     'transform 0.14s, opacity 0.14s, box-shadow 0.14s',
         }}
-        title={loading ? '创建中...' : '新建对话'}
+        title={error ?? (loading ? '创建中...' : '新建对话')}
       >
         <Plus size={15} strokeWidth={2.25} />
         {!compact && (loading ? '创建中...' : '新建对话')}
       </button>
 
-      {error && !compact && (
+      {error && (
         <div
           style={{
             borderRadius: '10px',
@@ -78,7 +86,9 @@ export function NewChatButton({
             background: 'rgba(248,113,113,0.08)',
             color: 'var(--error)',
             fontSize: '11px',
-            padding: '7px 10px',
+            padding: compact ? '6px 8px' : '7px 10px',
+            maxWidth: compact ? '140px' : undefined,
+            lineHeight: 1.45,
           }}
         >
           {error}
