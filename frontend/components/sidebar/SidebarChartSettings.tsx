@@ -13,8 +13,8 @@ const DEFAULT_PATH = './data/exports/charts'
 
 type SaveState = 'idle' | 'saving' | 'saved' | 'error'
 
-export function SidebarChartSettings() {
-  const [isOpen,    setIsOpen]    = useState(false)
+export function SidebarChartSettings({ defaultOpen = false }: { defaultOpen?: boolean } = {}) {
+  const [isOpen,    setIsOpen]    = useState(defaultOpen)
   const [draft,     setDraft]     = useState(DEFAULT_PATH)
   const [saveState, setSaveState] = useState<SaveState>('idle')
   const [errMsg,    setErrMsg]    = useState<string | null>(null)

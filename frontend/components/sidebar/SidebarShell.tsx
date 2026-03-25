@@ -3,6 +3,8 @@
 // P1 阶段：侧边栏布局壳
 // P2 阶段由 B 替换为完整 Sidebar（含 SessionItem、FileUploadZone）
 
+import { BrandMark } from './BrandMark'
+
 export function SidebarShell() {
   return (
     <aside
@@ -27,21 +29,7 @@ export function SidebarShell() {
           gap: '10px',
         }}
       >
-        <span
-          style={{
-            width: '28px',
-            height: '28px',
-            borderRadius: '8px',
-            background: 'var(--brand)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            fontSize: '14px',
-            flexShrink: 0,
-          }}
-        >
-          ⚡
-        </span>
+        <BrandMark size={28} />
         <span
           style={{
             fontFamily: 'var(--font-red-hat-display)',

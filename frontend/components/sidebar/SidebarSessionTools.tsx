@@ -8,12 +8,12 @@ import { clearSessionMessages } from '@/lib/api'
 import { useAppContext, useMessages } from '@/lib/context'
 import { cn } from '@/lib/utils'
 
-export function SidebarSessionTools() {
+export function SidebarSessionTools({ defaultOpen = false }: { defaultOpen?: boolean } = {}) {
   const { state, dispatch } = useAppContext()
   const { activeSessionId, sessions } = state
   const messages = useMessages(activeSessionId ?? '')
 
-  const [isOpen,      setIsOpen]      = useState(false)
+  const [isOpen,      setIsOpen]      = useState(defaultOpen)
   const [isConfirming, setIsConfirming] = useState(false)
 
   // 清空对话（仅清当前会话消息，不删除会话本身）

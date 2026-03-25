@@ -1,6 +1,7 @@
 'use client'
 
 import { useRef, useState } from 'react'
+import { Check, FileText, Pencil, Trash2, X } from 'lucide-react'
 import { deleteSession, renameSession } from '@/lib/api'
 import { useAppContext } from '@/lib/context'
 import type { Session } from '@/types'
@@ -57,7 +58,7 @@ export function SessionItem({ session, isActive }: SessionItemProps) {
     setConfirmDelete(false)
   }
 
-  const showActions = (hovered || confirmDelete) && !isEditing
+  const showActions = (hovered || confirmDelete || isActive) && !isEditing
 
   // 背景：选中 > hover > 透明
   const bg = isActive
@@ -74,17 +75,30 @@ export function SessionItem({ session, isActive }: SessionItemProps) {
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => { setHovered(false); setConfirmDelete(false) }}
       style={{
-        padding:      '9px 14px',
-        borderRadius: '10px',
+        padding:      '10px 12px',
+        borderRadius: '12px',
         background:   bg,
         cursor:       isEditing ? 'default' : 'pointer',
         display:      'flex',
         alignItems:   'center',
-        gap:          '8px',
-        transition:   'background 0.1s',
-        minHeight:    '38px',
+        gap:          '10px',
+        transition:   'background 0.12s, transform 0.12s',
+        minHeight:    '44px',
+        border:       isActive ? '1px solid color-mix(in srgb, var(--brand) 28%, transparent)' : '1px solid transparent',
+        boxShadow:    isActive ? 'inset 0 1px 0 rgba(255,255,255,0.03)' : 'none',
       }}
     >
+      <span
+        style={{
+          width:        '8px',
+          height:       '8px',
+          borderRadius: '999px',
+          background:   session.has_file ? 'var(--success)' : isActive ? 'var(--brand)' : 'rgba(255,255,255,0.12)',
+          boxShadow:    session.has_file ? '0 0 0 4px rgba(52,211,153,0.08)' : 'none',
+          flexShrink:   0,
+        }}
+      />
+
       {isEditing ? (
         <input
           ref={inputRef}
@@ -101,44 +115,69 @@ export function SessionItem({ session, isActive }: SessionItemProps) {
             flex:         1,
             background:   'var(--card-bg)',
             border:       '1px solid var(--card-border)',
-            borderRadius: '6px',
-            color:        '#e4e4e7',
+            borderRadius: '8px',
+            color:        'var(--text-bright)',
             fontSize:     '14px',
-            padding:      '3px 8px',
+            padding:      '5px 8px',
             outline:      'none',
             minWidth:     0,
           }}
         />
       ) : (
-        <span style={{
-          flex:         1,
-          fontSize:     '14px',
-          lineHeight:   '1.45',
-          color:        textColor,
-          overflow:     'hidden',
-          textOverflow: 'ellipsis',
-          whiteSpace:   'nowrap',
-          minWidth:     0,
-          fontWeight:   isActive ? 500 : 400,
-        }}>
-          {session.name}
-        </span>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{
+            fontSize:     '13px',
+            lineHeight:   '1.35',
+            color:        textColor,
+            overflow:     'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace:   'nowrap',
+            minWidth:     0,
+            fontWeight:   isActive ? 600 : 500,
+          }}>
+            {session.name}
+          </div>
+          <div style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px',
+            marginTop: '2px',
+            color: 'var(--text-muted)',
+            fontSize: '11px',
+          }}>
+            <span>{new Date(session.created_at).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })}</span>
+            {session.has_file && (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                <FileText size={11} />
+                数据
+              </span>
+            )}
+          </div>
+        </div>
       )}
 
       {showActions && (
         <div
-          style={{ display: 'flex', gap: '1px', flexShrink: 0 }}
+          style={{ display: 'flex', gap: '4px', flexShrink: 0 }}
           onClick={e => e.stopPropagation()}
         >
           {confirmDelete ? (
             <>
-              <button onClick={handleDelete} title="确认删除" style={actionBtn('var(--error)')}>确认</button>
-              <button onClick={cancelDelete} title="取消"     style={actionBtn()}>取消</button>
+              <button onClick={handleDelete} title="确认删除" style={actionBtn('var(--error)')}>
+                <Check size={13} />
+              </button>
+              <button onClick={cancelDelete} title="取消" style={actionBtn()}>
+                <X size={13} />
+              </button>
             </>
           ) : (
             <>
-              <button onClick={startEdit}    title="重命名"   style={actionBtn()}>✎</button>
-              <button onClick={handleDelete} title="删除"     style={actionBtn()}>✕</button>
+              <button onClick={startEdit} title="重命名" style={actionBtn()}>
+                <Pencil size={13} />
+              </button>
+              <button onClick={handleDelete} title="删除" style={actionBtn()}>
+                <Trash2 size={13} />
+              </button>
             </>
           )}
         </div>
@@ -149,13 +188,17 @@ export function SessionItem({ session, isActive }: SessionItemProps) {
 
 function actionBtn(color = 'var(--text-muted)'): React.CSSProperties {
   return {
-    background:   'none',
-    border:       'none',
+    width:        '26px',
+    height:       '26px',
+    background:   'rgba(255,255,255,0.04)',
+    border:       '1px solid rgba(255,255,255,0.06)',
     cursor:       'pointer',
     color,
-    fontSize:     '12px',
-    padding:      '2px 5px',
-    borderRadius: '4px',
+    padding:      0,
+    borderRadius: '8px',
     lineHeight:   1,
+    display:      'inline-flex',
+    alignItems:   'center',
+    justifyContent: 'center',
   }
 }

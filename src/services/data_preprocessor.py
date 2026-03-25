@@ -12,12 +12,16 @@
 """
 
 import json
+from copy import deepcopy
+from dataclasses import dataclass
+from typing import Literal
 import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
+from jsonschema import ValidationError, validate
 from src.utils.llm_timeouts import LLM_TIMEOUT_SECONDS
 
 logger = logging.getLogger(__name__)
@@ -53,6 +57,269 @@ WEEKDAY_MAP = {
     3: "周四", 4: "周五", 5: "周六", 6: "周日",
 }
 
+SPECIAL_MISSING_MARKERS = {
+    "—", "－", "n/a", "暂无", "无", "空", "/", "--", "na",
+}
+UNIT_TOKENS = (
+    "万元", "亿元", "元", "%", "人", "次", "天", "小时",
+    "岁", "kg", "g", "吨", "cm", "m", "km", "件", "单", "家",
+)
+TOTAL_ROW_KEYWORDS = ("合计", "小计", "总计", "total", "subtotal")
+METADATA_HINT_KEYWORDS = ("数据来源", "统计口径", "备注", "说明", "单位", "制表", "填报")
+PREPROCESS_RULE_CONFIDENCE_THRESHOLD = 0.30
+SUBTOTAL_KEYWORDS = {"合计", "小计", "总计", "汇总", "Total", "Subtotal"}
+
+
+class IssueType:
+    WIDE_TABLE = "wide_table"
+    SUBTOTAL_ROWS = "subtotal_rows"
+    UNIT_IN_COLNAME = "unit_in_colname"
+    MULTI_HEADER = "multi_header"
+    METADATA_ROWS = "metadata_rows"
+    SPECIAL_MISSING = "special_missing"
+    TRANSPOSED = "transposed"
+    DUPLICATE_COLS = "duplicate_cols"
+
+
+@dataclass
+class DataIssue:
+    issue_type: str
+    description: str
+    severity: str
+    auto_fix_params: Dict[str, Any]
+    affected_scope: str
+    rule_confidence: float
+
+
+@dataclass
+class EvaluatedIssue:
+    issue_type: str
+    decision: Literal["auto", "ask", "inform", "skip"]
+    confidence: float
+    user_message: str
+    params: Dict[str, Any]
+
+    def to_payload(self) -> Dict[str, Any]:
+        return {
+            "issue_type": self.issue_type,
+            "user_message": self.user_message,
+            "params": deepcopy(self.params),
+            "confidence": self.confidence,
+        }
+
+
+PARAMS_SCHEMA: Dict[str, Dict[str, Any]] = {
+    IssueType.SUBTOTAL_ROWS: {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["row_indices"],
+        "properties": {
+            "row_indices": {
+                "type": "array",
+                "items": {"type": "integer", "minimum": 0},
+                "minItems": 1,
+            },
+        },
+    },
+    IssueType.UNIT_IN_COLNAME: {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["mapping"],
+        "properties": {
+            "mapping": {
+                "type": "object",
+                "minProperties": 1,
+                "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["clean_name", "unit"],
+                    "properties": {
+                        "clean_name": {"type": "string", "minLength": 1},
+                        "unit": {"type": "string", "minLength": 1},
+                    },
+                },
+            },
+        },
+    },
+    IssueType.WIDE_TABLE: {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["id_vars", "value_vars", "var_name", "value_name"],
+        "properties": {
+            "id_vars": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1},
+                "minItems": 1,
+            },
+            "value_vars": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1},
+                "minItems": 2,
+            },
+            "var_name": {"type": "string", "minLength": 1},
+            "value_name": {"type": "string", "minLength": 1},
+        },
+    },
+    IssueType.MULTI_HEADER: {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["groups"],
+        "properties": {
+            "groups": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["header", "sub_cols"],
+                    "properties": {
+                        "header": {"type": "string", "minLength": 1},
+                        "sub_cols": {
+                            "type": "array",
+                            "items": {"type": "string", "minLength": 1},
+                            "minItems": 1,
+                        },
+                    },
+                },
+            },
+        },
+    },
+    IssueType.METADATA_ROWS: {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["header_row"],
+        "properties": {
+            "header_row": {"type": "integer", "minimum": 0, "maximum": 10},
+        },
+    },
+    IssueType.SPECIAL_MISSING: {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["columns"],
+        "properties": {
+            "columns": {
+                "type": "object",
+                "minProperties": 1,
+                "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["markers"],
+                    "properties": {
+                        "markers": {
+                            "type": "array",
+                            "items": {"type": "string", "minLength": 1},
+                            "minItems": 1,
+                        },
+                    },
+                },
+            },
+        },
+    },
+    IssueType.TRANSPOSED: {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["index_col"],
+        "properties": {
+            "index_col": {"type": "string", "minLength": 1},
+        },
+    },
+    IssueType.DUPLICATE_COLS: {
+        "type": "object",
+        "additionalProperties": False,
+        "required": [],
+        "properties": {},
+    },
+}
+
+PREPROCESS_RESPONSE_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "required": ["issues"],
+    "additionalProperties": False,
+    "properties": {
+        "issues": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["issue_type", "decision", "confidence", "user_message", "params"],
+                "additionalProperties": False,
+                "properties": {
+                    "issue_type": {
+                        "type": "string",
+                        "enum": list(PARAMS_SCHEMA.keys()),
+                    },
+                    "decision": {
+                        "type": "string",
+                        "enum": ["auto", "ask", "inform", "skip"],
+                    },
+                    "confidence": {
+                        "type": "number",
+                        "minimum": 0.0,
+                        "maximum": 1.0,
+                    },
+                    "user_message": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 80,
+                    },
+                    "params": {
+                        "type": "object",
+                    },
+                },
+            },
+        },
+    },
+}
+
+PREPROCESS_SYSTEM_PROMPT = """你是数据预处理专家。分析用户数据集，识别以下8类问题并给出修复参数。
+
+─── 问题类型与 params 格式 ───
+
+1. subtotal_rows — 数据中混入合计/小计/汇总行
+   识别：某行第一列或任意列出现"合计"/"小计"/"总计"/"汇总"/"Total"/"Subtotal"
+   params: {"row_indices": [7, 22]}
+
+2. unit_in_colname — 列名含单位（如"销售额（万元）"）
+   识别：列名包含括号内的单位词（万元/亿元/%/人/次/kg 等）
+   params: {"mapping": {"销售额（万元）": {"clean_name": "销售额", "unit": "万元"}}}
+   注意：mapping 的 key 必须是 all_columns 中存在的列名
+
+3. wide_table — 宽表：时间/分类维度被展开为列名
+   识别：多个列名是年份(2020/2021)、季度(Q1/Q2)、月份或其他分类枚举值
+   params: {"id_vars": ["省份"], "value_vars": ["2021","2022","2023"], "var_name": "年份", "value_name": "销售额"}
+   注意：id_vars + value_vars 必须来自 all_columns
+
+4. multi_header — 多级表头：Excel 合并单元格导致 Unnamed 列
+   识别：all_columns 中出现"Unnamed: N"模式，且其前一个命名列是父级标题
+   params: {"groups": [{"header": "销售指标", "sub_cols": ["Unnamed: 1", "Unnamed: 2"]}]}
+
+5. metadata_rows — 前几行是说明文字，真实列名被偏移
+   识别：head_rows 的前几行中，大部分列值为空或为说明性字符串
+   params: {"header_row": 2}
+
+6. special_missing — 特殊缺失值标记未被识别为 NaN
+   识别：str_col_samples 中出现 "—"/"－"/"N/A"/"n/a"/"暂无"/"无"/"*"
+   params: {"columns": {"备注": {"markers": ["—", "暂无"]}}}
+
+7. transposed — 行列颠倒：指标名在第一列，不同样本在列方向
+   识别：列数远多于行数（cols > rows × 3），且第一列内容是指标名而非样本ID
+   params: {"index_col": "指标名"}
+
+8. duplicate_cols — 列名重复
+   识别：all_columns 去重后数量少于原始数量
+   params: {}
+
+─── 决策标准 ───
+- auto：问题确定，修复无歧义（合计行/重复列/特殊缺失值）
+- ask：大概率正确但涉及结构变换，需用户确认（宽表/转置）
+- inform：有多种解读，展示建议让用户决定（列名单位/多级表头）
+- skip：判断为误报或与当前查询无关
+
+─── 注意事项 ───
+- row_indices 必须从上下文中的 _row_idx 字段读取（0-based）
+- 列名类参数必须来自 all_columns 中的真实列名
+- 同一数据集可能同时存在多个问题，全部输出
+- 只输出符合 schema 的 JSON，不要附加解释"""
+
 
 class DataPreprocessor:
     """
@@ -79,6 +346,289 @@ class DataPreprocessor:
         self.client = client
         # 最近一次 prepare() 的清洗操作报告（实际执行了什么动作）
         self._cleaning_report: Dict[str, Any] = {}
+
+    def build_df_context(self, df: pd.DataFrame) -> Dict[str, Any]:
+        """构造供 LLM 识别预处理问题的最小上下文。"""
+        safe_df = df.copy()
+        safe_df.columns = [str(col) for col in safe_df.columns]
+
+        head_rows = (
+            safe_df.head(3)
+            .reset_index()
+            .rename(columns={"index": "_row_idx"})
+            .to_dict(orient="records")
+        )
+
+        tail_rows = []
+        if len(safe_df) > 3:
+            tail_rows = (
+                safe_df.tail(2)
+                .reset_index()
+                .rename(columns={"index": "_row_idx"})
+                .to_dict(orient="records")
+            )
+
+        keyword_rows: List[Dict[str, Any]] = []
+        for row_index, row in safe_df.iterrows():
+            normalized_values = {
+                str(col): row[col]
+                for col in safe_df.columns
+            }
+            if any(str(value).strip() in SUBTOTAL_KEYWORDS for value in row.tolist()):
+                keyword_rows.append({
+                    "_row_idx": int(row_index),
+                    **normalized_values,
+                })
+
+        str_col_samples = {
+            str(col): [str(value) for value in safe_df[col].dropna().astype(str).unique()[:15]]
+            for col in safe_df.select_dtypes(include="object").columns
+            if safe_df[col].dropna().nunique() > 0
+        }
+
+        return {
+            "shape": f"{len(safe_df)} rows × {len(safe_df.columns)} cols",
+            "all_columns": [str(col) for col in safe_df.columns],
+            "dtypes": {str(col): str(dtype) for col, dtype in safe_df.dtypes.items()},
+            "head_rows": head_rows,
+            "tail_rows": tail_rows,
+            "keyword_rows": keyword_rows,
+            "str_col_samples": str_col_samples,
+            "null_counts": {
+                str(col): int(count)
+                for col, count in safe_df.isnull().sum().items()
+                if int(count) > 0
+            },
+        }
+
+    def llm_diagnose_and_evaluate(
+        self,
+        df: pd.DataFrame,
+        query: str,
+    ) -> List[EvaluatedIssue]:
+        """
+        通过单次 LLM 调用识别预处理问题，并用 schema + 引用校验兜底。
+        """
+        if self.client is None or not str(query or "").strip():
+            return []
+
+        df_context = self.build_df_context(df)
+        raw_payload = self._request_preprocess_payload(query, df_context)
+        if not raw_payload:
+            return []
+
+        issues = raw_payload.get("issues", [])
+        if not isinstance(issues, list):
+            return []
+
+        evaluated: List[EvaluatedIssue] = []
+        for item in issues:
+            if not isinstance(item, dict):
+                continue
+
+            issue_type = str(item.get("issue_type") or "").strip()
+            decision = self._normalize_issue_decision(item.get("decision"))
+            confidence = self._safe_float(item.get("confidence"))
+            user_message = self._normalize_user_message(item.get("user_message"))
+            params = deepcopy(item.get("params") or {})
+
+            if issue_type not in PARAMS_SCHEMA:
+                continue
+
+            try:
+                validate(instance=params, schema=PARAMS_SCHEMA[issue_type])
+                self._validate_issue_params(df, issue_type, params)
+                self._validate_issue_dry_run(df, issue_type, params)
+            except (ValidationError, ValueError) as exc:
+                logger.warning("[preprocess] 跳过无效 issue %s: %s", issue_type, exc)
+                continue
+
+            evaluated.append(
+                EvaluatedIssue(
+                    issue_type=issue_type,
+                    decision=decision,
+                    confidence=confidence,
+                    user_message=user_message,
+                    params=params,
+                )
+            )
+
+        return self._deduplicate_evaluated_issues(evaluated)
+
+    def _request_preprocess_payload(
+        self,
+        query: str,
+        df_context: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        user_content = json.dumps(
+            {
+                "query": query,
+                "dataset": df_context,
+            },
+            ensure_ascii=False,
+            default=str,
+        )
+        request_kwargs = {
+            "model": "deepseek-chat",
+            "messages": [
+                {"role": "system", "content": PREPROCESS_SYSTEM_PROMPT},
+                {"role": "user", "content": user_content},
+            ],
+            "temperature": 0.1,
+            "timeout": LLM_TIMEOUT_SECONDS,
+            "max_tokens": 900,
+        }
+
+        content = ""
+        try:
+            response = self.client.chat.completions.create(
+                **request_kwargs,
+                response_format={
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "preprocess_diagnosis",
+                        "strict": True,
+                        "schema": PREPROCESS_RESPONSE_SCHEMA,
+                    },
+                },
+            )
+            content = response.choices[0].message.content or ""
+        except Exception as exc:
+            logger.warning("[preprocess] 结构化输出调用失败，回退纯 JSON 解析: %s", exc)
+            try:
+                response = self.client.chat.completions.create(**request_kwargs)
+                content = response.choices[0].message.content or ""
+            except Exception as inner_exc:
+                logger.warning("[preprocess] 预处理 LLM 调用失败: %s", inner_exc)
+                return None
+
+        parsed = self._extract_json_payload(content)
+        if not isinstance(parsed, dict):
+            return None
+
+        try:
+            validate(instance=parsed, schema=PREPROCESS_RESPONSE_SCHEMA)
+        except ValidationError as exc:
+            logger.warning("[preprocess] LLM 返回结构不合法: %s", exc)
+            return None
+
+        return parsed
+
+    def _extract_json_payload(self, raw: Any) -> Optional[Dict[str, Any]]:
+        if isinstance(raw, dict):
+            return raw
+
+        text = str(raw or "").strip()
+        if not text:
+            return None
+
+        candidates = [text]
+        object_match = re.search(r"\{.*\}", text, re.DOTALL)
+        if object_match:
+            candidates.append(object_match.group())
+
+        for candidate in candidates:
+            try:
+                parsed = json.loads(candidate)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(parsed, dict):
+                return parsed
+        return None
+
+    def _normalize_issue_decision(self, value: Any) -> str:
+        normalized = str(value or "").strip().lower()
+        if normalized in {"auto", "ask", "inform", "skip"}:
+            return normalized
+        return "skip"
+
+    def _normalize_user_message(self, value: Any) -> str:
+        text = re.sub(r"\s+", " ", str(value or "").strip())
+        if not text:
+            return "检测到数据结构问题，建议在分析前确认处理方式。"
+        if len(text) > 80:
+            return text[:79] + "…"
+        return text
+
+    def _validate_issue_params(
+        self,
+        df: pd.DataFrame,
+        issue_type: str,
+        params: Dict[str, Any],
+    ) -> None:
+        existing_columns = {str(col) for col in df.columns}
+
+        if issue_type == IssueType.WIDE_TABLE:
+            id_vars = [str(col) for col in params.get("id_vars", [])]
+            value_vars = [str(col) for col in params.get("value_vars", [])]
+            for column in id_vars + value_vars:
+                if column not in existing_columns:
+                    raise ValueError(f"wide_table 引用了不存在的列: {column}")
+            if set(id_vars) & set(value_vars):
+                raise ValueError("wide_table 的 id_vars 与 value_vars 不能重叠")
+
+        elif issue_type == IssueType.UNIT_IN_COLNAME:
+            for column in (params.get("mapping") or {}).keys():
+                if str(column) not in existing_columns:
+                    raise ValueError(f"unit_in_colname 引用了不存在的列: {column}")
+
+        elif issue_type == IssueType.MULTI_HEADER:
+            for group in params.get("groups", []):
+                for column in group.get("sub_cols", []):
+                    if str(column) not in existing_columns:
+                        raise ValueError(f"multi_header 引用了不存在的列: {column}")
+
+        elif issue_type == IssueType.METADATA_ROWS:
+            header_row = int(params.get("header_row"))
+            if header_row >= len(df):
+                raise ValueError(f"metadata_rows header_row 越界: {header_row}")
+
+        elif issue_type == IssueType.SPECIAL_MISSING:
+            for column in (params.get("columns") or {}).keys():
+                if str(column) not in existing_columns:
+                    raise ValueError(f"special_missing 引用了不存在的列: {column}")
+
+        elif issue_type == IssueType.TRANSPOSED:
+            if str(params.get("index_col")) not in existing_columns:
+                raise ValueError("transposed.index_col 不存在")
+
+        elif issue_type == IssueType.SUBTOTAL_ROWS:
+            max_index = len(df) - 1
+            for row_index in params.get("row_indices", []):
+                if int(row_index) < 0 or int(row_index) > max_index:
+                    raise ValueError(f"subtotal_rows row_index 越界: {row_index}")
+
+    def _validate_issue_dry_run(
+        self,
+        df: pd.DataFrame,
+        issue_type: str,
+        params: Dict[str, Any],
+    ) -> None:
+        trial_df = self.execute_fix(df.copy(), issue_type, params)
+        if not isinstance(trial_df, pd.DataFrame):
+            raise ValueError("fix 执行结果不是 DataFrame")
+        if trial_df.empty and not df.empty:
+            raise ValueError("fix 执行后数据为空")
+        duplicate_count = pd.Index([str(col) for col in trial_df.columns]).duplicated().sum()
+        if duplicate_count > 0:
+            raise ValueError("fix 执行后仍存在重复列名")
+
+    def _deduplicate_evaluated_issues(
+        self,
+        issues: List[EvaluatedIssue],
+    ) -> List[EvaluatedIssue]:
+        deduped: Dict[str, EvaluatedIssue] = {}
+        priority = {"auto": 4, "ask": 3, "inform": 2, "skip": 1}
+        for issue in issues:
+            current = deduped.get(issue.issue_type)
+            if current is None:
+                deduped[issue.issue_type] = issue
+                continue
+            current_priority = priority.get(current.decision, 0)
+            next_priority = priority.get(issue.decision, 0)
+            if next_priority > current_priority or issue.confidence > current.confidence:
+                deduped[issue.issue_type] = issue
+        return list(deduped.values())
 
     # ──────────────────────────────────────────────────────────────────────────
     # 1. 诊断
@@ -778,9 +1328,873 @@ class DataPreprocessor:
             var_name=var_name,
             value_name=value_name,
         )
-        df[var_name] = pd.to_numeric(df[var_name], errors="ignore")
+        converted_var = pd.to_numeric(df[var_name], errors="coerce")
+        if converted_var.notna().all():
+            df[var_name] = converted_var
         df = df.dropna(subset=[value_name])
         return df
+
+    def _apply_structure_config(
+        self,
+        df: pd.DataFrame,
+        config: Dict[str, Any],
+        report: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[pd.DataFrame, Dict[str, Any]]:
+        """执行表头校正 / drop_cols / melt 等结构级修复。"""
+        df = df.copy()
+        df.columns = [str(c) for c in df.columns]
+        report = report or {"action": "none", "details": []}
+
+        header_row = config.get("header_row")
+        if isinstance(header_row, int) and 0 <= header_row < len(df):
+            new_cols = [
+                str(v).strip() if pd.notna(v) and str(v).strip() else f"Col_{i}"
+                for i, v in enumerate(df.iloc[header_row])
+            ]
+            df = df.iloc[header_row + 1:].reset_index(drop=True)
+            df.columns = new_cols
+            report["details"].append(
+                f"重设表头: 使用第 {header_row + 1} 行作为列名（跳过前 {header_row + 1} 行）"
+            )
+
+        drop_cols = [str(c) for c in config.get("drop_cols", []) if str(c) in df.columns]
+        if drop_cols:
+            df = df.drop(columns=drop_cols)
+            report["details"].append(f"删除指定列: {drop_cols}")
+
+        action = config.get("action", "none")
+        if action == "melt":
+            df = self._melt_wide_table(df, config)
+            report["action"] = "melt"
+            report["details"].append(f"宽表转长表完成: {len(df)}行×{len(df.columns)}列")
+        else:
+            report["action"] = "none"
+
+        return df, report
+
+    def detect_all_issues(self, df: pd.DataFrame) -> List[DataIssue]:
+        """统一运行所有规则检测器，仅返回置信度足够的问题。"""
+        detectors = (
+            self._detect_metadata_rows,
+            self._detect_duplicate_cols,
+            self._detect_unit_in_colname,
+            self._detect_special_missing,
+            self._detect_subtotal_rows,
+            self._detect_multi_header,
+            self._detect_transposed,
+            self._detect_wide_table,
+        )
+
+        issues: List[DataIssue] = []
+        for detector in detectors:
+            try:
+                issue = detector(df)
+            except Exception as exc:
+                logger.warning(f"[preprocess] {detector.__name__} 检测失败: {exc}")
+                continue
+            if issue and issue.rule_confidence >= PREPROCESS_RULE_CONFIDENCE_THRESHOLD:
+                issues.append(issue)
+        return issues
+
+    def llm_evaluate_issues(
+        self,
+        df: pd.DataFrame,
+        query: str,
+        issues: List[DataIssue],
+    ) -> List[Dict[str, Any]]:
+        """
+        单次 LLM 评估所有预处理问题，输出决策后的前端 / session 可序列化结构。
+        若无 client 或解析失败，则回退到规则决策。
+        """
+        if not issues:
+            return []
+
+        llm_items: List[Dict[str, Any]] = []
+        if self.client is not None and query:
+            try:
+                issue_payload = [
+                    {
+                        "issue_type": issue.issue_type,
+                        "description": issue.description,
+                        "severity": issue.severity,
+                        "affected_scope": issue.affected_scope,
+                        "rule_confidence": issue.rule_confidence,
+                    }
+                    for issue in issues
+                ]
+                response = self.client.chat.completions.create(
+                    model="deepseek-chat",
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": (
+                                "你是数据清洗专家。请结合用户查询意图，评估每个数据质量问题是否需要处理。"
+                                "只输出 JSON 数组，不要附加解释。"
+                                "数组长度必须与输入问题数量一致。"
+                                "每项字段：issue_type、decision(auto/ask/inform/skip)、"
+                                "confidence(0-1)、reason、suggestion。"
+                            ),
+                        },
+                        {
+                            "role": "user",
+                            "content": json.dumps(
+                                {
+                                    "query": query,
+                                    "data_shape": f"{len(df)}行×{len(df.columns)}列",
+                                    "columns": [str(col) for col in df.columns[:30]],
+                                    "issues": issue_payload,
+                                },
+                                ensure_ascii=False,
+                            ),
+                        },
+                    ],
+                    temperature=0.1,
+                    timeout=LLM_TIMEOUT_SECONDS,
+                    max_tokens=700,
+                )
+                raw = (response.choices[0].message.content or "").strip()
+                match = re.search(r"\[.*\]", raw, re.DOTALL)
+                if match:
+                    parsed = json.loads(match.group())
+                    if isinstance(parsed, list):
+                        llm_items = [item for item in parsed if isinstance(item, dict)]
+            except Exception as exc:
+                logger.warning(f"[preprocess] issues LLM 评估失败，使用规则兜底: {exc}")
+
+        evaluated: List[Dict[str, Any]] = []
+        for index, issue in enumerate(issues):
+            llm_item = llm_items[index] if index < len(llm_items) else {}
+            llm_confidence = self._safe_float(llm_item.get("confidence"))
+            decision = self._coerce_issue_decision(
+                issue,
+                llm_item.get("decision"),
+                llm_confidence,
+            )
+            suggestion = (
+                str(llm_item.get("suggestion") or "").strip()
+                or self._default_issue_suggestion(issue.issue_type, issue.auto_fix_params, decision)
+            )
+            evaluated.append({
+                "type": issue.issue_type,
+                "summary": self._issue_summary(issue.issue_type, issue.auto_fix_params),
+                "description": issue.description,
+                "affected_scope": issue.affected_scope,
+                "severity": issue.severity,
+                "decision": decision,
+                "suggestion_text": suggestion,
+                "columns_explanation": self._issue_columns_explanation(issue.issue_type, issue.auto_fix_params),
+                "fix_params": deepcopy(issue.auto_fix_params),
+                "llm_confidence": llm_confidence,
+                "rule_confidence": round(float(issue.rule_confidence), 3),
+                "reason": str(llm_item.get("reason") or "").strip(),
+            })
+        return evaluated
+
+    def llm_validate_trial_fix_result(
+        self,
+        query: str,
+        original_df: pd.DataFrame,
+        trial_df: pd.DataFrame,
+        issues: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """
+        在系统试做一版预处理后，让 LLM 判断是否足够可靠，可以直接继续分析。
+
+        返回:
+            {
+              "decision": "accept" | "ask_user",
+              "confidence": float,
+              "reason": str,
+            }
+        """
+        if not issues:
+            return {"decision": "accept", "confidence": 1.0, "reason": "无待复核问题"}
+
+        if self.client is None:
+            return {
+                "decision": "ask_user",
+                "confidence": 0.0,
+                "reason": "当前环境无法复核试做结果，建议交由用户确认。",
+            }
+
+        original_preview = original_df.head(5).fillna("").to_dict(orient="records")
+        trial_preview = trial_df.head(5).fillna("").to_dict(orient="records")
+        payload = {
+            "query": query,
+            "issues": [
+                {
+                    "type": issue.get("type"),
+                    "summary": issue.get("summary"),
+                    "suggestion_text": issue.get("suggestion_text"),
+                }
+                for issue in issues
+            ],
+            "original": {
+                "shape": f"{len(original_df)}行×{len(original_df.columns)}列",
+                "columns": [str(col) for col in original_df.columns[:20]],
+                "preview": original_preview,
+            },
+            "trial": {
+                "shape": f"{len(trial_df)}行×{len(trial_df.columns)}列",
+                "columns": [str(col) for col in trial_df.columns[:20]],
+                "preview": trial_preview,
+            },
+        }
+
+        try:
+            response = self.client.chat.completions.create(
+                model="deepseek-chat",
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "你是数据预处理复核助手。系统已经先试做了一版数据整理。"
+                            "请判断这版结果是否足够可靠，可以直接继续分析而不打扰用户。"
+                            "如果结果看起来已经合理、字段语义清晰、与用户问题匹配，就返回 accept；"
+                            "如果仍然存在明显歧义，或你不能确定是否正确，就返回 ask_user。"
+                            "confidence 表示你对这版推荐结果已经正确可用的把握程度。"
+                            "如果 decision=accept，confidence 通常应 >= 0.75；"
+                            "如果 decision=ask_user，confidence 不应高于 0.7。"
+                            "reason 请使用简洁自然中文。"
+                            "只输出 JSON：{\"decision\":\"accept|ask_user\",\"confidence\":0-1,\"reason\":\"...\"}"
+                        ),
+                    },
+                    {"role": "user", "content": json.dumps(payload, ensure_ascii=False, default=str)},
+                ],
+                temperature=0.1,
+                timeout=LLM_TIMEOUT_SECONDS,
+                max_tokens=320,
+            )
+            raw = (response.choices[0].message.content or "").strip()
+            match = re.search(r"\{.*\}", raw, re.DOTALL)
+            if match:
+                parsed = json.loads(match.group())
+                if isinstance(parsed, dict):
+                    decision = str(parsed.get("decision") or "").strip().lower()
+                    if decision in {"accept", "ask_user"}:
+                        return {
+                            "decision": decision,
+                            "confidence": self._safe_float(parsed.get("confidence")),
+                            "reason": str(parsed.get("reason") or "").strip(),
+                        }
+        except Exception as exc:
+            logger.warning(f"[preprocess] 试做结果复核失败，回退 ask_user: {exc}")
+
+        return {
+            "decision": "ask_user",
+            "confidence": 0.0,
+            "reason": "试做结果暂时无法稳定判断，建议交由用户确认。",
+        }
+
+    def _detect_wide_table(self, df: pd.DataFrame) -> Optional[DataIssue]:
+        structure = self.detect_structure(df)
+        suggested = structure.get("suggested_config")
+        confidence = float(structure.get("confidence", 0.0) or 0.0)
+        if not suggested or confidence < 0.4:
+            return None
+
+        time_cols = suggested.get("value_vars", [])
+        format_label = "年份列" if structure.get("format") == "wide_year" else "时间列"
+        return DataIssue(
+            issue_type=IssueType.WIDE_TABLE,
+            description=f"检测到宽表结构，{format_label}作为列名展开：{time_cols}",
+            severity="critical",
+            auto_fix_params=deepcopy(suggested),
+            affected_scope="若不转成长表，趋势、同比、时间对比类分析会失真。",
+            rule_confidence=round(confidence, 3),
+        )
+
+    def _detect_subtotal_rows(self, df: pd.DataFrame) -> Optional[DataIssue]:
+        object_cols = df.select_dtypes(include=["object", "category"]).columns.tolist()
+        if not object_cols:
+            return None
+
+        row_indices: List[int] = []
+        matched_keywords: List[str] = []
+        for idx, row in df[object_cols].iterrows():
+            row_texts = [str(v).strip() for v in row.tolist() if pd.notna(v) and str(v).strip()]
+            if not row_texts:
+                continue
+            row_blob = " | ".join(row_texts).lower()
+            hit = next((kw for kw in TOTAL_ROW_KEYWORDS if kw.lower() in row_blob), None)
+            if hit:
+                row_indices.append(int(idx))
+                matched_keywords.append(hit)
+
+        if not row_indices:
+            return None
+
+        unique_keywords = sorted(set(matched_keywords))
+        confidence = 0.95 if len(row_indices) <= max(3, len(df) // 10) else 0.8
+        return DataIssue(
+            issue_type=IssueType.SUBTOTAL_ROWS,
+            description=f"检测到合计/小计行：第 {self._format_display_rows(row_indices)} 行，关键词 {unique_keywords}",
+            severity="critical",
+            auto_fix_params={
+                "row_indices": row_indices,
+                "keyword_found": unique_keywords[0] if unique_keywords else "合计",
+            },
+            affected_scope="这些汇总行会被重复计入统计，直接影响总额、均值和图表聚合结果。",
+            rule_confidence=round(confidence, 3),
+        )
+
+    def _detect_unit_in_colname(self, df: pd.DataFrame) -> Optional[DataIssue]:
+        mapping: Dict[str, Dict[str, str]] = {}
+
+        for raw_col in map(str, df.columns):
+            col = raw_col.strip()
+            match = re.match(r"^(?P<name>.+?)[（(](?P<unit>[^)）]{1,12})[)）]$", col)
+            if match:
+                unit = match.group("unit").strip()
+                clean_name = match.group("name").strip()
+                if clean_name and unit:
+                    mapping[raw_col] = {"clean_name": clean_name, "unit": unit}
+                    continue
+
+            for token in UNIT_TOKENS:
+                if col.endswith(f"/{token}") or col.endswith(f"／{token}"):
+                    clean_name = re.sub(rf"[/／]{re.escape(token)}$", "", col).strip()
+                    if clean_name:
+                        mapping[raw_col] = {"clean_name": clean_name, "unit": token}
+                    break
+
+        if not mapping:
+            return None
+
+        confidence = 0.85 if any("（" in key or "(" in key for key in mapping) else 0.65
+        return DataIssue(
+            issue_type=IssueType.UNIT_IN_COLNAME,
+            description=f"列名疑似包含单位信息：{list(mapping.keys())}",
+            severity="minor",
+            auto_fix_params={"mapping": mapping},
+            affected_scope="列名过长且单位难以复用，图表轴标签和洞察表述会显得不稳定。",
+            rule_confidence=round(confidence, 3),
+        )
+
+    def _detect_multi_header(self, df: pd.DataFrame) -> Optional[DataIssue]:
+        unnamed_cols = [str(col) for col in df.columns if str(col).startswith("Unnamed:")]
+        if not unnamed_cols:
+            return None
+
+        unnamed_ratio = len(unnamed_cols) / max(len(df.columns), 1)
+        groups: List[Dict[str, Any]] = []
+        current_header: Optional[str] = None
+        current_group: List[str] = []
+
+        for raw_col in map(str, df.columns):
+            if raw_col.startswith("Unnamed:"):
+                if current_header is not None:
+                    current_group.append(raw_col)
+                continue
+
+            if current_group and current_header is not None:
+                groups.append({"header": current_header, "sub_cols": current_group[:]})
+            current_header = raw_col
+            current_group = []
+
+        if current_group and current_header is not None:
+            groups.append({"header": current_header, "sub_cols": current_group[:]})
+
+        groups = [group for group in groups if group["sub_cols"]]
+        if unnamed_ratio <= 0.30 or not groups:
+            return None
+
+        confidence = min(0.9, 0.5 + unnamed_ratio)
+        return DataIssue(
+            issue_type=IssueType.MULTI_HEADER,
+            description=f"存在多级表头/合并单元格痕迹，分组：{groups}",
+            severity="moderate",
+            auto_fix_params={"groups": groups},
+            affected_scope="列名语义可能断裂，导致列映射和图表字段选择不稳定。",
+            rule_confidence=round(confidence, 3),
+        )
+
+    def _detect_metadata_rows(self, df: pd.DataFrame) -> Optional[DataIssue]:
+        structure = self.detect_structure(df)
+        suggested_header_row = structure.get("suggested_header_row")
+        if suggested_header_row is not None:
+            return DataIssue(
+                issue_type=IssueType.METADATA_ROWS,
+                description=f"检测到表头偏移，建议使用第 {suggested_header_row + 1} 行作为列名。",
+                severity="critical",
+                auto_fix_params={
+                    "header_row": int(suggested_header_row),
+                    "skip_rows": list(range(int(suggested_header_row) + 1)),
+                },
+                affected_scope="当前列名疑似来自说明文字或空白行，后续所有字段识别都会受影响。",
+                rule_confidence=0.85,
+            )
+
+        suspicious_columns = sum(
+            1 for col in map(str, df.columns)
+            if col.startswith("Unnamed:") or not col.strip() or col.strip().isdigit()
+        )
+        suspicious_ratio = suspicious_columns / max(len(df.columns), 1)
+        best_row: Optional[int] = None
+        best_score = 0.0
+
+        for idx in range(min(3, len(df))):
+            row = df.iloc[idx]
+            raw_values = [v for v in row.tolist() if pd.notna(v) and str(v).strip()]
+            values = [str(v).strip() for v in raw_values]
+            if not values:
+                continue
+            string_ratio = sum(1 for value in raw_values if isinstance(value, str)) / len(raw_values)
+            unique_ratio = len(set(values)) / max(len(values), 1)
+            metadata_hits = sum(
+                1 for value in values if any(keyword in value for keyword in METADATA_HINT_KEYWORDS)
+            )
+            score = (0.45 * string_ratio) + (0.35 * unique_ratio) + (0.2 if metadata_hits == 0 else 0.0)
+            if score > best_score:
+                best_score = score
+                best_row = idx
+
+        if best_row is None or suspicious_ratio < 0.25 or best_score < 0.55:
+            return None
+
+        return DataIssue(
+            issue_type=IssueType.METADATA_ROWS,
+            description=f"前几行疑似说明/元数据行，建议使用第 {best_row + 1} 行作为列名。",
+            severity="critical",
+            auto_fix_params={"header_row": best_row, "skip_rows": list(range(best_row + 1))},
+            affected_scope="列名可能错位，数据字段会被整体误读。",
+            rule_confidence=round(min(0.8, 0.45 + suspicious_ratio / 2 + best_score / 3), 3),
+        )
+
+    def _detect_special_missing(self, df: pd.DataFrame) -> Optional[DataIssue]:
+        columns: Dict[str, Dict[str, Any]] = {}
+        normalized_markers = {marker.lower(): marker for marker in SPECIAL_MISSING_MARKERS}
+
+        for col in df.select_dtypes(include=["object", "category"]).columns:
+            matches: Dict[str, int] = {}
+            for value in df[col].dropna().tolist():
+                text = str(value).strip()
+                if not text:
+                    continue
+                marker = normalized_markers.get(text.lower())
+                if marker:
+                    matches[marker] = matches.get(marker, 0) + 1
+            if matches:
+                columns[str(col)] = {
+                    "markers": sorted(matches.keys()),
+                    "count": int(sum(matches.values())),
+                }
+
+        if not columns:
+            return None
+
+        total_count = sum(info["count"] for info in columns.values())
+        confidence = 0.8 if total_count >= 3 else 0.65
+        return DataIssue(
+            issue_type=IssueType.SPECIAL_MISSING,
+            description=f"检测到特殊缺失值标记：{columns}",
+            severity="moderate",
+            auto_fix_params={"columns": columns},
+            affected_scope="这些值看起来像有效文本，但实际上是缺失，会影响缺失率和聚合结果。",
+            rule_confidence=round(confidence, 3),
+        )
+
+    def _detect_transposed(self, df: pd.DataFrame) -> Optional[DataIssue]:
+        rows, cols = df.shape
+        if rows == 0 or cols < 6 or cols <= rows * 3:
+            return None
+
+        first_col = str(df.columns[0])
+        first_series = df.iloc[:, 0].dropna().astype(str)
+        unique_ratio = first_series.nunique(dropna=True) / max(len(first_series), 1)
+        header_like_count = sum(
+            1 for col in map(str, df.columns[1:])
+            if col.strip().isdigit() or self._DATE_STR_PATTERN.match(col.strip())
+        )
+        if unique_ratio < 0.8 or header_like_count < max(2, (cols - 1) // 4):
+            return None
+
+        return DataIssue(
+            issue_type=IssueType.TRANSPOSED,
+            description=f"列数远大于行数，且首列 '{first_col}' 疑似指标列，表格可能发生转置。",
+            severity="critical",
+            auto_fix_params={"first_col_as_index": first_col},
+            affected_scope="如果不转置，指标会被当成普通值，几乎无法完成正确分析。",
+            rule_confidence=0.8,
+        )
+
+    def _detect_duplicate_cols(self, df: pd.DataFrame) -> Optional[DataIssue]:
+        seen: Dict[str, int] = {}
+        duplicates: Dict[str, int] = {}
+        for col in map(str, df.columns):
+            seen[col] = seen.get(col, 0) + 1
+            if seen[col] > 1:
+                duplicates[col] = seen[col]
+
+        if not duplicates:
+            return None
+
+        return DataIssue(
+            issue_type=IssueType.DUPLICATE_COLS,
+            description=f"检测到重复列名：{duplicates}",
+            severity="critical",
+            auto_fix_params={"duplicates": duplicates},
+            affected_scope="重复列名会让图表映射和列选择结果不稳定，容易引用错列。",
+            rule_confidence=0.95,
+        )
+
+    def apply_preprocess_fixes(
+        self,
+        df: pd.DataFrame,
+        preprocess_config: Optional[Dict[str, Any]],
+    ) -> Tuple[pd.DataFrame, Dict[str, Any]]:
+        """按固定顺序应用 session 级预处理修复。"""
+        fixes = self._collect_runtime_fixes(preprocess_config)
+        report: Dict[str, Any] = {
+            "applied": [],
+            "skipped": [],
+            "unit_metadata": {},
+        }
+        if not fixes:
+            return df.copy(), report
+
+        priority = {
+            IssueType.METADATA_ROWS: 10,
+            IssueType.DUPLICATE_COLS: 20,
+            IssueType.MULTI_HEADER: 30,
+            IssueType.SPECIAL_MISSING: 40,
+            IssueType.UNIT_IN_COLNAME: 50,
+            IssueType.TRANSPOSED: 60,
+            IssueType.SUBTOTAL_ROWS: 70,
+            IssueType.WIDE_TABLE: 80,
+        }
+        row_offset = 0
+        current_df = df.copy()
+        current_df.columns = [str(c) for c in current_df.columns]
+
+        for fix in sorted(fixes, key=lambda item: priority.get(item.get("issue_type", ""), 999)):
+            issue_type = fix.get("issue_type")
+            params = deepcopy(fix.get("params") or {})
+            try:
+                self._validate_issue_params(current_df, issue_type, params)
+
+                if issue_type == IssueType.METADATA_ROWS:
+                    header_row = params.get("header_row")
+                    if isinstance(header_row, int) and header_row >= 0:
+                        row_offset += header_row + 1
+                    current_df = self.execute_fix(current_df, issue_type, params)
+
+                elif issue_type == IssueType.DUPLICATE_COLS:
+                    current_df = self.execute_fix(current_df, issue_type, params)
+
+                elif issue_type == IssueType.MULTI_HEADER:
+                    current_df = self.execute_fix(current_df, issue_type, params)
+
+                elif issue_type == IssueType.SPECIAL_MISSING:
+                    current_df = self.execute_fix(current_df, issue_type, params)
+
+                elif issue_type == IssueType.UNIT_IN_COLNAME:
+                    current_df, unit_metadata = self._fix_unit_in_colname(current_df, params)
+                    report["unit_metadata"].update(unit_metadata)
+
+                elif issue_type == IssueType.TRANSPOSED:
+                    current_df = self.execute_fix(current_df, issue_type, params)
+
+                elif issue_type == IssueType.SUBTOTAL_ROWS:
+                    shifted_indices = [
+                        idx - row_offset
+                        for idx in params.get("row_indices", [])
+                        if isinstance(idx, int) and (idx - row_offset) >= 0
+                    ]
+                    current_df = self.execute_fix(
+                        current_df,
+                        issue_type,
+                        {**params, "row_indices": shifted_indices},
+                    )
+
+                elif issue_type == IssueType.WIDE_TABLE:
+                    current_df = self.execute_fix(current_df, issue_type, params)
+
+                else:
+                    report["skipped"].append({"issue_type": issue_type, "reason": "unknown_issue_type"})
+                    continue
+
+                report["applied"].append(
+                    {"issue_type": issue_type, "summary": self._issue_summary(issue_type, params)}
+                )
+            except Exception as exc:
+                report["skipped"].append({"issue_type": issue_type, "reason": str(exc)})
+                logger.warning(f"[preprocess] 应用修复失败 {issue_type}: {exc}")
+
+        return current_df, report
+
+    def _collect_runtime_fixes(self, preprocess_config: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        if not preprocess_config:
+            return []
+
+        fixes: List[Dict[str, Any]] = []
+        for raw_fix in preprocess_config.get("fixes", []) or []:
+            normalized = self._normalize_runtime_fix(raw_fix)
+            if normalized is not None:
+                fixes.append(normalized)
+        return fixes
+
+    def _normalize_runtime_fix(self, raw_fix: Any) -> Optional[Dict[str, Any]]:
+        if not isinstance(raw_fix, dict):
+            return None
+
+        issue_type = raw_fix.get("issue_type") or raw_fix.get("type")
+        if not issue_type:
+            return None
+
+        params = deepcopy(raw_fix.get("params"))
+        if params is None:
+            params = {
+                key: deepcopy(value)
+                for key, value in raw_fix.items()
+                if key not in {"type", "issue_type", "decision", "confidence", "user_message"}
+            }
+        if not isinstance(params, dict):
+            return None
+
+        return {
+            "issue_type": str(issue_type),
+            "params": params,
+        }
+
+    def _coerce_issue_decision(
+        self,
+        issue: DataIssue,
+        llm_decision: Any,
+        llm_confidence: float,
+    ) -> str:
+        normalized = str(llm_decision or "").strip().lower()
+        allowed = {"auto", "ask", "inform", "skip"}
+        default_map = {
+            IssueType.WIDE_TABLE: "ask" if issue.rule_confidence >= 0.55 else "inform",
+            IssueType.SUBTOTAL_ROWS: "auto" if issue.rule_confidence >= 0.75 else "ask",
+            IssueType.UNIT_IN_COLNAME: "inform",
+            IssueType.MULTI_HEADER: "ask" if issue.rule_confidence >= 0.6 else "inform",
+            IssueType.METADATA_ROWS: "ask" if issue.rule_confidence >= 0.6 else "inform",
+            IssueType.SPECIAL_MISSING: "auto" if issue.rule_confidence >= 0.75 else "inform",
+            IssueType.TRANSPOSED: "ask" if issue.rule_confidence >= 0.7 else "inform",
+            IssueType.DUPLICATE_COLS: "auto" if issue.rule_confidence >= 0.75 else "ask",
+        }
+        default_decision = default_map.get(issue.issue_type, "inform")
+
+        if normalized not in allowed:
+            return default_decision
+
+        if issue.issue_type in {IssueType.SUBTOTAL_ROWS, IssueType.DUPLICATE_COLS} and issue.rule_confidence >= 0.9:
+            return "auto"
+
+        if llm_confidence >= 0.45:
+            return normalized
+
+        return default_decision
+
+    def _default_issue_suggestion(
+        self,
+        issue_type: str,
+        fix_params: Dict[str, Any],
+        decision: str,
+    ) -> str:
+        if issue_type == IssueType.WIDE_TABLE:
+            return "检测到时间列作为表头，已按长表方式处理，可用于趋势分析。"
+        if issue_type == IssueType.SUBTOTAL_ROWS:
+            return f"检测到汇总行，建议删除以避免重复统计。当前决策：{decision}。"
+        if issue_type == IssueType.UNIT_IN_COLNAME:
+            return "列名里带单位，建议提取单位信息并保留简洁字段名。"
+        if issue_type == IssueType.MULTI_HEADER:
+            return "检测到多级表头痕迹，建议先整理列名再分析。"
+        if issue_type == IssueType.METADATA_ROWS:
+            return "前几行看起来像说明文字，建议重设表头后再分析。"
+        if issue_type == IssueType.SPECIAL_MISSING:
+            return "检测到特殊缺失值标记，建议统一替换为缺失值。"
+        if issue_type == IssueType.TRANSPOSED:
+            return "表格可能发生了行列颠倒，建议转置后再分析。"
+        if issue_type == IssueType.DUPLICATE_COLS:
+            return "检测到重复列名，建议重命名后再做字段映射。"
+        return "建议先修复该问题后再继续分析。"
+
+    def _issue_summary(self, issue_type: str, fix_params: Dict[str, Any]) -> str:
+        if issue_type == IssueType.WIDE_TABLE:
+            cols = fix_params.get("value_vars", [])[:4]
+            return f"宽表格式检测（时间列：{', '.join(map(str, cols))})"
+        if issue_type == IssueType.SUBTOTAL_ROWS:
+            rows = fix_params.get("row_indices", [])
+            return f"已删除第 {self._format_display_rows(rows)} 行合计/小计行"
+        if issue_type == IssueType.UNIT_IN_COLNAME:
+            cols = list((fix_params.get("mapping") or {}).keys())[:3]
+            return f"列名含单位：{', '.join(map(str, cols))}"
+        if issue_type == IssueType.MULTI_HEADER:
+            groups = fix_params.get("groups", [])
+            return f"多级表头检测（{len(groups)} 组列需要整理）"
+        if issue_type == IssueType.METADATA_ROWS:
+            header_row = fix_params.get("header_row", 0)
+            return f"表头偏移检测（建议使用第 {int(header_row) + 1} 行作为列名）"
+        if issue_type == IssueType.SPECIAL_MISSING:
+            cols = list((fix_params.get("columns") or {}).keys())[:3]
+            return f"特殊缺失值标记：{', '.join(map(str, cols))}"
+        if issue_type == IssueType.TRANSPOSED:
+            return "表格已按转置结构整理"
+        if issue_type == IssueType.DUPLICATE_COLS:
+            cols = list((fix_params.get("duplicates") or {}).keys())[:3]
+            return f"重复列名已重命名：{', '.join(map(str, cols))}" if cols else "重复列名已自动重命名"
+        return issue_type
+
+    def _issue_columns_explanation(self, issue_type: str, fix_params: Dict[str, Any]) -> Optional[str]:
+        if issue_type != IssueType.WIDE_TABLE:
+            return None
+
+        id_vars = list(map(str, fix_params.get("id_vars", [])))
+        value_vars = list(map(str, fix_params.get("value_vars", [])))
+        var_name = fix_params.get("var_name", "时间")
+        value_name = fix_params.get("value_name", "值")
+        if not id_vars or not value_vars:
+            return None
+
+        return (
+            f"{'、'.join(id_vars)} 保持为维度；"
+            f"{'、'.join(value_vars)} 转为行字段，结果列为："
+            f"{' | '.join(id_vars + [str(var_name), str(value_name)])}"
+        )
+
+    def _format_display_rows(self, row_indices: List[int]) -> str:
+        return "、".join(str(int(idx) + 1) for idx in row_indices[:8])
+
+    def _safe_float(self, value: Any) -> float:
+        try:
+            return round(float(value), 3)
+        except (TypeError, ValueError):
+            return 0.0
+
+    def normalize_validation_confidence(self, decision: str, confidence: Any) -> float:
+        value = self._safe_float(confidence)
+        if decision == "accept":
+            return max(0.75, min(value or 0.85, 0.99))
+        if decision == "ask_user":
+            return min(value, 0.68) if value > 0 else 0.55
+        return value
+
+    def normalize_validation_reason(self, reason: Any) -> str:
+        text = str(reason or "").strip()
+        if not text:
+            return ""
+
+        cjk_count = sum(1 for char in text if "\u4e00" <= char <= "\u9fff")
+        ascii_letters = sum(1 for char in text if char.isascii() and char.isalpha())
+        if ascii_letters > cjk_count * 2:
+            return ""
+        return text
+
+    def _fix_subtotal_rows(self, df: pd.DataFrame, params: Dict[str, Any]) -> pd.DataFrame:
+        row_indices = [idx for idx in params.get("row_indices", []) if idx in df.index]
+        if not row_indices:
+            return df
+        return df.drop(index=row_indices).reset_index(drop=True)
+
+    def _fix_unit_in_colname(
+        self,
+        df: pd.DataFrame,
+        params: Dict[str, Any],
+    ) -> Tuple[pd.DataFrame, Dict[str, str]]:
+        mapping = params.get("mapping") or {}
+        rename_map = {
+            raw_name: info["clean_name"]
+            for raw_name, info in mapping.items()
+            if raw_name in df.columns and info.get("clean_name")
+        }
+        unit_metadata = {
+            info["clean_name"]: info["unit"]
+            for raw_name, info in mapping.items()
+            if raw_name in df.columns and info.get("clean_name") and info.get("unit")
+        }
+        if rename_map:
+            df = df.rename(columns=rename_map)
+        return df, unit_metadata
+
+    def _fix_multi_header(self, df: pd.DataFrame, params: Dict[str, Any]) -> pd.DataFrame:
+        rename_map: Dict[str, str] = {}
+        for group in params.get("groups", []):
+            header = str(group.get("header", "")).strip()
+            for index, col in enumerate(group.get("sub_cols", []), start=1):
+                if col in df.columns and header:
+                    rename_map[col] = f"{header}_{index}"
+        if rename_map:
+            df = df.rename(columns=rename_map)
+        return df
+
+    def _fix_special_missing(self, df: pd.DataFrame, params: Dict[str, Any]) -> pd.DataFrame:
+        for col, info in (params.get("columns") or {}).items():
+            if col not in df.columns:
+                continue
+            markers = info.get("markers", [])
+            if not markers:
+                continue
+            df[col] = df[col].replace(markers, pd.NA)
+        return df
+
+    def _fix_transposed(self, df: pd.DataFrame, params: Dict[str, Any]) -> pd.DataFrame:
+        index_col = params.get("index_col") or params.get("first_col_as_index")
+        if index_col not in df.columns:
+            return df
+        df = df.set_index(index_col).T.reset_index()
+        if "index" in df.columns and index_col not in df.columns:
+            df = df.rename(columns={"index": str(index_col)})
+        df.columns.name = None
+        return df
+
+    def _fix_duplicate_cols(self, df: pd.DataFrame, params: Dict[str, Any]) -> pd.DataFrame:
+        seen: Dict[str, int] = {}
+        new_cols: List[str] = []
+        for raw_col in map(str, df.columns):
+            count = seen.get(raw_col, 0)
+            if count == 0:
+                new_cols.append(raw_col)
+            else:
+                new_cols.append(f"{raw_col}_{count}")
+            seen[raw_col] = count + 1
+        df.columns = new_cols
+        return df
+
+    def execute_fix(
+        self,
+        df: pd.DataFrame,
+        issue_type: str,
+        params: Dict[str, Any],
+    ) -> pd.DataFrame:
+        if issue_type == IssueType.SUBTOTAL_ROWS:
+            return self._fix_subtotal_rows(df, params)
+        if issue_type == IssueType.UNIT_IN_COLNAME:
+            fixed_df, _ = self._fix_unit_in_colname(df, params)
+            return fixed_df
+        if issue_type == IssueType.WIDE_TABLE:
+            fixed_df, _ = self._apply_structure_config(
+                df,
+                {
+                    "action": "melt",
+                    "id_vars": params.get("id_vars", []),
+                    "value_vars": params.get("value_vars", []),
+                    "var_name": params.get("var_name", "时间"),
+                    "value_name": params.get("value_name", "值"),
+                    "drop_cols": params.get("drop_cols", []),
+                },
+            )
+            return fixed_df
+        if issue_type == IssueType.MULTI_HEADER:
+            return self._fix_multi_header(df, params)
+        if issue_type == IssueType.METADATA_ROWS:
+            fixed_df, _ = self._apply_structure_config(
+                df,
+                {
+                    "header_row": params.get("header_row"),
+                    "drop_cols": params.get("drop_cols", []),
+                },
+            )
+            return fixed_df
+        if issue_type == IssueType.SPECIAL_MISSING:
+            return self._fix_special_missing(df, params)
+        if issue_type == IssueType.TRANSPOSED:
+            return self._fix_transposed(df, params)
+        if issue_type == IssueType.DUPLICATE_COLS:
+            return self._fix_duplicate_cols(df, params)
+        raise ValueError(f"未注册的 issue_type: {issue_type}")
 
     def normalize(self, df: pd.DataFrame,
                   config: Optional[Dict] = None) -> Tuple[pd.DataFrame, Dict]:
@@ -817,44 +2231,12 @@ class DataPreprocessor:
             report["action"] = "auto_clean"
             return df, report
 
-        # 用户提供了配置
-        action = config.get("action", "none")
-
-        # ── A. 表头行校正（优先于列操作，列名变化会影响后续 drop/melt 步骤）──
-        header_row = config.get("header_row")
-        if isinstance(header_row, int) and 0 <= header_row < len(df):
-            new_cols = [
-                str(v).strip() if pd.notna(v) else f"Col_{i}"
-                for i, v in enumerate(df.iloc[header_row])
-            ]
-            df = df.iloc[header_row + 1:].reset_index(drop=True)
-            df.columns = new_cols
-            report["details"].append(
-                f"重设表头: 使用第 {header_row} 行作为列名（跳过前 {header_row + 1} 行）"
-            )
-            logger.info(f"[normalize] 表头校正: 行 {header_row} → 列名 {new_cols[:5]}...")
-
-        # ── B. 删除 drop_cols（全 NaN 列等无用列）──
-        drop_cols = [c for c in config.get("drop_cols", []) if c in df.columns]
-        if drop_cols:
-            df = df.drop(columns=drop_cols)
-            report["details"].append(f"删除指定列: {drop_cols}")
-
-        if action == "melt":
-            try:
-                df = self._melt_wide_table(df, config)
-                report["action"] = "melt"
-                report["details"].append(
-                    f"宽表转长表完成: {len(df)}行×{len(df.columns)}列"
-                )
-                logger.info(f"[normalize] 宽表转长表: {len(df)}行×{len(df.columns)}列")
-            except Exception as e:
-                report["details"].append(f"宽表转换失败: {e}")
-                logger.warning(f"[normalize] melt 失败: {e}")
-        else:
-            report["action"] = "none"
-
-        return df, report
+        try:
+            return self._apply_structure_config(df, config, report=report)
+        except Exception as e:
+            report["details"].append(f"结构归一化失败: {e}")
+            logger.warning(f"[normalize] 失败: {e}")
+            return df, report
 
     # ──────────────────────────────────────────────────────────────────────────
     # 6. 一站式预处理
@@ -866,6 +2248,7 @@ class DataPreprocessor:
         query: Optional[str] = None,
         use_llm_suggestions: bool = True,
         table_config: Optional[Dict] = None,
+        preprocess_config: Optional[Dict[str, Any]] = None,
     ) -> tuple:
         """
         一站式预处理：normalize → clean → outlier处理 → suggest_derived（可选） → generate_derived。
@@ -875,6 +2258,7 @@ class DataPreprocessor:
             query: 用户查询意图，用于 LLM 衍生建议（可为 None）
             use_llm_suggestions: 是否启用 LLM 衍生建议（默认 True，需要 client）
             table_config: 用户确认的宽表转换配置（来自 UI），None 表示自动无损清理
+            preprocess_config: session 级预处理修复配置（仅 fixes 会真正参与分析）
 
         Returns:
             (df_cleaned, cleaning_report) 元组：
@@ -883,17 +2267,21 @@ class DataPreprocessor:
         """
         self._cleaning_report = {}
 
-        # 步骤 0：结构归一化（宽表→长表等）
+        # 步骤 0：应用 session 级预处理修复（表头偏移、合计行、特殊缺失值等）
+        df, issue_fix_report = self.apply_preprocess_fixes(df, preprocess_config)
+        self._cleaning_report["issue_fixes"] = issue_fix_report
+
+        # 步骤 1：结构归一化（宽表→长表等，保留旧 table_config 兼容）
         df, norm_report = self.normalize(df, table_config)
         self._cleaning_report["normalize"] = norm_report
 
-        # 步骤 1：基础清洗（去重、类型修正、缺失值处理）
+        # 步骤 2：基础清洗（去重、类型修正、缺失值处理）
         df = self.clean(df)
 
-        # 步骤 2：异常值处理（IQR cap，不破坏数据分布）
+        # 步骤 3：异常值处理（IQR cap，不破坏数据分布）
         df = self._handle_outliers(df, strategy="cap")
 
-        # 步骤 3：LLM 衍生属性建议
+        # 步骤 4：LLM 衍生属性建议
         suggestions: List[Dict] = []
         if use_llm_suggestions and self.client is not None and query:
             try:
@@ -902,7 +2290,7 @@ class DataPreprocessor:
             except Exception as e:
                 logger.warning(f"[预处理] LLM 衍生建议失败，跳过: {e}")
 
-        # 步骤 4：生成衍生属性（自动规则 + LLM建议）
+        # 步骤 5：生成衍生属性（自动规则 + LLM建议）
         df = self.generate_derived(df, suggestions=suggestions)
 
         return df, dict(self._cleaning_report)

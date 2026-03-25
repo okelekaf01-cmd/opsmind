@@ -228,7 +228,7 @@ function StructureConfigPanel({
 }
 
 // ── 主组件 ────────────────────────────────────────────────────────────────
-export function FileUploadZone() {
+export function FileUploadZone({ allowUpload = true }: { allowUpload?: boolean } = {}) {
   const { state, dispatch } = useAppContext()
   const { activeSessionId, uploadedFile } = state
 
@@ -378,21 +378,60 @@ export function FileUploadZone() {
         )}
 
         {/* 更换文件 */}
-        <input ref={inputRef} type="file" accept={ACCEPTED} style={{ display: 'none' }} onChange={onInputChange} />
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => inputRef.current?.click()}
-          className="h-7 w-full text-xs"
-          style={{ color: 'var(--text-muted)' }}
-        >
-          更换文件
-        </Button>
+        {allowUpload && (
+          <>
+            <input ref={inputRef} type="file" accept={ACCEPTED} style={{ display: 'none' }} onChange={onInputChange} />
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => inputRef.current?.click()}
+              className="h-7 w-full text-xs"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              更换文件
+            </Button>
+          </>
+        )}
+
+        {!allowUpload && (
+          <div
+            className="rounded-md px-2.5 py-2 text-[11px]"
+            style={{
+              background: 'rgba(255,255,255,0.025)',
+              color: 'var(--text-muted)',
+              lineHeight: 1.7,
+            }}
+          >
+            上传入口已移动到对话框旁边，这里保留当前文件预览和结构修正。
+          </div>
+        )}
       </div>
     )
   }
 
   // ── 上传区域 ─────────────────────────────────────────────
+  if (!allowUpload) {
+    return (
+      <div
+        className="rounded-md px-3 py-3"
+        style={{
+          border: '1px solid var(--layer-border)',
+          background: 'rgba(255,255,255,0.02)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '6px',
+        }}
+      >
+        <div style={{ color: 'var(--text-bright)', fontSize: '13px', fontWeight: 600 }}>
+          在对话框旁上传数据
+        </div>
+        <div style={{ color: 'var(--text-muted)', fontSize: '12px', lineHeight: 1.7 }}>
+          数据上传已经移到聊天输入区。上传后，这里会显示当前会话的数据概览、预览和结构修正入口。
+        </div>
+      </div>
+    )
+  }
+
   const isDragging  = op === 'dragging'
   const isUploading = op === 'uploading'
 

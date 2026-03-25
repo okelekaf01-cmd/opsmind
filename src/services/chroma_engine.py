@@ -353,6 +353,23 @@ class ChromaKBEngine:
         )
         logger.info(f"已清空集合: {self.collection_name}")
 
+    def delete_documents_by_source(self, source: str) -> int:
+        """按 source 元数据删除知识库文档块，返回删除数量。"""
+        if not source:
+            return 0
+
+        results = self.collection.get(
+            where={"source": source},
+            include=["metadatas"],
+        )
+        ids = results.get("ids", []) or []
+        if not ids:
+            return 0
+
+        self.collection.delete(ids=ids)
+        logger.info("已删除 source=%s 的 %s 个文档块", source, len(ids))
+        return len(ids)
+
     # ─────────────────────────────────────────────────────────────────────────
     # 运维接口
     # ─────────────────────────────────────────────────────────────────────────

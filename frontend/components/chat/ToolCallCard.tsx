@@ -12,6 +12,7 @@ interface ToolCallCardProps {
 
 const TOOL_META: Record<string, { label: string }> = {
   query_knowledge_base: { label: '查询知识库'   },
+  preprocess_data:      { label: '检查并整理数据格式' },
   get_data_info:        { label: '读取数据结构' },
   analyze_data:         { label: '分析数据'     },
   plan_analysis:        { label: '规划分析步骤' },

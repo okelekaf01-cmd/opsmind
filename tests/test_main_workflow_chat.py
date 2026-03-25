@@ -29,6 +29,20 @@ class FakeChatEngine:
         }
 
 
+class FakeKBEngine:
+    def __init__(self):
+        self.queries = []
+
+    def ask_knowledge_base(self, query: str) -> Dict[str, Any]:
+        self.queries.append(query)
+        return {
+            "status": "success",
+            "answer": "公司的请假流程是：员工先提交申请，主管审批后生效。",
+            "sources": ["员工请假制度.md"],
+            "confidence": 0.93,
+        }
+
+
 def test_process_query_bypasses_agent_for_chat(monkeypatch, tmp_path):
     core = main_workflow.OpsMindCore(db_path=str(tmp_path / "opsmind.db"))
 
@@ -55,6 +69,59 @@ def test_process_query_bypasses_agent_for_chat(monkeypatch, tmp_path):
     messages = core.context_manager.get_messages(core.current_session_id)
     assert [message["role"] for message in messages] == ["user", "assistant"]
     assert messages[-1]["intent"] == "CHAT"
+
+
+def test_process_query_persists_response_blocks_for_chat(monkeypatch, tmp_path):
+    core = main_workflow.OpsMindCore(db_path=str(tmp_path / "opsmind.db"))
+    expected_blocks = [
+        {
+            "type": "paragraph",
+            "content": "你好呀",
+        },
+        {
+            "type": "paragraph",
+            "content": "如果你有文件，我也可以帮你分析。",
+        },
+    ]
+
+    monkeypatch.setattr(
+        main_workflow,
+        "classify_query",
+        lambda query: IntentResult(primary="CHAT", domain=None, logic=None),
+    )
+
+    class _BlockChatEngine:
+        def chat(self, query, session_messages=None, status_callback=None, has_file=False):
+            if status_callback:
+                status_callback("intent", {"primary": "CHAT", "logic": None, "domain": None})
+                status_callback("token", {"content": "你好呀"})
+            return {
+                "status": "success",
+                "intent": "CHAT",
+                "response": "你好呀",
+                "answer": "你好呀",
+                "response_blocks": expected_blocks,
+                "tool_calls_log": [],
+                "sources": [],
+                "response_streamed": True,
+                "logic": None,
+                "domain": None,
+            }
+
+    monkeypatch.setattr(core, "_ensure_chat_engine", lambda: _BlockChatEngine())
+    monkeypatch.setattr(
+        core,
+        "_ensure_agent",
+        lambda: (_ for _ in ()).throw(AssertionError("chat queries should not reach the agent path")),
+    )
+
+    result = core.process_query("你好")
+
+    assert result["status"] == "success"
+    assert result["response_blocks"] == expected_blocks
+
+    messages = core.context_manager.get_messages(core.current_session_id)
+    assert messages[-1]["metadata"]["response_blocks"] == expected_blocks
 
 
 def test_low_confidence_chat_with_file_and_data_signal_demotes_to_agent(monkeypatch, tmp_path):
@@ -111,3 +178,44 @@ def test_low_confidence_chat_with_file_and_data_signal_demotes_to_agent(monkeypa
     assert result["intent"] == "DATA"
     assert len(agent_calls) == 1
     assert agent_calls[0]["file_path"] == str(data_file)
+
+
+def test_process_query_streams_rag_without_agent(monkeypatch, tmp_path):
+    core = main_workflow.OpsMindCore(db_path=str(tmp_path / "opsmind.db"))
+    fake_kb = FakeKBEngine()
+
+    monkeypatch.setattr(
+        core,
+        "recognize_intent",
+        lambda query: (
+            main_workflow.IntentType.RAG,
+            {
+                "primary": "RAG",
+                "domain": None,
+                "logic": None,
+                "needs_kb": True,
+                "needs_data": False,
+                "mix_mode": None,
+                "confidence": 0.94,
+            },
+        ),
+    )
+    monkeypatch.setattr(core, "_ensure_kb_engine", lambda: fake_kb)
+    monkeypatch.setattr(
+        core,
+        "_ensure_agent",
+        lambda: (_ for _ in ()).throw(AssertionError("pure rag should not require the heavy agent path")),
+    )
+
+    events = []
+    result = core.process_query(
+        "公司的请假流程是什么？",
+        status_callback=lambda event, data: events.append((event, data)),
+    )
+
+    assert result["status"] == "success"
+    assert result["intent"] == "RAG"
+    assert result["response_streamed"] is True
+    assert fake_kb.queries == ["公司的请假流程是什么？"]
+    assert any(event == "tool" and data["name"] == "query_knowledge_base" for event, data in events)
+    assert any(event == "token" for event, _ in events)

@@ -17,11 +17,11 @@ const STATE_STYLE: Record<string, { label: string; color: string }> = {
   error:        { label: '错误',   color: 'var(--error)' },
 }
 
-export function SidebarSystemStatus() {
+export function SidebarSystemStatus({ defaultOpen = false }: { defaultOpen?: boolean } = {}) {
   const { state } = useAppContext()
   const { activeSessionId } = state
 
-  const [isOpen,  setIsOpen]  = useState(false)
+  const [isOpen,  setIsOpen]  = useState(defaultOpen)
   const [status,  setStatus]  = useState<SystemStatus | null>(null)
 
   useEffect(() => {

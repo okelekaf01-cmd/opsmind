@@ -4,11 +4,14 @@
 """
 
 import difflib
+import hashlib
+import inspect
 import os
 import logging
 import json
+from copy import deepcopy
 from pathlib import Path
-from typing import Union, Any, Dict, Optional, List
+from typing import Union, Any, Dict, Optional, List, Callable
 from datetime import datetime
 import numpy as np
 import pandas as pd
@@ -25,6 +28,11 @@ from src.utils.llm_timeouts import LLM_TIMEOUT_SECONDS
 from .chart_recommender import ChartRecommender
 from .interactive_charts import InteractiveChartGenerator
 from .data_preprocessor import DataPreprocessor
+from src.utils.chat_assets import (
+    build_response_blocks_from_markdown,
+    parse_response_blocks,
+    strip_response_ref_markers,
+)
 
 # 加载环境变量
 load_dotenv()
@@ -82,6 +90,8 @@ class DataAnalysisEngine:
 
         # 宽表转换配置（由 set_table_config() 设置，由 analyze() 传给 preprocessor）
         self._table_config = None
+        self._preprocess_config = None
+        self._analysis_artifact_cache: Dict[str, Dict[str, Any]] = {}
         
         # 创建图表保存目录
         if self.save_charts:
@@ -109,11 +119,110 @@ class DataAnalysisEngine:
         except Exception as e:
             logger.error(f"客户端初始化失败: {str(e)}")
             raise
+
+    def _prepare_dataframe(self, df: pd.DataFrame, query: str) -> tuple:
+        """兼容旧版 fake preprocessor，仅透传其实际支持的参数。"""
+        prepare_sig = inspect.signature(self.preprocessor.prepare)
+        kwargs: Dict[str, Any] = {
+            "query": query,
+            "table_config": getattr(self, "_table_config", None),
+            "preprocess_config": getattr(self, "_preprocess_config", None),
+        }
+        supported_kwargs = {
+            key: value
+            for key, value in kwargs.items()
+            if key in prepare_sig.parameters
+        }
+        return self.preprocessor.prepare(df, **supported_kwargs)
     
     def set_table_config(self, config: Optional[Dict]) -> None:
         """设置宽表转换配置（由 UI 在上传文件后调用）。"""
         self._table_config = config
+        self._invalidate_analysis_cache()
         logger.info(f"[table_config] 宽表配置已更新: action={config.get('action') if config else None}")
+
+    def set_preprocess_config(self, config: Optional[Dict[str, Any]]) -> None:
+        """设置 session 级预处理修复配置（仅 confirmed fixes 会参与分析）。"""
+        self._preprocess_config = config
+        self._invalidate_analysis_cache()
+        fix_count = 0
+        pending_count = 0
+        if config:
+            fix_count = len(config.get("fixes", []) or [])
+            pending_count = len(config.get("pending_confirmations", []) or [])
+        logger.info(f"[preprocess_config] 已更新: fixes={fix_count}, pending={pending_count}")
+
+    def _invalidate_analysis_cache(self) -> None:
+        self._analysis_artifact_cache.clear()
+
+    def _get_analysis_artifact_cache_key(self, file_path: str, query: str) -> str:
+        try:
+            stat = os.stat(file_path)
+            mtime_ns = getattr(stat, "st_mtime_ns", int(stat.st_mtime * 1_000_000_000))
+            size = stat.st_size
+        except FileNotFoundError:
+            mtime_ns = None
+            size = None
+        cache_payload = {
+            "file_path": os.path.abspath(file_path),
+            "mtime_ns": mtime_ns,
+            "size": size,
+            "query": query,
+            "table_config": getattr(self, "_table_config", None),
+            "preprocess_config": getattr(self, "_preprocess_config", None),
+        }
+        serialized = json.dumps(cache_payload, ensure_ascii=False, sort_keys=True, default=str)
+        return hashlib.sha1(serialized.encode("utf-8")).hexdigest()
+
+    def _resolve_analysis_artifact(self, file_path: str, query: str) -> Dict[str, Any]:
+        if not hasattr(self, "_analysis_artifact_cache"):
+            self._analysis_artifact_cache = {}
+        cache_key = self._get_analysis_artifact_cache_key(file_path, query)
+        cached = self._analysis_artifact_cache.get(cache_key)
+        if cached is not None:
+            return {
+                "df": cached["df"].copy(deep=True),
+                "cleaning_report": deepcopy(cached["cleaning_report"]),
+                "preprocess_report": deepcopy(cached["preprocess_report"]),
+                "preprocess_fingerprint": cached["preprocess_fingerprint"],
+            }
+
+        raw_df = self.load_data(file_path)
+        preprocess_report = self.preprocessor.diagnose(raw_df)
+        prepared_df, cleaning_report = self._prepare_dataframe(raw_df, query)
+
+        artifact = {
+            "df": prepared_df.copy(deep=True),
+            "cleaning_report": deepcopy(cleaning_report),
+            "preprocess_report": deepcopy(preprocess_report),
+            "preprocess_fingerprint": cache_key,
+        }
+        self._analysis_artifact_cache[cache_key] = artifact
+        return {
+            "df": prepared_df,
+            "cleaning_report": cleaning_report,
+            "preprocess_report": preprocess_report,
+            "preprocess_fingerprint": cache_key,
+        }
+
+    @staticmethod
+    def _emit_progress_note(
+        progress_callback: Optional[Callable[[Dict[str, Any]], None]],
+        message: str,
+        *,
+        phase: str,
+        level: str = "info",
+    ) -> None:
+        if progress_callback is None:
+            return
+        try:
+            progress_callback({
+                "message": message,
+                "phase": phase,
+                "level": level,
+            })
+        except Exception:
+            logger.debug("[data_engine] progress_callback 发送失败", exc_info=True)
 
     def load_data(self, file_path: str) -> pd.DataFrame:
         """
@@ -3086,6 +3195,12 @@ class DataAnalysisEngine:
 ### 建议
 1-3 条针对用户问题的业务建议
 
+如果你希望某张图或某张表紧跟在对应分析段落后面，请在独立单行输出以下标记：
+- 图表：[[chart_ref:图表类型]]
+- 表格：[[table_ref:表格类型]]
+
+只允许使用本次实际已生成的图表类型和表格类型，不要编造不存在的标记。
+
 注意：图表已生成，不要说"我无法创建图表"；数据已知，不要使用模糊表述如"较高""有所增加"。
 """
 
@@ -3171,7 +3286,8 @@ class DataAnalysisEngine:
     def plan_analysis(self, file_path: str, query: str,
                       domain: Optional[str] = None,
                       logic: Optional[str] = None,
-                      business_context: Optional[str] = None) -> Dict[str, Any]:
+                      business_context: Optional[str] = None,
+                      progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
         """
         分析规划阶段（Plan A 第一步）
 
@@ -3216,14 +3332,14 @@ class DataAnalysisEngine:
                 f"logic={logic}, has_business_context={has_business_context}"
             )
 
-            # 1. 加载 + 预处理
-            df = self.load_data(file_path)
-            preprocess_report = self.preprocessor.diagnose(df)
+            self._emit_progress_note(progress_callback, "加载原始文件并应用已确认的预处理规则。", phase="plan_analysis")
+            # 1. 加载 + 预处理（带缓存，供 execute_analysis 复用）
+            artifact = self._resolve_analysis_artifact(file_path, query)
+            df = artifact["df"]
+            preprocess_report = artifact["preprocess_report"]
+            cleaning_report = artifact["cleaning_report"]
+            preprocess_fingerprint = artifact["preprocess_fingerprint"]
             logger.info(f"[plan_analysis] 预处理诊断: {preprocess_report['summary']}")
-            df, cleaning_report = self.preprocessor.prepare(
-                df, query=query,
-                table_config=getattr(self, "_table_config", None),
-            )
 
             if len(df) == 0:
                 return {
@@ -3236,6 +3352,7 @@ class DataAnalysisEngine:
                     "cleaning_report": cleaning_report,
                 }
 
+            self._emit_progress_note(progress_callback, "判断适合的图表类型。", phase="plan_analysis")
             # 2. 确定图表类型（LLM call 1）
             chart_result = self._determine_chart_types(
                 query,
@@ -3253,6 +3370,7 @@ class DataAnalysisEngine:
                 if "pie" not in chart_types and "binned_pie" not in chart_types:
                     chart_types.append("pie")
 
+            self._emit_progress_note(progress_callback, "生成图表字段映射。", phase="plan_analysis")
             # 3. 生成图表列映射配置（LLM call 2，含重试）
             chart_config_result = self._generate_chart_config(
                 query,
@@ -3265,9 +3383,11 @@ class DataAnalysisEngine:
             )
             column_mappings = chart_config_result.get("column_mappings", {})
 
+            self._emit_progress_note(progress_callback, "判断适合的分析表格类型。", phase="plan_analysis")
             # 4. 确定表格类型（LLM call 3）
             table_types = self._determine_table_types(query, df)
 
+            self._emit_progress_note(progress_callback, "生成表格字段映射。", phase="plan_analysis")
             # 5. 生成表格列映射配置（LLM call 4）
             table_config_result = self._generate_table_config(query, df, table_types)
             table_column_mappings = table_config_result.get("column_mappings", {})
@@ -3304,12 +3424,15 @@ class DataAnalysisEngine:
                     "binned_columns": binned_columns,
                     "column_mappings": column_mappings,
                     "config_file": chart_config_result.get("config_file"),
+                    "preprocess_fingerprint": preprocess_fingerprint,
                 },
                 "table_plan": {
                     "table_types": table_types,
                     "column_mappings": table_column_mappings,
                     "config_file": table_config_result.get("config_file"),
+                    "preprocess_fingerprint": preprocess_fingerprint,
                 },
+                "preprocess_fingerprint": preprocess_fingerprint,
             }
 
         except Exception as e:
@@ -3321,7 +3444,8 @@ class DataAnalysisEngine:
                          table_plan: Dict[str, Any],
                          domain: Optional[str] = None,
                          logic: Optional[str] = None,
-                         business_context: Optional[str] = None) -> Dict[str, Any]:
+                         business_context: Optional[str] = None,
+                         progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
         """
         分析执行阶段（Plan A 第二步）
 
@@ -3361,13 +3485,12 @@ class DataAnalysisEngine:
                 f"has_business_context={has_business_context}"
             )
 
-            # 重新加载 + 预处理（成本低，避免跨调用传递 DataFrame）
-            df = self.load_data(file_path)
-            preprocess_report = self.preprocessor.diagnose(df)
-            df, cleaning_report = self.preprocessor.prepare(
-                df, query=query,
-                table_config=getattr(self, "_table_config", None),
-            )
+            self._emit_progress_note(progress_callback, "复用预处理结果并校验分析计划。", phase="execute_analysis")
+            artifact = self._resolve_analysis_artifact(file_path, query)
+            df = artifact["df"]
+            preprocess_report = artifact["preprocess_report"]
+            cleaning_report = artifact["cleaning_report"]
+            preprocess_fingerprint = artifact["preprocess_fingerprint"]
 
             if len(df) == 0:
                 return {
@@ -3385,12 +3508,23 @@ class DataAnalysisEngine:
             table_types        = table_plan.get("table_types", [])
             table_col_mappings = table_plan.get("column_mappings", {})
             table_config_file  = table_plan.get("config_file")
+            expected_fingerprint = (
+                chart_plan.get("preprocess_fingerprint")
+                or table_plan.get("preprocess_fingerprint")
+            )
+            if expected_fingerprint and expected_fingerprint != preprocess_fingerprint:
+                logger.warning(
+                    "[execute_analysis] preprocess_fingerprint changed between plan and execute: %s -> %s",
+                    expected_fingerprint,
+                    preprocess_fingerprint,
+                )
 
             failed_charts = [
                 ct for ct, m in column_mappings.items()
                 if isinstance(m, dict) and m.get("status") == "skip"
             ]
 
+            self._emit_progress_note(progress_callback, "渲染交互式图表与静态图表。", phase="execute_analysis")
             # 图表推荐（rule-based，无 LLM）
             chart_recommendations = []
             try:
@@ -3433,6 +3567,7 @@ class DataAnalysisEngine:
                 df, chart_types, binned_columns, column_mappings=column_mappings
             )
 
+            self._emit_progress_note(progress_callback, "生成分析表格并整理数据摘要。", phase="execute_analysis")
             # 表格生成（pandas，无 LLM）
             tables, table_dfs = self.generate_tables(
                 df, table_types, column_mappings=table_col_mappings
@@ -3441,6 +3576,7 @@ class DataAnalysisEngine:
             # 数据摘要
             data_summary = self.create_smart_dataframe(df)
 
+            self._emit_progress_note(progress_callback, "撰写最终洞察结论。", phase="execute_analysis")
             # LLM 洞察撰写（唯一的 LLM 调用）
             result_text = self._generate_chart_analysis(
                 query, df, chart_files, tables, data_summary,
@@ -3475,6 +3611,18 @@ class DataAnalysisEngine:
                 result_text = response.choices[0].message.content
 
             chart_suggestions = self._generate_chart_suggestions(query, df, chart_files, tables)
+            response_blocks = parse_response_blocks(
+                result_text or "",
+                available_chart_refs=list(chart_types),
+                available_table_refs=list(table_dfs.keys()),
+            )
+            if not any(block.get("type") in {"chart_ref", "table_ref"} for block in response_blocks):
+                response_blocks = build_response_blocks_from_markdown(
+                    result_text or "",
+                    chart_refs=list(chart_types),
+                    table_refs=list(table_dfs.keys()),
+                )
+            cleaned_result_text = strip_response_ref_markers(result_text or "")
 
             logger.info(
                 f"[execute_analysis] 完成: charts={len(interactive_charts)}, "
@@ -3484,7 +3632,7 @@ class DataAnalysisEngine:
             return {
                 "status": "success",
                 "query": query,
-                "response": result_text,
+                "response": cleaned_result_text,
                 "data_shape": f"{len(df)} 行 × {len(df.columns)} 列",
                 "columns": list(df.columns),
                 "charts_saved": self.save_charts,
@@ -3505,6 +3653,8 @@ class DataAnalysisEngine:
                 "domain": domain,
                 "logic": logic,
                 "business_context": business_context,
+                "preprocess_fingerprint": preprocess_fingerprint,
+                "response_blocks": response_blocks,
             }
 
         except Exception as e:
@@ -3520,7 +3670,8 @@ class DataAnalysisEngine:
     def analyze(self, file_path: str, query: str,
                 domain: Optional[str] = None,
                 logic: Optional[str] = None,
-                business_context: Optional[str] = None) -> Dict[str, Any]:
+                business_context: Optional[str] = None,
+                progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
         """
         执行数据分析（向后兼容接口）
 
@@ -3543,12 +3694,17 @@ class DataAnalysisEngine:
                 f"has_business_context={has_business_context}"
             )
 
+            plan_kwargs = {
+                "domain": domain,
+                "logic": logic,
+                "business_context": business_context,
+            }
+            if progress_callback is not None:
+                plan_kwargs["progress_callback"] = progress_callback
             plan = self.plan_analysis(
                 file_path,
                 query,
-                domain=domain,
-                logic=logic,
-                business_context=business_context,
+                **plan_kwargs,
             )
 
             if not plan.get("success"):
@@ -3562,15 +3718,19 @@ class DataAnalysisEngine:
                     "chart_files": [],
                 }
 
-            return self.execute_analysis(
-                file_path=file_path,
-                query=query,
-                chart_plan=plan["chart_plan"],
-                table_plan=plan["table_plan"],
-                domain=domain,
-                logic=logic,
-                business_context=business_context,
-            )
+            execute_kwargs = {
+                "file_path": file_path,
+                "query": query,
+                "chart_plan": plan["chart_plan"],
+                "table_plan": plan["table_plan"],
+                "domain": domain,
+                "logic": logic,
+                "business_context": business_context,
+            }
+            if progress_callback is not None:
+                execute_kwargs["progress_callback"] = progress_callback
+
+            return self.execute_analysis(**execute_kwargs)
 
         except Exception as e:
             logger.error(f"分析失败: {str(e)}")
