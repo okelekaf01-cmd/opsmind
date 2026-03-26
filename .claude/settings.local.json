@@ -36,7 +36,15 @@
       "Bash(\"/d/anaconda/envs/opmind/python.exe\" -c \"\nimport chromadb as _chroma\n_chroma.PersistentClient\\(path='./data/chroma_db'\\)\ndel _chroma\nimport sys; sys.path.insert\\(0, '.'\\)\nimport numpy, pandas, matplotlib.pyplot, seaborn\nfrom src.main_workflow import OpsMindCore\nprint\\('imports OK'\\)\ncore = OpsMindCore\\(\\)\nprint\\('OpsMindCore OK'\\)\nprint\\('kb_engine:', core.kb_engine.get_stats\\(\\)\\)\n\" 2>&1)",
       "Bash(printf '\\\\n---\\\\n')",
       "Bash(printf \"\\\\n---\\\\n\")",
-      "Bash(git rm:*)"
+      "Bash(git rm:*)",
+      "Bash(grep -r \"claude\\\\|subagent\\\\|Subagent\\\\|Claude\" /Users/ann/Documents/opsmind --include=*.py --include=*.ts --include=*.tsx --include=*.md --exclude-dir=node_modules --exclude-dir=.venv)",
+      "Bash(grep -r \"junior\\\\|analyst\\\\|Analyst\" /Users/ann/Documents/opsmind/src --include=*.py)",
+      "Bash(grep -r \"analysis_grounding\\\\|analysis-grounding\" /Users/ann/Documents/opsmind --include=*.py --include=*.ts --include=*.tsx)",
+      "Bash(grep -r \"agentName\\\\|Agent\\\\|project\\\\|studio\\\\|frames\" /Users/ann/Documents/opsmind/frontend/components --include=*.tsx --include=*.ts)",
+      "Bash(grep -r \"studio\\\\|frames\\\\|frame\\\\|agent_id\" /Users/ann/Documents/opsmind/frontend --include=*.tsx --include=*.ts --exclude-dir=node_modules)",
+      "Bash(grep -r \"yongtu\\\\|studio/projects\\\\|Remotion\\\\|video generation\\\\|text-to-video\" /Users/ann/Documents/opsmind/frontend --include=*.tsx --include=*.ts --exclude-dir=node_modules)",
+      "Bash(find /Users/ann/Documents/opsmind/docs -name \"*.md\" -type f ! -path \"*/node_modules/*\" ! -path \"*/.venv/*\" -exec basename {})",
+      "Bash(grep -l \"yongtu\\\\|studio\\\\|Remotion\\\\|Gemini\\\\|video generation\\\\|text-to-video\" /Users/ann/Documents/opsmind/docs/*.md)"
     ]
   }
 }
