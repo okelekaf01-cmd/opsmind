@@ -59,7 +59,9 @@ class DataAnalysisEngine:
     def __init__(self, 
                  save_charts: bool = True,
                  charts_path: str = "./data/exports/charts",
-                 log_level: str = "INFO"):
+                 log_level: str = "INFO",
+                 use_interactive: bool = True,
+                 use_smart_recommend: bool = True):
         """
         初始化数据分析引擎
         
@@ -67,10 +69,14 @@ class DataAnalysisEngine:
             save_charts: 是否保存生成的图表
             charts_path: 图表保存路径
             log_level: 日志级别
+            use_interactive: 兼容旧测试参数，当前始终启用交互式图表生成器
+            use_smart_recommend: 兼容旧测试参数，当前始终启用智能推荐器
         """
         self.save_charts = save_charts
         self.charts_path = charts_path
         self.log_level = log_level
+        self.use_interactive = use_interactive
+        self.use_smart_recommend = use_smart_recommend
         
         # 配置日志
         logging.basicConfig(level=log_level)

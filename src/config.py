@@ -18,10 +18,6 @@ class Config:
     DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "")
     DEEPSEEK_API_BASE = os.getenv("DEEPSEEK_API_BASE", "https://api.deepseek.com/v1")
     
-    # MaxKB API 配置
-    MAXKB_API_KEY = os.getenv("MAXKB_API_KEY", "")
-    MAXKB_BASE_URL = os.getenv("MAXKB_BASE_URL", "http://localhost:8080")
-    
     # 应用配置
     APP_ENV = os.getenv("APP_ENV", "development")
     LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
@@ -50,10 +46,7 @@ class Config:
         
         if not cls.DEEPSEEK_API_KEY:
             errors.append("DEEPSEEK_API_KEY 未设置")
-        
-        if not cls.MAXKB_API_KEY:
-            errors.append("MAXKB_API_KEY 未设置")
-        
+
         if errors:
             raise ValueError("配置验证失败:\n" + "\n".join(errors))
         

@@ -5,6 +5,44 @@
 export type MessageRole = 'user' | 'assistant' | 'info' | 'error'
 export type IntentType  = 'CHAT' | 'RAG' | 'DATA' | 'MIXED'
 
+// ── 鉴权 ─────────────────────────────────────────────────────
+
+export interface AuthUser {
+  id: string
+  email: string
+  display_name: string
+  is_active: boolean
+  is_admin: boolean
+  auth_provider: string
+  created_at: string
+  last_login_at?: string | null
+}
+
+export interface LoginResponse {
+  access_token: string
+  token_type: 'bearer'
+  user: AuthUser
+}
+
+export interface WorkbenchSettings {
+  theme: 'dark' | 'light'
+  default_home: 'chat' | 'data-sources' | 'knowledge' | 'settings'
+  default_report_format: 'md' | 'pdf'
+  context_auto_compress_enabled: boolean
+  context_auto_compress_threshold: number
+  context_summary_refresh_interval: number
+  recent_messages_with_summary: number
+}
+
+export interface AdminSettings {
+  charts_path: string
+  report_default_format: 'md' | 'pdf'
+  context_auto_compress_enabled: boolean
+  context_auto_compress_threshold: number
+  context_summary_refresh_interval: number
+  recent_messages_with_summary: number
+}
+
 // ── 会话 ──────────────────────────────────────────────────────
 
 export interface Session {
@@ -152,6 +190,28 @@ export interface DBQueryExport {
   file_path?: string
 }
 
+export interface ReportTableData {
+  columns: string[]
+  rows: Record<string, unknown>[]
+}
+
+export interface ReportSection {
+  heading: string
+  content: string
+  charts: string[]
+  tables: ReportTableData[]
+}
+
+export interface ReportPreview {
+  title: string
+  generated_at: string
+  session_id: string
+  user_display_name: string
+  summary: string
+  sections: ReportSection[]
+  data_sources: string[]
+}
+
 // ── 消息 ──────────────────────────────────────────────────────
 
 export interface Message {
@@ -220,6 +280,41 @@ export interface UploadResponse {
 
 export interface HistoryResponse {
   messages: Message[]
+}
+
+export type KnowledgeCollectionType = 'system' | 'enterprise'
+export type KnowledgeDocumentStatus = 'processing' | 'ready' | 'failed'
+
+export interface KnowledgeDocumentInfo {
+  id: string
+  filename: string
+  display_name: string
+  collection_type: KnowledgeCollectionType
+  category?: string | null
+  tags: string[]
+  status: KnowledgeDocumentStatus
+  chunk_count: number
+  uploaded_by?: string | null
+  size_bytes?: number | null
+  created_at: string
+  updated_at: string
+  error_message?: string | null
+}
+
+export interface KnowledgeDocumentListResponse {
+  documents: KnowledgeDocumentInfo[]
+  total_chunks: number
+  total_documents: number
+  offset: number
+  limit: number
+  has_more: boolean
+}
+
+export interface KnowledgeChunkInfo {
+  chunk_id: string
+  chunk_index: number
+  text: string
+  metadata: Record<string, unknown>
 }
 
 export interface SystemStatus {

@@ -6,6 +6,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
+from src.api.dependencies import get_current_user
 from src.api.deps import get_opsmind_core
 from src.api.schemas import DBConnectionCreate, DBConnectionInfo, DBTestResponse
 from src.main_workflow import OpsMindCore
@@ -26,9 +27,10 @@ def set_db_connection(
     session_id: str,
     body: DBConnectionCreate,
     core: OpsMindCore = Depends(get_opsmind_core),
+    current_user=Depends(get_current_user),
 ):
     try:
-        payload = core.set_db_connection(session_id, _model_to_dict(body))
+        payload = core.set_db_connection(session_id, _model_to_dict(body), user_id=current_user["id"])
     except ValueError as exc:
         raise HTTPException(status_code=_http_status_for_value_error(exc), detail=str(exc))
     except PermissionError as exc:
@@ -43,9 +45,10 @@ def set_db_connection(
 def get_db_connection(
     session_id: str,
     core: OpsMindCore = Depends(get_opsmind_core),
+    current_user=Depends(get_current_user),
 ):
     try:
-        payload = core.get_db_connection_info(session_id)
+        payload = core.get_db_connection_info(session_id, user_id=current_user["id"])
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     if payload is None:
@@ -57,9 +60,10 @@ def get_db_connection(
 def remove_db_connection(
     session_id: str,
     core: OpsMindCore = Depends(get_opsmind_core),
+    current_user=Depends(get_current_user),
 ):
     try:
-        success = core.remove_db_connection(session_id)
+        success = core.remove_db_connection(session_id, user_id=current_user["id"])
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     return {"success": success}
@@ -70,10 +74,11 @@ def test_db_connection(
     session_id: str,
     body: Optional[DBConnectionCreate] = Body(default=None),
     core: OpsMindCore = Depends(get_opsmind_core),
+    current_user=Depends(get_current_user),
 ):
     try:
         if body is None:
-            payload = core.test_session_db_connection(session_id)
+            payload = core.test_session_db_connection(session_id, user_id=current_user["id"])
         else:
             payload = core.test_db_connection(_model_to_dict(body))
     except ValueError as exc:

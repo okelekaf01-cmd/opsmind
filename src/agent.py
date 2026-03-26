@@ -9,8 +9,9 @@ import sys
 import json
 import inspect
 import logging
+import threading
 from time import monotonic
-from typing import Dict, List, Optional, Any, Callable, Union
+from typing import Dict, List, Optional, Any, Callable, Union, Tuple
 from datetime import datetime
 
 from openai import OpenAI
@@ -239,7 +240,7 @@ class OpsMindAgent:
         初始化 Agent
 
         Args:
-            knowledge_engine: MaxKBEngine 实例
+            knowledge_engine: 知识库引擎实例
             data_engine: DataAnalysisEngine 实例
             charts_path: 图表保存路径
             max_iterations: ReAct 最大迭代轮数
@@ -252,6 +253,9 @@ class OpsMindAgent:
         self.max_iterations = max_iterations
 
         self.client: Optional[OpenAI] = None
+        self._knowledge_engine_lock = threading.Lock()
+        self._data_engine_lock = threading.Lock()
+        self._db_engine_lock = threading.Lock()
 
         # 存储最近一次 analyze_data 完整结果，供 run() 合并到返回值
         self._last_analysis_result: Optional[Dict] = None
@@ -260,23 +264,30 @@ class OpsMindAgent:
 
         logger.info("OpsMindAgent 初始化完成")
 
+    def _resolve_lazy_dependency(self, attr_name: str, lock: threading.Lock):
+        """按需解析懒加载依赖，并避免并发下重复初始化。"""
+        dependency = getattr(self, attr_name)
+        if not callable(dependency):
+            return dependency
+
+        with lock:
+            dependency = getattr(self, attr_name)
+            if callable(dependency):
+                dependency = dependency()
+                setattr(self, attr_name, dependency)
+        return dependency
+
     def _get_knowledge_engine(self):
         """按需获取知识库引擎，允许传入工厂函数以避免冷启动阻塞。"""
-        if callable(self.knowledge_engine):
-            self.knowledge_engine = self.knowledge_engine()
-        return self.knowledge_engine
+        return self._resolve_lazy_dependency("knowledge_engine", self._knowledge_engine_lock)
 
     def _get_data_engine(self):
         """按需获取数据引擎，允许传入工厂函数以避免不必要初始化。"""
-        if callable(self.data_engine):
-            self.data_engine = self.data_engine()
-        return self.data_engine
+        return self._resolve_lazy_dependency("data_engine", self._data_engine_lock)
 
     def _get_db_engine(self):
         """按需获取数据库引擎。"""
-        if callable(self.db_engine):
-            self.db_engine = self.db_engine()
-        return self.db_engine
+        return self._resolve_lazy_dependency("db_engine", self._db_engine_lock)
 
     def _get_client(self) -> OpenAI:
         """按需创建 LLM 客户端，避免在构造阶段因缺 key 阻断整个链路。"""
@@ -305,7 +316,7 @@ class OpsMindAgent:
         Args:
             query: 用户当前问题
             file_path: 已上传文件路径（可为 None）
-            session_messages: 会话历史（最近 10 条）
+            session_messages: 会话历史消息
 
         Returns:
             与原 pipeline 兼容的结果字典
@@ -398,9 +409,8 @@ class OpsMindAgent:
                 )
 
             # 追加 assistant 消息（含 tool_calls）
-            messages.append({
+            assistant_message = {
                 "role": "assistant",
-                "content": msg.content,
                 "tool_calls": [
                     {
                         "id": tc.id,
@@ -412,7 +422,10 @@ class OpsMindAgent:
                     }
                     for tc in msg.tool_calls
                 ]
-            })
+            }
+            if msg.content is not None:
+                assistant_message["content"] = msg.content
+            messages.append(assistant_message)
 
             # ── 执行所有工具调用 ─────────────────────────────────────────────
             failed_tool_reflections: List[str] = []
@@ -532,9 +545,9 @@ class OpsMindAgent:
             if failed_tool_reflections:
                 reflection_text = "\n".join(f"- {item}" for item in failed_tool_reflections)
                 messages.append({
-                    "role": "user",
+                    "role": "system",
                     "content": (
-                        "上一轮工具调用失败，请先反思失败原因再决定下一步。\n"
+                        "系统提示：上一轮工具调用失败，请先反思失败原因再决定下一步。\n"
                         f"{reflection_text}\n"
                         "优先修正参数、补齐缺失信息、改用其他工具，或直接基于已有结果回答；不要重复调用相同参数。"
                     )
@@ -659,7 +672,10 @@ class OpsMindAgent:
         """
         try:
             if name == "query_knowledge_base":
-                return self._handle_query_knowledge_base(args.get("query", ""))
+                return self._handle_query_knowledge_base(
+                    args.get("query", ""),
+                    session_metadata=session_metadata,
+                )
 
             elif name == "get_data_info":
                 fp = args.get("file_path") or file_path
@@ -765,6 +781,56 @@ class OpsMindAgent:
     def _remaining_agent_budget(started_at: float) -> float:
         """返回当前 ReAct 循环剩余预算（秒）。"""
         return max(0.0, AGENT_TOTAL_TIMEOUT_SECONDS - (monotonic() - started_at))
+
+    @staticmethod
+    def _merge_asset_items(
+        existing_items: Optional[List[Dict[str, Any]]],
+        generated_items: Optional[List[Dict[str, Any]]],
+        *,
+        key_fields: Tuple[str, ...],
+    ) -> List[Dict[str, Any]]:
+        merged: List[Dict[str, Any]] = []
+        seen = set()
+        for items in (existing_items or [], generated_items or []):
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                key = tuple(item.get(field) for field in key_fields)
+                if all(part is None for part in key):
+                    key = ("__fallback__", json.dumps(item, ensure_ascii=False, sort_keys=True, default=str))
+                if key in seen:
+                    continue
+                seen.add(key)
+                merged.append(item)
+        return merged
+
+    @staticmethod
+    def _merge_response_blocks(
+        existing_blocks: Optional[List[Dict[str, Any]]],
+        generated_blocks: Optional[List[Dict[str, Any]]],
+    ) -> List[Dict[str, Any]]:
+        merged: List[Dict[str, Any]] = []
+        seen = set()
+        for blocks in (existing_blocks or [], generated_blocks or []):
+            if not isinstance(blocks, list):
+                continue
+            for block in blocks:
+                if not isinstance(block, dict):
+                    continue
+                block_type = block.get("type")
+                if block_type == "paragraph":
+                    key = (block_type, block.get("content"))
+                elif block_type in {"chart_ref", "table_ref"}:
+                    key = (block_type, block.get("ref"))
+                else:
+                    key = ("__fallback__", json.dumps(block, ensure_ascii=False, sort_keys=True, default=str))
+                if key in seen:
+                    continue
+                seen.add(key)
+                merged.append(block)
+        return merged
 
     @staticmethod
     def _extract_recent_analysis_memory(raw_history: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -940,9 +1006,39 @@ class OpsMindAgent:
     # 工具处理器
     # ─────────────────────────────────────────────────────────────────────────
 
-    def _handle_query_knowledge_base(self, query: str) -> str:
-        """调用 MaxKBEngine 查询知识库，返回裁剪后的 JSON"""
-        result = self._get_knowledge_engine().ask_knowledge_base(query)
+    def _handle_query_knowledge_base(
+        self,
+        query: str,
+        session_metadata: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """调用知识库引擎查询知识库，返回裁剪后的 JSON"""
+        metadata_filters: Dict[str, Any] = {}
+        priority = ["enterprise", "system"]
+        session_meta = dict(session_metadata or {})
+        user_id = str(session_meta.get("__user_id") or "").strip()
+        if user_id and not bool(session_meta.get("__is_admin")):
+            metadata_filters["uploaded_by"] = user_id
+
+        knowledge_engine = self._get_knowledge_engine()
+        ask_knowledge_base = knowledge_engine.ask_knowledge_base
+        kb_kwargs: Dict[str, Any] = {}
+
+        try:
+            kb_signature = inspect.signature(ask_knowledge_base)
+        except (TypeError, ValueError):
+            kb_signature = None
+
+        if kb_signature is not None:
+            accepts_kwargs = any(
+                parameter.kind == inspect.Parameter.VAR_KEYWORD
+                for parameter in kb_signature.parameters.values()
+            )
+            if accepts_kwargs or "metadata_filters" in kb_signature.parameters:
+                kb_kwargs["metadata_filters"] = metadata_filters or None
+            if accepts_kwargs or "collection_priority" in kb_signature.parameters:
+                kb_kwargs["collection_priority"] = priority
+
+        result = ask_knowledge_base(query, **kb_kwargs)
 
         answer = result.get("answer") or ""
         # 裁剪到 800 字符，避免 context 过长
@@ -1192,10 +1288,78 @@ class OpsMindAgent:
             session_id=session_id,
             conn_config=self._get_db_connection_config(session_metadata),
         )
+        dataframe = execution.get("dataframe")
+        rows = int(execution.get("rows") or 0)
+        columns = list(execution.get("columns") or [])
+        requested_sql = execution.get("requested_sql") or sql
+        truncated = execution.get("truncated", False)
+
+        if dataframe is None:
+            empty_message = "查询未返回任何数据行，当前未生成可继续分析的数据集。"
+            error_message = "查询结果缺少可导出的数据集，当前无法注册为会话数据集。"
+            db_query_export = {
+                "mode": "empty",
+                "filename": None,
+                "file_path": None,
+                "total_rows": rows,
+                "columns": columns,
+                "preview_rows": [],
+                "message": empty_message,
+                "sql": requested_sql,
+                "table_items": [],
+            }
+            if rows == 0:
+                self._last_db_query_result = db_query_export
+                self._record_trace(
+                    agent_trace,
+                    progress_callback,
+                    "SQL 查询已执行，但没有返回可注册的数据行。",
+                    phase="tool_execute_sql",
+                    level="warning",
+                )
+                self._emit_progress(progress_callback, "db_query_export", db_query_export)
+                return json.dumps(
+                    {
+                        "success": True,
+                        "rows": rows,
+                        "columns": columns,
+                        "mode": "empty",
+                        "filename": None,
+                        "preview_rows": [],
+                        "message": empty_message,
+                        "truncated": truncated,
+                        "empty_result": True,
+                    },
+                    ensure_ascii=False,
+                )
+
+            self._record_trace(
+                agent_trace,
+                progress_callback,
+                "SQL 查询结果缺少 dataframe，无法继续注册当前会话数据集。",
+                phase="tool_execute_sql",
+                level="warning",
+            )
+            return json.dumps(
+                {
+                    "success": False,
+                    "error": error_message,
+                    "rows": rows,
+                    "columns": columns,
+                    "mode": "error",
+                    "filename": None,
+                    "preview_rows": [],
+                    "message": error_message,
+                    "truncated": truncated,
+                    "empty_result": False,
+                },
+                ensure_ascii=False,
+            )
+
         export_payload = db_engine.handle_query_result(
-            execution["dataframe"],
+            dataframe,
             session_id=session_id,
-            sql=execution["requested_sql"],
+            sql=requested_sql,
             status_callback=progress_callback,
             attach_file=self.attach_data_file,
         )
@@ -1210,7 +1374,7 @@ class OpsMindAgent:
                 "filename": export_payload["filename"],
                 "preview_rows": export_payload["preview_rows"],
                 "message": export_payload["message"],
-                "truncated": execution.get("truncated", False),
+                "truncated": truncated,
             },
             ensure_ascii=False,
         )
@@ -1264,7 +1428,7 @@ class OpsMindAgent:
                 "- 若用户想分析具体数据，引导其上传 Excel 或 CSV 文件\n"
                 "- 回答应简洁有力，优先给出可操作的建议，而非泛泛而谈\n"
                 "- 使用 Markdown 格式让回答更易阅读（标题、列表、代码块等）\n\n"
-                "你拥有以下工具（无文件时仅 query_knowledge_base 有意义）：\n"
+                "你拥有以下工具（无文件时，query_knowledge_base 始终可用；若当前会话已配置数据库，也可使用 get_db_schema / execute_sql）：\n"
                 "1. query_knowledge_base：查询企业知识库（政策/制度/规范/流程）\n"
                 "2-4. get_data_info / plan_analysis / execute_analysis：数据分析三步骤（需先上传文件）\n"
                 "5-6. get_db_schema / execute_sql：数据库直连分析（需当前会话已配置数据库）\n"
@@ -1319,7 +1483,7 @@ class OpsMindAgent:
         elif has_rag:
             return "RAG"
         else:
-            return "RAG"  # 无工具调用，默认知识问答
+            return "CHAT"  # 无工具调用时更接近直接对话，避免误标为知识库回答
 
     def _build_result(self,
                       response_text: str,
@@ -1387,20 +1551,35 @@ class OpsMindAgent:
                 "domain": r.get("domain"),
                 "logic": r.get("logic"),
             })
-            if intent == "DATA" and r.get("response_blocks"):
-                base["response_blocks"] = r.get("response_blocks", [])
+            if r.get("response_blocks"):
+                base["response_blocks"] = self._merge_response_blocks(
+                    base.get("response_blocks"),
+                    r.get("response_blocks", []),
+                )
             if r.get("chart_items"):
-                base["chart_items"] = r.get("chart_items", [])
+                base["chart_items"] = self._merge_asset_items(
+                    base.get("chart_items"),
+                    r.get("chart_items", []),
+                    key_fields=("ref", "filename", "url"),
+                )
             if r.get("table_items"):
-                base["table_items"] = r.get("table_items", [])
+                base["table_items"] = self._merge_asset_items(
+                    base.get("table_items"),
+                    r.get("table_items", []),
+                    key_fields=("ref", "filename", "url"),
+                )
 
         if self._last_db_query_result and not self._last_analysis_result:
             base.update({
                 "db_query_export": self._last_db_query_result,
-                "table_items": list(self._last_db_query_result.get("table_items", []) or []),
                 "columns": list(self._last_db_query_result.get("columns", []) or []),
                 "data_shape": f"{self._last_db_query_result.get('total_rows', 0)} rows",
             })
+            base["table_items"] = self._merge_asset_items(
+                base.get("table_items"),
+                list(self._last_db_query_result.get("table_items", []) or []),
+                key_fields=("ref", "filename", "url"),
+            )
 
         return base
 
@@ -1423,9 +1602,9 @@ if __name__ == "__main__":
 
     # 初始化引擎（从 main_workflow 借用）
     try:
-        from src.services import MaxKBEngine, DataAnalysisEngine
+        from src.services import ChromaKBEngine, DataAnalysisEngine
 
-        kb_engine = MaxKBEngine()
+        kb_engine = ChromaKBEngine(embedding_mode="api")
         data_engine = DataAnalysisEngine(
             save_charts=True,
             charts_path="./data/exports/charts"

@@ -28,6 +28,7 @@ import pandas as pd
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 
+from src.api.dependencies import get_current_user
 from src.api.deps import get_opsmind_core
 from src.api.schemas import ChatRequest
 from src.main_workflow import OpsMindCore
@@ -65,6 +66,7 @@ Plotly.newPlot("fig",fig.data,fig.layout,{responsive:true});
 async def stream_chat(
     body: ChatRequest,
     core: OpsMindCore = Depends(get_opsmind_core),
+    current_user=Depends(get_current_user),
 ):
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
@@ -84,6 +86,7 @@ async def stream_chat(
                     body.query,
                     body.session_id,
                     status_callback,
+                    current_user["id"],
                 ),
                 timeout=API_REQUEST_TIMEOUT_SECONDS,
             )

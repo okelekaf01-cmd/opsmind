@@ -6,11 +6,11 @@ import {
   deleteKnowledgeDocument,
   getKnowledgeDocuments,
   uploadKnowledgeDocument,
-  type KnowledgeDocumentInfo,
   type KnowledgeUploadResponse,
 } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import type { KnowledgeDocumentInfo } from '@/types'
 
 type UploadOp = 'idle' | 'dragging' | 'uploading' | 'error'
 
@@ -257,7 +257,7 @@ export function KnowledgeUploadZone() {
                   {latestDoc.filename}
                 </div>
                 <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  {formatBytes(latestDoc.size_bytes)} · {formatUpdatedAt(latestDoc.updated_at)}
+                  {formatBytes(latestDoc.size_bytes ?? 0)} · {formatUpdatedAt(latestDoc.updated_at)}
                 </div>
               </div>
             </div>
@@ -321,7 +321,7 @@ export function KnowledgeUploadZone() {
                           {doc.filename}
                         </div>
                         <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                          {formatBytes(doc.size_bytes)} · {formatUpdatedAt(doc.updated_at)}
+                          {formatBytes(doc.size_bytes ?? 0)} · {formatUpdatedAt(doc.updated_at)}
                         </div>
                       </div>
                       <Button

@@ -1,6 +1,6 @@
 """
 交互式图表生成引擎 - 使用 Plotly
-支持 15 种交互式图表，具备悬停、缩放、筛选等交互功能
+支持多种交互式图表，具备悬停、缩放、筛选等交互功能
 """
 
 import os
@@ -88,41 +88,11 @@ class InteractiveChartGenerator:
     """
     交互式图表生成器（OpsMind 专业版）
 
-    支持 25 种图表类型，按分析逻辑分类：
+    覆盖通用分析与专业业务场景的多种图表类型，
+    包含趋势、分布、对比、结构、流转、质量、流程等类别。
 
-    通用基础图表（17 种）：
-    1.  histogram        - 直方图
-    2.  scatter          - 散点图
-    3.  line             - 折线图
-    4.  bar              - 条形图
-    5.  pie              - 饼图
-    6.  boxplot          - 箱线图
-    7.  heatmap          - 热力图
-    8.  violin           - 小提琴图
-    9.  kde              - 核密度图
-    10. stacked_bar      - 堆叠条形图
-    11. grouped_bar      - 分组条形图
-    12. area             - 面积图
-    13. stacked_area     - 堆叠面积图
-    14. radar            - 雷达图
-    15. pairplot         - 配对图
-    16. population_pyramid   - 人口金字塔图
-    17. percent_stacked_bar  - 百分比堆叠柱状图
-
-    专业业务图表（8 种，按 LogicPattern 分类）：
-    ACHIEVING:
-    18. bullet           - 子弹图（实际值 vs 目标值 + 预警区间）
-    19. gauge            - 仪表盘（进度/完成率）
-    COMPOSITION:
-    20. waterfall        - 瀑布图（增减演变）
-    21. sunburst         - 旭日图（多级层级结构）
-    FLOW:
-    22. sankey           - 桑基图（复杂流向）
-    23. funnel           - 漏斗图（转化率分析）
-    DISTRIBUTION:
-    24. choropleth       - 地理地图（中国省级行政区，需 GeoJSON）
-    CORRELATION:
-    25. correlation_heatmap - 相关性热力矩阵
+    具体支持的图表类型与字段规范，以 `CHART_RENDER_SPEC`
+    和各 `create_*()` 方法为准。
 
     中枢调度函数：
     - recommend_and_draw(df, intent) → 根据 LogicPattern 自动选图并绘制

@@ -27,8 +27,6 @@ _EXPORTS: Dict[str, Tuple[str, str]] = {
     "create_recommender": (".chart_recommender", "create_recommender"),
     "ChartRecommendation": (".chart_recommender", "ChartRecommendation"),
     "TableRecommendation": (".chart_recommender", "TableRecommendation"),
-    "MaxKBEngine": (".knowledge_engine", "MaxKBEngine"),
-    "ask_knowledge_base": (".knowledge_engine", "ask_knowledge_base"),
 }
 
 __all__ = list(_EXPORTS)

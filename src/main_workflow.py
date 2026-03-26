@@ -1,8 +1,7 @@
 """
 OpsMind 中枢大脑 - 工作流集成
-将 router（意图识别）、knowledge_engine（知识库）、data_engine（数据分析）
+将意图识别、知识库、数据分析、数据库连接、会话与鉴权能力
 整合为一个完整的工作流程
-集成会话上下文管理功能
 """
 
 import os
@@ -22,6 +21,7 @@ if project_root not in sys.path:
 from src.router import get_intent, route_query, classify_query, IntentResult, Domain, LogicPattern
 from src.services.context_manager import ContextManager, SessionContext, get_context_manager
 from src.agent import OpsMindAgent
+from src.utils.auth import create_access_token, hash_password, verify_password
 from src.utils.encryption import encrypt
 from src.utils.chat_assets import (
     build_asset_timestamp,
@@ -44,6 +44,23 @@ logging.basicConfig(
 )
 
 KB_DOCS_DIR = Path("./data/kb_docs")
+DEFAULT_WORKBENCH_SETTINGS = {
+    "theme": "dark",
+    "default_home": "chat",
+    "default_report_format": "md",
+    "context_auto_compress_enabled": True,
+    "context_auto_compress_threshold": 24,
+    "context_summary_refresh_interval": 8,
+    "recent_messages_with_summary": 8,
+}
+DEFAULT_ADMIN_SETTINGS = {
+    "charts_path": "./data/exports/charts",
+    "report_default_format": "md",
+    "context_auto_compress_enabled": True,
+    "context_auto_compress_threshold": 24,
+    "context_summary_refresh_interval": 8,
+    "recent_messages_with_summary": 8,
+}
 
 
 class IntentType(str, Enum):
@@ -100,8 +117,163 @@ class OpsMindCore:
         self.current_state = WorkflowState.IDLE
         self.current_intent: Optional[IntentType] = None
         self._last_intent_result: Optional[IntentResult] = None  # 最近一次三维分类结果（保留备用）
+        self._ensure_default_admin_user()
+        self._load_persisted_admin_settings()
 
         logger.info("OpsMind 中枢大脑初始化完成（会话管理已就绪，运行时引擎按需加载）")
+
+    def _ensure_default_admin_user(self) -> None:
+        if self.context_manager.db.count_users() > 0:
+            return
+
+        admin_email = (os.getenv("ADMIN_EMAIL") or "admin@opsmind.local").strip().lower()
+        admin_password = os.getenv("ADMIN_PASSWORD")
+        if not admin_password:
+            admin_password = "admin123456"
+            logger.warning(
+                "未检测到 ADMIN_PASSWORD，开发环境将使用默认管理员密码 admin123456，请尽快在 .env 中覆盖。"
+            )
+
+        self.context_manager.db.ensure_default_admin(
+            email=admin_email,
+            password_hash=hash_password(admin_password),
+            display_name="管理员",
+        )
+        logger.info("已初始化默认管理员账号: %s", admin_email)
+
+    def _sanitize_user(self, user: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if not user:
+            return None
+        return {
+            "id": user["id"],
+            "email": user["email"],
+            "display_name": user["display_name"],
+            "is_active": bool(user["is_active"]),
+            "is_admin": bool(user["is_admin"]),
+            "auth_provider": user.get("auth_provider", "local"),
+            "created_at": user["created_at"],
+            "last_login_at": user.get("last_login_at"),
+        }
+
+    def _load_persisted_admin_settings(self) -> None:
+        settings = self.get_admin_settings()
+        charts_path = str(settings.get("charts_path") or self.charts_path)
+        self.set_charts_path(charts_path)
+
+    def get_workbench_settings(self, user_id: str) -> Dict[str, Any]:
+        settings = dict(DEFAULT_WORKBENCH_SETTINGS)
+        user_preferences = self.context_manager.db.get_user_preferences(user_id)
+        settings.update(user_preferences)
+        admin_defaults = self.get_admin_settings()
+        for key in (
+            "context_auto_compress_enabled",
+            "context_auto_compress_threshold",
+            "context_summary_refresh_interval",
+            "recent_messages_with_summary",
+        ):
+            settings[key] = settings.get(key, admin_defaults.get(key))
+            if key in admin_defaults and key not in user_preferences:
+                settings[key] = admin_defaults[key]
+        return settings
+
+    def update_workbench_settings(self, user_id: str, updates: Dict[str, Any]) -> Dict[str, Any]:
+        payload = {
+            key: value
+            for key, value in dict(updates or {}).items()
+            if key in DEFAULT_WORKBENCH_SETTINGS and value is not None
+        }
+        if payload:
+            self.context_manager.db.update_user_preferences(user_id, payload)
+        return self.get_workbench_settings(user_id)
+
+    def get_admin_settings(self) -> Dict[str, Any]:
+        settings = dict(DEFAULT_ADMIN_SETTINGS)
+        settings.update(self.context_manager.db.get_app_settings())
+        return settings
+
+    def update_admin_settings(self, user_id: str, updates: Dict[str, Any]) -> Dict[str, Any]:
+        payload = {
+            key: value
+            for key, value in dict(updates or {}).items()
+            if key in DEFAULT_ADMIN_SETTINGS and value is not None
+        }
+        if payload:
+            self.context_manager.db.upsert_app_settings(payload, updated_by=user_id)
+            if "charts_path" in payload:
+                self.set_charts_path(str(payload["charts_path"]))
+        return self.get_admin_settings()
+
+    def get_user(self, user_id: str) -> Optional[Dict[str, Any]]:
+        return self.context_manager.db.get_user(user_id)
+
+    def get_user_info(self, user_id: str) -> Optional[Dict[str, Any]]:
+        return self._sanitize_user(self.get_user(user_id))
+
+    def login(self, email: str, password: str) -> Dict[str, Any]:
+        user = self.context_manager.db.get_user_by_email(email)
+        if (
+            user is None
+            or not bool(user.get("is_active"))
+            or not verify_password(password, str(user.get("password_hash") or ""))
+        ):
+            raise PermissionError("邮箱或密码错误")
+
+        self.context_manager.db.mark_user_login(user["id"])
+        refreshed = self.context_manager.db.get_user(user["id"]) or user
+        return {
+            "access_token": create_access_token(user["id"]),
+            "token_type": "bearer",
+            "user": self._sanitize_user(refreshed),
+        }
+
+    def change_password(self, user_id: str, old_password: str, new_password: str) -> bool:
+        user = self.get_user(user_id)
+        if user is None:
+            raise ValueError("用户不存在")
+        if not verify_password(old_password, str(user.get("password_hash") or "")):
+            raise PermissionError("旧密码验证失败")
+        return self.context_manager.db.update_user(
+            user_id,
+            password_hash=hash_password(new_password),
+        )
+
+    def update_profile(self, user_id: str, display_name: str) -> Dict[str, Any]:
+        normalized = str(display_name or "").strip()
+        if not normalized:
+            raise ValueError("显示名不能为空")
+        success = self.context_manager.db.update_user(user_id, display_name=normalized)
+        if not success:
+            raise ValueError("用户不存在")
+        return dict(self.get_user_info(user_id) or {})
+
+    def _require_session(self, session_id: str, user_id: Optional[str] = None) -> Dict[str, Any]:
+        session = self.context_manager.db.get_session(session_id, user_id=user_id)
+        if session is None:
+            raise ValueError("会话不存在")
+        return session
+
+    def _kb_query_kwargs(self, user_id: Optional[str] = None) -> Dict[str, Any]:
+        if not user_id:
+            return {}
+        user = self.get_user(user_id)
+        if user and user.get("is_admin"):
+            return {"collection_priority": ["enterprise", "system"]}
+        return {
+            "metadata_filters": {"uploaded_by": user_id},
+            "collection_priority": ["enterprise", "system"],
+        }
+
+    def _ask_knowledge_base(self, query: str, user_id: Optional[str] = None) -> Dict[str, Any]:
+        return self._ensure_kb_engine().ask_knowledge_base(
+            query,
+            **self._kb_query_kwargs(user_id),
+        )
+
+    def _maybe_refresh_context_summary(self, session_id: str, user_id: Optional[str] = None) -> None:
+        try:
+            self.context_manager.maybe_auto_compress_context(session_id, user_id=user_id)
+        except Exception:
+            logger.warning("自动压缩上下文失败: %s", session_id, exc_info=True)
 
     def _ensure_kb_engine(self) -> "ChromaKBEngine":
         """按需初始化知识库引擎。"""
@@ -156,7 +328,7 @@ class OpsMindCore:
         """获取当前会话ID"""
         return self.context_manager.current_session_id
     
-    def create_session(self, title: str = None) -> str:
+    def create_session(self, title: str = None, user_id: Optional[str] = None) -> str:
         """
         创建新会话
         
@@ -166,8 +338,8 @@ class OpsMindCore:
         Returns:
             新会话ID
         """
-        previous_session_id = self.current_session_id
-        session_id = self.context_manager.create_session(title)
+        previous_session_id = self.current_session_id if user_id is None else None
+        session_id = self.context_manager.create_session(title, user_id=user_id)
         self.current_state = WorkflowState.IDLE
         self.current_intent = None
 
@@ -185,7 +357,7 @@ class OpsMindCore:
                 self.data_engine.set_preprocess_config(None)
         return session_id
     
-    def switch_session(self, session_id: str) -> bool:
+    def switch_session(self, session_id: str, user_id: Optional[str] = None) -> bool:
         """
         切换会话
         
@@ -195,8 +367,8 @@ class OpsMindCore:
         Returns:
             是否切换成功
         """
-        previous_session_id = self.current_session_id
-        result = self.context_manager.switch_session(session_id)
+        previous_session_id = self.current_session_id if user_id is None else None
+        result = self.context_manager.switch_session(session_id, user_id=user_id)
         if result:
             self.current_state = WorkflowState.IDLE
             self.current_intent = None
@@ -208,14 +380,14 @@ class OpsMindCore:
             ):
                 self.db_engine.release_session(previous_session_id)
             
-            file_path = self.context_manager.get_session_file(session_id)
+            file_path = self.context_manager.get_session_file(session_id, user_id=user_id)
             if file_path and os.path.exists(file_path) and self.data_engine is not None:
                 self.data_engine.charts_path = self.charts_path
             if self.data_engine is not None:
                 self._sync_data_engine_preprocess_state(session_id, data_engine=self.data_engine)
         return result
     
-    def delete_session(self, session_id: str) -> bool:
+    def delete_session(self, session_id: str, user_id: Optional[str] = None) -> bool:
         """
         删除会话
         
@@ -227,16 +399,16 @@ class OpsMindCore:
         """
         if self.db_engine is not None:
             self.db_engine.release_session(session_id)
-        return self.context_manager.delete_session(session_id)
+        return self.context_manager.delete_session(session_id, user_id=user_id)
     
-    def list_sessions(self) -> List[Dict]:
+    def list_sessions(self, user_id: Optional[str] = None) -> List[Dict]:
         """
         获取会话列表
         
         Returns:
             会话列表
         """
-        return self.context_manager.list_sessions()
+        return self.context_manager.list_sessions(user_id=user_id)
     
     def get_current_session(self) -> SessionContext:
         """
@@ -247,7 +419,12 @@ class OpsMindCore:
         """
         return self.context_manager.get_current_session()
     
-    def set_uploaded_file(self, file_path: str, session_id: str = None) -> None:
+    def set_uploaded_file(
+        self,
+        file_path: str,
+        session_id: str = None,
+        user_id: Optional[str] = None,
+    ) -> None:
         """
         设置上传的文件
         
@@ -260,12 +437,14 @@ class OpsMindCore:
         
         if session_id is None:
             session_id = self.current_session_id
+        elif user_id is not None:
+            self._require_session(session_id, user_id=user_id)
         
-        self.context_manager.set_session_file(session_id, file_path)
-        session_meta = self._get_session_metadata(session_id)
+        self.context_manager.set_session_file(session_id, file_path, user_id=user_id)
+        session_meta = self._get_session_metadata(session_id, user_id=user_id)
         session_meta.pop("table_config", None)
         session_meta.pop("preprocess_config", None)
-        self.context_manager.db.update_session(session_id, metadata=session_meta)
+        self.context_manager.db.update_session(session_id, user_id=user_id, metadata=session_meta)
         if self.data_engine is not None:
             if hasattr(self.data_engine, "set_table_config"):
                 self.data_engine.set_table_config(None)
@@ -331,18 +510,22 @@ class OpsMindCore:
             "password_enc": str(password_enc),
         }
 
-    def get_db_connection_info(self, session_id: str) -> Optional[Dict[str, Any]]:
-        session = self.context_manager.db.get_session(session_id)
-        if session is None:
-            raise ValueError("会话不存在")
+    def get_db_connection_info(
+        self,
+        session_id: str,
+        user_id: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        session = self._require_session(session_id, user_id=user_id)
         from src.services import sanitize_connection_info
         return sanitize_connection_info((session.get("metadata") or {}).get("db_connection"))
 
-    def set_db_connection(self, session_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-        session = self.context_manager.db.get_session(session_id)
-        if session is None:
-            raise ValueError("会话不存在")
-
+    def set_db_connection(
+        self,
+        session_id: str,
+        payload: Dict[str, Any],
+        user_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        session = self._require_session(session_id, user_id=user_id)
         conn_config = self._normalize_db_connection_payload(payload, require_password=True)
         test_result = self._ensure_db_engine().test_connection(conn_config)
         if not test_result.get("success"):
@@ -350,21 +533,18 @@ class OpsMindCore:
 
         metadata = dict(session.get("metadata") or {})
         metadata["db_connection"] = conn_config
-        self.context_manager.db.update_session(session_id, metadata=metadata)
+        self.context_manager.db.update_session(session_id, user_id=user_id, metadata=metadata)
         self.context_manager._session_cache.pop(session_id, None)
         self._ensure_db_engine().release_session(session_id)
-        info = self.get_db_connection_info(session_id)
+        info = self.get_db_connection_info(session_id, user_id=user_id)
         return dict(info or {})
 
-    def remove_db_connection(self, session_id: str) -> bool:
-        session = self.context_manager.db.get_session(session_id)
-        if session is None:
-            raise ValueError("会话不存在")
-
+    def remove_db_connection(self, session_id: str, user_id: Optional[str] = None) -> bool:
+        session = self._require_session(session_id, user_id=user_id)
         metadata = dict(session.get("metadata") or {})
         existed = "db_connection" in metadata
         metadata.pop("db_connection", None)
-        self.context_manager.db.update_session(session_id, metadata=metadata)
+        self.context_manager.db.update_session(session_id, user_id=user_id, metadata=metadata)
         self.context_manager._session_cache.pop(session_id, None)
         if self.db_engine is not None:
             self.db_engine.release_session(session_id)
@@ -374,10 +554,12 @@ class OpsMindCore:
         conn_config = self._normalize_db_connection_payload(payload, require_password=True)
         return self._ensure_db_engine().test_connection(conn_config)
 
-    def test_session_db_connection(self, session_id: str) -> Dict[str, Any]:
-        session = self.context_manager.db.get_session(session_id)
-        if session is None:
-            raise ValueError("会话不存在")
+    def test_session_db_connection(
+        self,
+        session_id: str,
+        user_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        session = self._require_session(session_id, user_id=user_id)
         conn_config = ((session.get("metadata") or {}).get("db_connection"))
         if not isinstance(conn_config, dict):
             raise ValueError("当前会话尚未配置数据库连接")
@@ -454,7 +636,7 @@ class OpsMindCore:
             "removed_chunks": removed_chunks,
         }
     
-    def get_uploaded_file(self, session_id: str = None) -> Optional[str]:
+    def get_uploaded_file(self, session_id: str = None, user_id: Optional[str] = None) -> Optional[str]:
         """
         获取当前会话关联的文件
         
@@ -464,7 +646,7 @@ class OpsMindCore:
         Returns:
             文件路径
         """
-        return self.context_manager.get_session_file(session_id)
+        return self.context_manager.get_session_file(session_id, user_id=user_id)
     
     def set_charts_path(self, charts_path: str) -> None:
         """
@@ -481,7 +663,7 @@ class OpsMindCore:
             self.agent.charts_path = charts_path
         logger.info(f"图表保存路径已设置: {charts_path}")
     
-    def clear_uploaded_file(self, session_id: str = None) -> None:
+    def clear_uploaded_file(self, session_id: str = None, user_id: Optional[str] = None) -> None:
         """
         清除上传的文件
         
@@ -490,11 +672,13 @@ class OpsMindCore:
         """
         if session_id is None:
             session_id = self.current_session_id
-        self.context_manager.set_session_file(session_id, None)
-        session_meta = self._get_session_metadata(session_id)
+        elif user_id is not None:
+            self._require_session(session_id, user_id=user_id)
+        self.context_manager.set_session_file(session_id, None, user_id=user_id)
+        session_meta = self._get_session_metadata(session_id, user_id=user_id)
         session_meta.pop("table_config", None)
         session_meta.pop("preprocess_config", None)
-        self.context_manager.db.update_session(session_id, metadata=session_meta)
+        self.context_manager.db.update_session(session_id, user_id=user_id, metadata=session_meta)
         if self.data_engine is not None:
             if hasattr(self.data_engine, "set_table_config"):
                 self.data_engine.set_table_config(None)
@@ -601,6 +785,7 @@ class OpsMindCore:
         query: str,
         session_id: str = None,
         status_callback=None,
+        user_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         处理 RAG（知识库查询）类问题
@@ -626,7 +811,7 @@ class OpsMindCore:
                 status_callback("status", {"message": "正在查询知识库..."})
                 status_callback("tool", {"name": "query_knowledge_base", "status": "running"})
 
-            result = self._ensure_kb_engine().ask_knowledge_base(query)
+            result = self._ask_knowledge_base(query, user_id=user_id)
             success = result.get("status") == "success"
             error = result.get("error")
             tool_calls_log.append({
@@ -691,18 +876,18 @@ class OpsMindCore:
                 "session_id": session_id
             }
 
-    def _get_session_table_config(self, session_id: str) -> Optional[Dict[str, Any]]:
+    def _get_session_table_config(self, session_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """读取会话级宽表转换配置。"""
-        session_meta = self.context_manager.db.get_session(session_id)
+        session_meta = self.context_manager.db.get_session(session_id, user_id=user_id)
         meta = (session_meta or {}).get("metadata") or {}
         return meta.get("table_config")
 
-    def _get_session_metadata(self, session_id: str) -> Dict[str, Any]:
-        session_meta = self.context_manager.db.get_session(session_id)
+    def _get_session_metadata(self, session_id: str, user_id: Optional[str] = None) -> Dict[str, Any]:
+        session_meta = self.context_manager.db.get_session(session_id, user_id=user_id)
         return dict((session_meta or {}).get("metadata") or {})
 
-    def _get_session_preprocess_config(self, session_id: str) -> Optional[Dict[str, Any]]:
-        config = self._get_session_metadata(session_id).get("preprocess_config")
+    def _get_session_preprocess_config(self, session_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        config = self._get_session_metadata(session_id, user_id=user_id).get("preprocess_config")
         if not isinstance(config, dict):
             return None
         pending_confirmations = list(
@@ -720,8 +905,13 @@ class OpsMindCore:
             "last_issues": dict(config.get("last_issues", {}) or {}),
         }
 
-    def _save_session_preprocess_config(self, session_id: str, config: Dict[str, Any]) -> None:
-        meta = self._get_session_metadata(session_id)
+    def _save_session_preprocess_config(
+        self,
+        session_id: str,
+        config: Dict[str, Any],
+        user_id: Optional[str] = None,
+    ) -> None:
+        meta = self._get_session_metadata(session_id, user_id=user_id)
         meta["preprocess_config"] = {
             "checked": bool(config.get("checked")),
             "fixes": list(config.get("fixes", []) or []),
@@ -748,7 +938,7 @@ class OpsMindCore:
         else:
             meta.pop("table_config", None)
 
-        self.context_manager.db.update_session(session_id, metadata=meta)
+        self.context_manager.db.update_session(session_id, user_id=user_id, metadata=meta)
 
     def _normalize_preprocess_issue(self, issue: Dict[str, Any]) -> Dict[str, Any]:
         issue_type = issue.get("issue_type") or issue.get("type")
@@ -1228,6 +1418,51 @@ class OpsMindCore:
         )
 
     @staticmethod
+    def _resolve_dispatch_intent(intent: IntentType, capabilities: Dict[str, Any]) -> IntentType:
+        if capabilities.get("needs_kb") and capabilities.get("needs_data"):
+            return IntentType.MIXED
+        return intent
+
+    def _build_mixed_partial_success(
+        self,
+        *,
+        data_result: Dict[str, Any],
+        query: str,
+        kb_error: str,
+        tool_calls_log: List[Dict[str, Any]],
+        domain: Optional[str],
+        logic: Optional[str],
+        kb_sources: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        base_response = (data_result.get("response") or data_result.get("answer") or "").strip()
+        mixed_response = (
+            f"数据分析结果：\n{base_response}\n\n"
+            f"补充说明：已完成数据分析，但在查询制度/业务口径时失败（{kb_error or '未知错误'}），"
+            "因此暂时无法完成规则核对。"
+        )
+        response_blocks = list(data_result.get("response_blocks", []) or [])
+        response_blocks.extend(
+            build_response_blocks_from_markdown(
+                f"补充说明：已完成数据分析，但在查询制度/业务口径时失败（{kb_error or '未知错误'}），因此暂时无法完成规则核对。"
+            )
+        )
+        return {
+            **data_result,
+            "status": "success",
+            "intent": IntentType.MIXED.value,
+            "query": query,
+            "type": "混合分析",
+            "response": mixed_response,
+            "answer": mixed_response,
+            "sources": kb_sources or [],
+            "tool_calls_log": tool_calls_log,
+            "response_blocks": response_blocks or build_response_blocks_from_markdown(mixed_response),
+            "logic": logic,
+            "domain": domain,
+            "timestamp": datetime.now().isoformat(),
+        }
+
+    @staticmethod
     def _query_mentions_visual_memory_reuse(query: str) -> bool:
         normalized = str(query or "").lower()
         keywords = (
@@ -1245,6 +1480,23 @@ class OpsMindCore:
         return False
 
     @staticmethod
+    def _drop_current_query_from_history(
+        history: Optional[List[Dict[str, Any]]],
+        query: str,
+    ) -> List[Dict[str, Any]]:
+        messages = list(history or [])
+        if not messages:
+            return messages
+
+        latest_message = messages[-1]
+        if (
+            latest_message.get("role") == "user"
+            and latest_message.get("content") == query
+        ):
+            messages.pop()
+        return messages
+
+    @staticmethod
     def _merge_asset_items(
         existing_items: Optional[List[Dict[str, Any]]],
         generated_items: Optional[List[Dict[str, Any]]],
@@ -1253,13 +1505,15 @@ class OpsMindCore:
     ) -> List[Dict[str, Any]]:
         merged: List[Dict[str, Any]] = []
         seen = set()
-        for items in (existing_items or [], generated_items or []):
+        for items in (existing_items, generated_items):
             if not isinstance(items, list):
                 continue
             for item in items:
                 if not isinstance(item, dict):
                     continue
                 key = tuple(item.get(field) for field in key_fields)
+                if all(part is None for part in key):
+                    key = ("__fallback__", json.dumps(item, ensure_ascii=False, sort_keys=True, default=str))
                 if key in seen:
                     continue
                 seen.add(key)
@@ -1300,6 +1554,7 @@ class OpsMindCore:
         file_path: Optional[str],
         route_info: Dict[str, Any],
         status_callback=None,
+        user_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         最小 mixed 编排：优先 kb_then_data。
@@ -1314,6 +1569,7 @@ class OpsMindCore:
                 file_path=file_path,
                 route_info=route_info,
                 status_callback=status_callback,
+                user_id=user_id,
             )
 
         self.current_state = WorkflowState.PROCESSING
@@ -1327,7 +1583,7 @@ class OpsMindCore:
             status_callback("status", {"message": "先查询相关制度与业务口径..."})
             status_callback("tool", {"name": "query_knowledge_base", "status": "running"})
 
-        kb_result = self._ensure_kb_engine().ask_knowledge_base(query)
+        kb_result = self._ask_knowledge_base(query, user_id=user_id)
         kb_success = kb_result.get("status") == "success"
         kb_error = kb_result.get("error")
         tool_calls_log.append({
@@ -1344,6 +1600,51 @@ class OpsMindCore:
             status_callback("tool", event)
 
         if not kb_success:
+            if file_path:
+                if status_callback:
+                    status_callback("status", {"message": "制度/口径查询失败，先退回到纯数据分析结果..."})
+                    status_callback("tool", {"name": "analyze_data", "status": "running"})
+
+                data_engine = self._ensure_data_engine()
+                self._sync_data_engine_preprocess_state(session_id, data_engine=data_engine)
+                data_result = self._analyze_with_optional_business_context(
+                    data_engine,
+                    file_path,
+                    query,
+                    domain=domain,
+                    logic=logic,
+                    business_context="",
+                )
+                data_success = data_result.get("status") == "success"
+                data_error = data_result.get("error")
+                tool_calls_log.append({
+                    "name": "analyze_data",
+                    "args": {
+                        "file_path": file_path,
+                        "query": query,
+                        "domain": domain,
+                        "logic": logic,
+                    },
+                    "status": "success" if data_success else "error",
+                    **({"error": data_error} if data_error else {}),
+                })
+                if status_callback:
+                    tool_event = {"name": "analyze_data", "status": "done" if data_success else "error"}
+                    if data_error:
+                        tool_event["errorMsg"] = data_error
+                    status_callback("tool", tool_event)
+
+                if data_success:
+                    self.current_state = WorkflowState.SUCCESS
+                    return self._build_mixed_partial_success(
+                        data_result=data_result,
+                        query=query,
+                        kb_error=kb_error or "知识库查询失败",
+                        tool_calls_log=tool_calls_log,
+                        domain=domain,
+                        logic=logic,
+                    )
+
             self.current_state = WorkflowState.ERROR
             return {
                 "status": "error",
@@ -1480,6 +1781,7 @@ class OpsMindCore:
         file_path: Optional[str],
         route_info: Dict[str, Any],
         status_callback=None,
+        user_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """先分析数据，再基于数据发现补充制度/规则核验。"""
         self.current_state = WorkflowState.PROCESSING
@@ -1577,7 +1879,7 @@ class OpsMindCore:
             status_callback("status", {"message": "正在补充相关制度与业务口径..."})
             status_callback("tool", {"name": "query_knowledge_base", "status": "running"})
 
-        kb_result = self._ensure_kb_engine().ask_knowledge_base(kb_query)
+        kb_result = self._ask_knowledge_base(kb_query, user_id=user_id)
         kb_success = kb_result.get("status") == "success"
         kb_error = kb_result.get("error")
         tool_calls_log.append({
@@ -1595,27 +1897,14 @@ class OpsMindCore:
 
         if not kb_success:
             self.current_state = WorkflowState.SUCCESS
-            mixed_response = (
-                f"数据分析结果：\n{data_response}\n\n"
-                f"补充说明：已完成数据分析，但在查询制度/业务口径时失败（{kb_error or '未知错误'}），"
-                "因此暂时无法完成规则核对。"
+            return self._build_mixed_partial_success(
+                data_result=data_result,
+                query=query,
+                kb_error=kb_error or "未知错误",
+                tool_calls_log=tool_calls_log,
+                domain=domain,
+                logic=logic,
             )
-            return {
-                **data_result,
-                "status": "success",
-                "intent": IntentType.MIXED.value,
-                "query": query,
-                "type": "混合分析",
-                "response": mixed_response,
-                "answer": mixed_response,
-                "sources": [],
-                "tool_calls_log": tool_calls_log,
-                "response_blocks": build_response_blocks_from_markdown(mixed_response),
-                "logic": logic,
-                "domain": domain,
-                "timestamp": datetime.now().isoformat(),
-                "session_id": session_id,
-            }
 
         kb_answer = (kb_result.get("answer") or "").strip()
         kb_sources = kb_result.get("sources", []) or []
@@ -1649,7 +1938,10 @@ class OpsMindCore:
     
     def _handle_data_query(self, query: str, session_id: str = None) -> Dict[str, Any]:
         """
-        处理 DATA（数据分析）类问题
+        兼容旧版 Streamlit 入口的 DATA 处理路径。
+
+        新的主链路已经统一走 process_query() -> Agent / mixed 编排；
+        这里保留是为了兼容 src/main.py 等历史直接调用场景。
         
         Args:
             query: 用户查询
@@ -1734,14 +2026,20 @@ class OpsMindCore:
                 "session_id": session_id
             }
     
-    def process_query(self, query: str, session_id: str = None, status_callback=None) -> Dict[str, Any]:
+    def process_query(
+        self,
+        query: str,
+        session_id: str = None,
+        status_callback=None,
+        user_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """
-        处理用户查询的主流程（委托给 ReAct Agent）
+        处理用户查询的主流程。
 
         完整流程：
         1. 保存用户消息到会话
         2. 获取上传文件和会话历史
-        3. 委托 OpsMindAgent.run() 执行 ReAct 循环
+        3. 根据意图与能力信号分流到聊天、知识库、mixed 编排或 Agent
         4. 保存助手回复到会话
         5. 返回结果
 
@@ -1754,6 +2052,8 @@ class OpsMindCore:
         """
         if session_id is None:
             session_id = self.current_session_id
+        elif user_id is not None:
+            self._require_session(session_id, user_id=user_id)
 
         try:
             logger.info(f"开始处理查询: {query} (会话: {session_id})")
@@ -1770,22 +2070,38 @@ class OpsMindCore:
             )
 
             # 获取会话关联的文件
-            file_path = self.context_manager.get_session_file(session_id)
-            session_metadata = self._get_session_metadata(session_id)
+            file_path = self.context_manager.get_session_file(session_id, user_id=user_id)
+            session_metadata = self._get_session_metadata(session_id, user_id=user_id)
+            if user_id is not None:
+                user = self.get_user(user_id)
+                if user:
+                    session_metadata["__user_id"] = user_id
+                    session_metadata["__is_admin"] = bool(user.get("is_admin"))
             has_db_connection = isinstance(session_metadata.get("db_connection"), dict)
 
             # 若有文件但文件已不存在，清除并提示
             if file_path and not os.path.exists(file_path):
                 logger.warning(f"文件已丢失: {file_path}，清除会话文件记录")
-                self.clear_uploaded_file(session_id)
+                self.clear_uploaded_file(session_id, user_id=user_id)
                 file_path = None
 
-            # 获取会话历史（最近 10 条）供 Agent 使用
-            history = self.context_manager.get_messages(session_id)[-10:]
-            # 去掉刚刚添加的 user 消息（Agent 会自己拼接），避免重复
-            history = [m for m in history if not (m.get("role") == "user" and m.get("content") == query)]
+            # 获取会话历史：聊天路径使用“摘要 + 最近消息”，Agent 路径使用“摘要 + 原始最近消息”
+            raw_history = self._drop_current_query_from_history(
+                self.context_manager.get_messages(session_id)[-10:],
+                query,
+            )
+            chat_history = self._drop_current_query_from_history(
+                self.context_manager.build_context_for_llm(
+                    session_id,
+                    max_messages=12,
+                    user_id=user_id,
+                ),
+                query,
+            )
+            summary_message = self.context_manager.build_context_summary_message(session_id, user_id=user_id)
+            history = [*([summary_message] if summary_message else []), *raw_history]
 
-            # 先做一级意图识别，纯聊天直接短路；mixed 走显式编排。
+            # 先做一级意图识别，再根据 capabilities 显式提升到 MIXED 调度。
             intent, route_info = self.recognize_intent(query)
             intent, route_info = self._apply_low_confidence_route_fallback(
                 query=query,
@@ -1800,10 +2116,11 @@ class OpsMindCore:
                 route_info=route_info,
                 has_file=file_path is not None,
             )
+            dispatch_intent = self._resolve_dispatch_intent(intent, capabilities)
             force_agent_for_visual_memory = (
-                intent == IntentType.CHAT
+                dispatch_intent == IntentType.CHAT
                 and self._query_mentions_visual_memory_reuse(query)
-                and self._history_has_visual_memory(history)
+                and self._history_has_visual_memory(raw_history)
             )
             if force_agent_for_visual_memory:
                 logger.info("检测到视觉记忆复用请求，CHAT 直答改走 Agent")
@@ -1822,7 +2139,7 @@ class OpsMindCore:
                     )
                     result = {
                         "status": "waiting",
-                        "intent": intent.value,
+                        "intent": dispatch_intent.value,
                         "query": query,
                         "type": "预处理确认",
                         "message": "请先确认数据整理方式，我会在你确认后继续分析",
@@ -1856,7 +2173,7 @@ class OpsMindCore:
                     )
 
                     self.current_state = WorkflowState.WAITING_FILE
-                    self.current_intent = intent
+                    self.current_intent = dispatch_intent
 
                     self.context_manager.add_message(
                         role="assistant",
@@ -1878,43 +2195,47 @@ class OpsMindCore:
                         }
                     )
                     self.context_manager.auto_title_from_first_message(session_id)
+                    self._maybe_refresh_context_summary(session_id, user_id=user_id)
                     return result
 
-            if intent == IntentType.CHAT and not force_agent_for_visual_memory:
+            if dispatch_intent == IntentType.CHAT and not force_agent_for_visual_memory:
                 result = self._handle_chat_query(
                     query=query,
                     session_id=session_id,
-                    session_messages=history,
+                    session_messages=chat_history,
                     status_callback=status_callback,
                 )
-            elif intent == IntentType.RAG and not capabilities["needs_data"]:
+            elif dispatch_intent == IntentType.RAG and not capabilities["needs_data"]:
                 result = self._handle_rag_query(
                     query=query,
                     session_id=session_id,
                     status_callback=status_callback,
+                    user_id=user_id,
                 )
-            elif (
-                capabilities["needs_kb"]
-                and capabilities["needs_data"]
-                and capabilities.get("mix_mode") != "agent_decides"
-            ):
+            elif dispatch_intent == IntentType.MIXED and capabilities.get("mix_mode") != "agent_decides":
                 result = self._handle_mixed_query(
                     query=query,
                     session_id=session_id,
                     file_path=file_path,
                     route_info={**(route_info or {}), **capabilities},
                     status_callback=status_callback,
+                    user_id=user_id,
                 )
             else:
                 # 委托 Agent 执行 ReAct 循环
-                result = self._ensure_agent().run(
-                    query=query,
-                    file_path=file_path,
-                    session_id=session_id,
-                    session_metadata=session_metadata,
-                    session_messages=history,
-                    progress_callback=status_callback,
-                )
+                agent = self._ensure_agent()
+                run_kwargs = {
+                    "query": query,
+                    "file_path": file_path,
+                    "session_messages": history,
+                    "progress_callback": status_callback,
+                }
+                signature = inspect.signature(agent.run)
+                if "session_id" in signature.parameters:
+                    run_kwargs["session_id"] = session_id
+                if "session_metadata" in signature.parameters:
+                    run_kwargs["session_metadata"] = session_metadata
+                result = agent.run(**run_kwargs)
 
             # 补充会话/时间信息
             result["session_id"] = session_id
@@ -1986,6 +2307,7 @@ class OpsMindCore:
                     }
                 )
                 self.context_manager.auto_title_from_first_message(session_id)
+                self._maybe_refresh_context_summary(session_id, user_id=user_id)
 
             logger.info(f"查询处理完成，intent={intent_str}, 状态: {self.current_state.value}")
             return result
@@ -2002,7 +2324,7 @@ class OpsMindCore:
                 "session_id": session_id
             }
     
-    def get_status(self, session_id: str = None) -> Dict[str, Any]:
+    def get_status(self, session_id: str = None, user_id: Optional[str] = None) -> Dict[str, Any]:
         """
         获取当前工作流状态
         
@@ -2010,9 +2332,15 @@ class OpsMindCore:
             状态信息
         """
         if session_id is None:
-            session_id = self.current_session_id
-
-        session = self.context_manager.get_session_context(session_id)
+            if user_id is None:
+                session_id = self.current_session_id
+            else:
+                sessions = self.list_sessions(user_id=user_id)
+                if not sessions:
+                    session_id = self.create_session("新对话", user_id=user_id)
+                else:
+                    session_id = sessions[0]["session_id"]
+        session = self.context_manager.get_session_context(session_id, user_id=user_id)
         
         return {
             "state": self.current_state.value,
@@ -2037,7 +2365,7 @@ class OpsMindCore:
         """
         return self.context_manager.get_session_stats(session_id)
     
-    def clear_session(self, session_id: str = None) -> bool:
+    def clear_session(self, session_id: str = None, user_id: Optional[str] = None) -> bool:
         """
         清空会话消息
         
@@ -2050,7 +2378,7 @@ class OpsMindCore:
         if session_id is None:
             session_id = self.current_session_id
         
-        result = self.context_manager.clear_session(session_id)
+        result = self.context_manager.clear_session(session_id, user_id=user_id)
         self.current_state = WorkflowState.IDLE
         self.current_intent = None
         return result

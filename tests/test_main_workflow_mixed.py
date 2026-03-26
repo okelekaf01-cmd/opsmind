@@ -17,6 +17,21 @@ class FakeKBEngine:
         }
 
 
+class FailingKBEngine(FakeKBEngine):
+    def __init__(self, error: str = "知识库暂时不可用"):
+        super().__init__(answer="")
+        self.error = error
+
+    def ask_knowledge_base(self, query: str) -> Dict[str, Any]:
+        self.queries.append(query)
+        return {
+            "status": "error",
+            "error": self.error,
+            "answer": "",
+            "sources": [],
+        }
+
+
 class FakeDataEngine:
     def __init__(self):
         self.table_configs: List[Dict[str, Any] | None] = []
@@ -232,6 +247,43 @@ def test_process_query_runs_data_then_kb_for_mixed_request(monkeypatch, tmp_path
 
     tool_names = [call["name"] for call in result["tool_calls_log"]]
     assert tool_names == ["analyze_data", "query_knowledge_base"]
+
+
+def test_process_query_falls_back_to_data_result_when_kb_fails_first(monkeypatch, tmp_path):
+    core = main_workflow.OpsMindCore(db_path=str(tmp_path / "opsmind.db"))
+    data_file = tmp_path / "expense.csv"
+    data_file.write_text("部门,金额\n市场部,6800\n运营部,3200\n", encoding="utf-8")
+    core.set_uploaded_file(str(data_file), core.current_session_id)
+
+    fake_kb = FailingKBEngine(error="知识库暂时不可用")
+    fake_data = FakeDataEngine()
+
+    monkeypatch.setattr(
+        core,
+        "recognize_intent",
+        lambda query: (
+            main_workflow.IntentType.DATA,
+            {
+                "primary": "DATA",
+                "domain": "FINANCE",
+                "logic": "QUALITY",
+                "needs_kb": True,
+                "needs_data": True,
+                "mix_mode": "kb_then_data",
+            },
+        ),
+    )
+    monkeypatch.setattr(core, "_ensure_kb_engine", lambda: fake_kb)
+    monkeypatch.setattr(core, "_ensure_data_engine", lambda: fake_data)
+
+    result = core.process_query("按照制度检查这张报销表是否异常")
+
+    assert result["status"] == "success"
+    assert result["intent"] == "MIXED"
+    assert "数据分析结果" in result["response"]
+    assert "知识库暂时不可用" in result["response"]
+    tool_names = [call["name"] for call in result["tool_calls_log"]]
+    assert tool_names == ["query_knowledge_base", "analyze_data"]
 
 
 def test_process_query_waits_for_file_before_kb_lookup_in_data_then_kb_mode(monkeypatch, tmp_path):

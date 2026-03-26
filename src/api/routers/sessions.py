@@ -5,6 +5,7 @@ DELETE/PATCH /api/sessions/{session_id}
 """
 from fastapi import APIRouter, Depends, HTTPException
 
+from src.api.dependencies import get_current_user
 from src.api.deps import get_opsmind_core
 from src.api.schemas import (
     ClearSessionMessagesResponse,
@@ -93,8 +94,11 @@ def _normalize_db_query_export(payload):
 
 
 @router.get("/sessions", response_model=SessionListResponse)
-def list_sessions(core: OpsMindCore = Depends(get_opsmind_core)):
-    raw = core.list_sessions()
+def list_sessions(
+    core: OpsMindCore = Depends(get_opsmind_core),
+    current_user=Depends(get_current_user),
+):
+    raw = core.list_sessions(user_id=current_user["id"])
     sessions = [
         SessionInfo(
             id=s["session_id"],
@@ -111,8 +115,9 @@ def list_sessions(core: OpsMindCore = Depends(get_opsmind_core)):
 def create_session(
     body: CreateSessionRequest,
     core: OpsMindCore = Depends(get_opsmind_core),
+    current_user=Depends(get_current_user),
 ):
-    session_id = core.create_session(body.name)
+    session_id = core.create_session(body.name, user_id=current_user["id"])
     return CreateSessionResponse(session_id=session_id, name=body.name)
 
 
@@ -120,8 +125,9 @@ def create_session(
 def delete_session(
     session_id: str,
     core: OpsMindCore = Depends(get_opsmind_core),
+    current_user=Depends(get_current_user),
 ):
-    success = core.delete_session(session_id)
+    success = core.delete_session(session_id, user_id=current_user["id"])
     if not success:
         raise HTTPException(status_code=404, detail="会话不存在")
     return DeleteSessionResponse(success=True)
@@ -131,10 +137,11 @@ def delete_session(
 def get_messages(
     session_id: str,
     core: OpsMindCore = Depends(get_opsmind_core),
+    current_user=Depends(get_current_user),
 ):
-    raw = core.context_manager.get_messages(session_id)
-    if raw is None:
+    if core.context_manager.db.get_session(session_id, user_id=current_user["id"]) is None:
         raise HTTPException(status_code=404, detail="会话不存在")
+    raw = core.context_manager.get_messages(session_id)
     messages = []
     for message in raw:
         metadata = message.get("metadata") or {}
@@ -164,8 +171,9 @@ def get_messages(
 def clear_session_messages(
     session_id: str,
     core: OpsMindCore = Depends(get_opsmind_core),
+    current_user=Depends(get_current_user),
 ):
-    success = core.clear_session(session_id)
+    success = core.clear_session(session_id, user_id=current_user["id"])
     if not success:
         raise HTTPException(status_code=404, detail="会话不存在")
     return ClearSessionMessagesResponse(success=True)
@@ -175,9 +183,12 @@ def clear_session_messages(
 def clear_session_file(
     session_id: str,
     core: OpsMindCore = Depends(get_opsmind_core),
+    current_user=Depends(get_current_user),
 ):
     """清除会话关联的上传文件（不删除文件本身，只解除绑定）。"""
-    core.clear_uploaded_file(session_id)
+    if core.context_manager.db.get_session(session_id, user_id=current_user["id"]) is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    core.clear_uploaded_file(session_id, user_id=current_user["id"])
     return ClearFileResponse(success=True)
 
 
@@ -186,14 +197,15 @@ def set_table_config(
     session_id: str,
     body: TableConfigRequest,
     core: OpsMindCore = Depends(get_opsmind_core),
+    current_user=Depends(get_current_user),
 ):
     """存储用户确认的宽表转换配置（melt config）到 session metadata。"""
-    session = core.context_manager.db.get_session(session_id)
+    session = core.context_manager.db.get_session(session_id, user_id=current_user["id"])
     if session is None:
         raise HTTPException(status_code=404, detail="会话不存在")
     meta = session.get("metadata") or {}
     meta["table_config"] = body.config
-    core.context_manager.db.update_session(session_id, metadata=meta)
+    core.context_manager.db.update_session(session_id, user_id=current_user["id"], metadata=meta)
     return {"success": True, "config": body.config}
 
 
@@ -202,10 +214,13 @@ def update_preprocess_fix(
     session_id: str,
     body: PreprocessFixRequest,
     core: OpsMindCore = Depends(get_opsmind_core),
+    current_user=Depends(get_current_user),
 ):
     """
     更新会话级预处理修复配置。
     """
+    if core.context_manager.db.get_session(session_id, user_id=current_user["id"]) is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
     result = core.update_preprocess_fix(session_id, body.issue_type, body.action, body.params)
     if result is False:
         raise HTTPException(status_code=404, detail="会话不存在")
@@ -222,8 +237,13 @@ def rename_session(
     session_id: str,
     body: RenameSessionRequest,
     core: OpsMindCore = Depends(get_opsmind_core),
+    current_user=Depends(get_current_user),
 ):
-    success = core.context_manager.db.update_session(session_id, title=body.name)
+    success = core.context_manager.db.update_session(
+        session_id,
+        user_id=current_user["id"],
+        title=body.name,
+    )
     if not success:
         raise HTTPException(status_code=404, detail="会话不存在")
     return RenameSessionResponse(success=True)

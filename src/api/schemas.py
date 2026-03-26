@@ -4,12 +4,87 @@ FastAPI 数据模型定义
 """
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class HealthResponse(BaseModel):
     status: str
     version: str
+
+
+# ── 用户与鉴权 ──────────────────────────────────────────────────────────────
+
+class UserInfo(BaseModel):
+    id: str
+    email: str
+    display_name: str
+    is_active: bool
+    is_admin: bool
+    auth_provider: str = "local"
+    created_at: str
+    last_login_at: Optional[str] = None
+
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+class LoginResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserInfo
+
+
+class LogoutResponse(BaseModel):
+    success: bool
+
+
+class ChangePasswordRequest(BaseModel):
+    old_password: str
+    new_password: str = Field(min_length=8)
+
+
+class UpdateProfileRequest(BaseModel):
+    display_name: str = Field(min_length=1, max_length=80)
+
+
+class WorkbenchSettings(BaseModel):
+    theme: Literal["dark", "light"] = "dark"
+    default_home: Literal["chat", "data-sources", "knowledge", "settings"] = "chat"
+    default_report_format: Literal["md", "pdf"] = "md"
+    context_auto_compress_enabled: bool = True
+    context_auto_compress_threshold: int = Field(default=24, ge=8, le=200)
+    context_summary_refresh_interval: int = Field(default=8, ge=1, le=100)
+    recent_messages_with_summary: int = Field(default=8, ge=1, le=50)
+
+
+class WorkbenchSettingsUpdate(BaseModel):
+    theme: Optional[Literal["dark", "light"]] = None
+    default_home: Optional[Literal["chat", "data-sources", "knowledge", "settings"]] = None
+    default_report_format: Optional[Literal["md", "pdf"]] = None
+    context_auto_compress_enabled: Optional[bool] = None
+    context_auto_compress_threshold: Optional[int] = Field(default=None, ge=8, le=200)
+    context_summary_refresh_interval: Optional[int] = Field(default=None, ge=1, le=100)
+    recent_messages_with_summary: Optional[int] = Field(default=None, ge=1, le=50)
+
+
+class AdminSettings(BaseModel):
+    charts_path: str
+    report_default_format: Literal["md", "pdf"] = "md"
+    context_auto_compress_enabled: bool = True
+    context_auto_compress_threshold: int = Field(default=24, ge=8, le=200)
+    context_summary_refresh_interval: int = Field(default=8, ge=1, le=100)
+    recent_messages_with_summary: int = Field(default=8, ge=1, le=50)
+
+
+class AdminSettingsUpdate(BaseModel):
+    charts_path: Optional[str] = None
+    report_default_format: Optional[Literal["md", "pdf"]] = None
+    context_auto_compress_enabled: Optional[bool] = None
+    context_auto_compress_threshold: Optional[int] = Field(default=None, ge=8, le=200)
+    context_summary_refresh_interval: Optional[int] = Field(default=None, ge=1, le=100)
+    recent_messages_with_summary: Optional[int] = Field(default=None, ge=1, le=50)
 
 
 # ── 会话管理 ────────────────────────────────────────────────────────────────
@@ -93,12 +168,52 @@ class KnowledgeUploadResponse(BaseModel):
     replaced_chunks_removed: int
     total_chunks: int
     collection: Optional[str] = None
+    document_id: Optional[str] = None
+    status: Optional[str] = None
 
 
 class KnowledgeDocumentInfo(BaseModel):
+    id: str
     filename: str
-    size_bytes: int
+    display_name: str
+    collection_type: Literal["system", "enterprise"]
+    category: Optional[str] = None
+    tags: List[str] = Field(default_factory=list)
+    status: str
+    chunk_count: int = 0
+    uploaded_by: Optional[str] = None
+    size_bytes: Optional[int] = None
+    created_at: str
     updated_at: str
+    error_message: Optional[str] = None
+
+
+class KnowledgeDocumentCreateResponse(BaseModel):
+    success: bool
+    document: KnowledgeDocumentInfo
+
+
+class KnowledgeDocumentUpdateRequest(BaseModel):
+    display_name: Optional[str] = None
+    category: Optional[str] = None
+    tags: Optional[List[str]] = None
+
+
+class KnowledgeChunkInfo(BaseModel):
+    chunk_id: str
+    chunk_index: int
+    text: str
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+
+
+class KnowledgeChunkListResponse(BaseModel):
+    document_id: str
+    filename: str
+    chunks: List[KnowledgeChunkInfo]
+
+
+class KnowledgeCategoriesResponse(BaseModel):
+    categories: List[str]
 
 
 class KnowledgeDocumentListResponse(BaseModel):
@@ -113,6 +228,7 @@ class KnowledgeDocumentListResponse(BaseModel):
 class DeleteKnowledgeDocumentResponse(BaseModel):
     success: bool
     filename: str
+    document_id: Optional[str] = None
     removed_chunks: int
 
 
@@ -188,6 +304,30 @@ class DBTestResponse(BaseModel):
     success: bool
     latency_ms: Optional[int] = None
     error: Optional[str] = None
+
+
+# ── 报告导出 ────────────────────────────────────────────────────────────────
+
+class ReportTableData(BaseModel):
+    columns: List[str]
+    rows: List[Dict[str, Any]]
+
+
+class ReportSectionInfo(BaseModel):
+    heading: str
+    content: str
+    charts: List[str] = Field(default_factory=list)
+    tables: List[ReportTableData] = Field(default_factory=list)
+
+
+class ReportPreviewResponse(BaseModel):
+    title: str
+    generated_at: str
+    session_id: str
+    user_display_name: str
+    summary: str
+    sections: List[ReportSectionInfo]
+    data_sources: List[str]
 
 
 # ── 文件清除 ────────────────────────────────────────────────────────────────

@@ -85,9 +85,12 @@ export function DBQueryExportCard({ payload }: DBQueryExportCardProps) {
       {payload.preview_rows.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
           <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-            预览（前 {Math.min(payload.preview_rows.length, 5)} 行）
+            预览（前 {Math.min(payload.preview_rows.length, 10)} 行）
           </div>
-          <DataPreviewTable data={payload.preview_rows} />
+          <DataPreviewTable data={payload.preview_rows} rowLimit={10} />
+          <div style={{ fontSize: '12px', color: 'var(--text-muted)', lineHeight: 1.6 }}>
+            可继续说「分析这份数据」或「画图」。
+          </div>
         </div>
       )}
     </section>

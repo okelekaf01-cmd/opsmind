@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useRef, useState } from 'react'
+import { useRouter } from 'next/navigation'
 import { flushSync } from 'react-dom'
 import { useAppContext }                  from '@/lib/context'
 import { extractResponseBlocks }          from '@/lib/responseBlocks'
@@ -77,11 +78,12 @@ type SessionStreamingState = StreamingState & {
   sessionId: string
 }
 
-type WorkspacePanel = 'knowledge' | 'tools' | 'status' | null
+type WorkspacePanel = 'tools' | 'status' | null
 
 // ── Page ──────────────────────────────────────────────────────
 
 export default function ChatPage() {
+  const router = useRouter()
   const { state, dispatch } = useAppContext()
   const { send }            = useSSE()
 
@@ -337,8 +339,8 @@ export default function ChatPage() {
   }, [])
 
   const handleOpenKnowledgeBase = useCallback(() => {
-    setActivePanel('knowledge')
-  }, [])
+    router.push('/knowledge')
+  }, [router])
 
   const visibleStreaming =
     streaming && streaming.sessionId === state.activeSessionId ? streaming : null
@@ -349,14 +351,12 @@ export default function ChatPage() {
     !streaming.error &&
     streaming.sessionId !== state.activeSessionId
   const inputDisabled =
-    !state.activeSessionId || hasBackgroundStreaming || activePanel === 'knowledge'
+    !state.activeSessionId || hasBackgroundStreaming
   const inputDisabledReason =
     !state.activeSessionId
       ? '请先选择或新建一个对话'
       : hasBackgroundStreaming
       ? '另一个对话正在生成，请切回该对话等待完成'
-      : activePanel === 'knowledge'
-      ? '知识库面板已展开，收起后继续聊天'
       : undefined
 
   return (

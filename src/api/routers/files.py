@@ -11,6 +11,7 @@ import pandas as pd
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
+from src.api.dependencies import get_current_user
 from src.api.deps import get_opsmind_core
 from src.api.schemas import StructureInfo, UploadResponse
 from src.main_workflow import OpsMindCore
@@ -28,6 +29,7 @@ async def upload_file(
     file: UploadFile = File(...),
     session_id: str = Form(...),
     core: OpsMindCore = Depends(get_opsmind_core),
+    current_user=Depends(get_current_user),
 ):
     if not file.filename:
         raise HTTPException(status_code=400, detail="文件名不能为空")
@@ -50,7 +52,7 @@ async def upload_file(
         raise HTTPException(status_code=422, detail=f"无法解析文件: {e}")
 
     try:
-        core.set_uploaded_file(str(file_path), session_id)
+        core.set_uploaded_file(str(file_path), session_id, user_id=current_user["id"])
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"set_uploaded_file 失败: {traceback.format_exc()}")
 
@@ -93,9 +95,10 @@ async def upload_file(
 def get_file_info(
     session_id: str,
     core: OpsMindCore = Depends(get_opsmind_core),
+    current_user=Depends(get_current_user),
 ):
     """刷新页面后恢复文件状态：读取会话已关联文件的基本元数据。"""
-    file_path_str = core.get_uploaded_file(session_id)
+    file_path_str = core.get_uploaded_file(session_id, user_id=current_user["id"])
     if not file_path_str:
         raise HTTPException(status_code=404, detail="该会话没有关联文件")
 

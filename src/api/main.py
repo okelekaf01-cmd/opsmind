@@ -28,7 +28,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from src.api.routers import chat, db_connections, files, knowledge, sessions, settings, status
+from src.api.routers import auth, chat, db_connections, files, knowledge, reports, sessions, settings, status
 
 app = FastAPI(
     title="OpsMind API",
@@ -51,11 +51,13 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(auth.router, prefix="/api")
 app.include_router(sessions.router, prefix="/api")
 app.include_router(db_connections.router, prefix="/api")
 app.include_router(chat.router, prefix="/api")
 app.include_router(files.router, prefix="/api")
 app.include_router(knowledge.router, prefix="/api")
+app.include_router(reports.router, prefix="/api")
 app.include_router(settings.router, prefix="/api")
 app.include_router(status.router, prefix="/api")
 

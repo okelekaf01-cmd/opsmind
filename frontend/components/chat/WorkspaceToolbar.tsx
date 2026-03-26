@@ -1,13 +1,13 @@
 'use client'
 
 import { AnimatePresence, motion } from 'framer-motion'
-import { Activity, Database, SlidersHorizontal } from 'lucide-react'
-import { KnowledgeUploadZone } from '@/components/sidebar/KnowledgeUploadZone'
+import { Activity, SlidersHorizontal } from 'lucide-react'
+import { ReportExportButton } from '@/components/chat/ReportExportButton'
 import { SidebarChartSettings } from '@/components/sidebar/SidebarChartSettings'
 import { SidebarSessionTools } from '@/components/sidebar/SidebarSessionTools'
 import { SidebarSystemStatus } from '@/components/sidebar/SidebarSystemStatus'
 
-type PanelKey = 'knowledge' | 'tools' | 'status'
+type PanelKey = 'tools' | 'status'
 
 interface WorkspaceToolbarProps {
   activePanel: PanelKey | null
@@ -17,15 +17,9 @@ interface WorkspaceToolbarProps {
 const PANEL_META: Array<{
   key: PanelKey
   label: string
-  icon: typeof Database
+  icon: typeof Activity
   description: string
 }> = [
-  {
-    key: 'knowledge',
-    label: '知识库',
-    icon: Database,
-    description: '管理共享知识文档与检索状态',
-  },
   {
     key: 'tools',
     label: '工具',
@@ -62,6 +56,7 @@ export function WorkspaceToolbar({
             paddingBottom: '2px',
           }}
         >
+          <ReportExportButton />
           {PANEL_META.map(item => {
             const Icon = item.icon
             const active = activePanel === item.key
@@ -177,7 +172,6 @@ export function WorkspaceToolbar({
                 </div>
 
                 <div style={{ padding: '8px 6px 12px' }}>
-                  {activePanel === 'knowledge' && <KnowledgeUploadZone />}
                   {activePanel === 'tools' && (
                     <>
                       <SidebarSessionTools defaultOpen />

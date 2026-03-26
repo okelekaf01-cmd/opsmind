@@ -6,9 +6,9 @@
 
 ## 项目定位
 
-OpsMind 是一个面向企业运营场景的智能工作台，当前主线已经不是早期的 `Streamlit + MaxKB` 组合，而是：
+OpsMind 是一个面向企业运营场景的智能工作台，当前主线已经收敛为：
 
-- 前端：Next.js 单页聊天工作台
+- 前端：Next.js 工作台前端（聊天、数据源、知识库、设置、登录）
 - 后端：FastAPI API 层
 - 编排中枢：`OpsMindCore`
 - 推理方式：意图识别 + 显式 mixed 编排 + ReAct Agent
@@ -33,16 +33,15 @@ OpsMind 是一个面向企业运营场景的智能工作台，当前主线已经
 
 - 当前主线是 `FastAPI + Next.js`
 - `src/main.py` 和 `run.sh` 对应的 Streamlit 入口仍在，但更像遗留/兼容入口
-- 登录系统、菜单体系、企业知识库管理深化、部署标准化都还没有完成
+- 基础登录与导航结构已经接入，但权限细化、企业知识库管理深化、部署标准化都还没有完成
 
 ## 主线架构
 
 ### 前端
 
-- 唯一业务主页面是 `/chat`
-- 根路由 `/` 会重定向到 `/chat`
-- 当前前端更像“单页聊天工作台”，不是多页面后台系统
-- 已实现会话列表、流式消息、上传数据、知识库面板、工具面板、系统状态面板、数据库连接面板
+- 根路由 `/` 会先校验登录态，再根据 `default_home` 跳转到 `/login`、`/chat`、`/data-sources`、`/knowledge` 或 `/settings`
+- 当前已经具备统一侧边导航和多页面壳层，聊天工作台仍然是核心使用场景
+- 已实现会话列表、流式消息、上传数据、知识库管理、工具与状态面板、数据库连接、设置页、报告导出
 
 ### 后端
 
@@ -107,28 +106,14 @@ OpsMind 是一个面向企业运营场景的智能工作台，当前主线已经
 
 当前主要 API 路由如下：
 
-- `GET /api/health`
-- `GET /api/status`
-- `GET /api/sessions`
-- `POST /api/sessions`
-- `PATCH /api/sessions/{session_id}`
-- `DELETE /api/sessions/{session_id}`
-- `GET /api/sessions/{session_id}/messages`
-- `DELETE /api/sessions/{session_id}/messages`
-- `DELETE /api/sessions/{session_id}/file`
-- `PATCH /api/sessions/{session_id}/table-config`
-- `PATCH /api/sessions/{session_id}/preprocess`
-- `POST /api/chat/stream`
-- `POST /api/files/upload`
-- `GET /api/files/{session_id}/info`
-- `POST /api/kb/upload`
-- `GET /api/kb/documents`
-- `DELETE /api/kb/documents/{filename}`
-- `POST /api/sessions/{session_id}/db-connection`
-- `GET /api/sessions/{session_id}/db-connection`
-- `DELETE /api/sessions/{session_id}/db-connection`
-- `POST /api/sessions/{session_id}/db-connection/test`
-- `PATCH /api/settings/charts-path`
+- 认证：`POST /api/auth/login`、`POST /api/auth/logout`、`GET /api/auth/me`、`PATCH /api/auth/me`、`POST /api/auth/change-password`
+- 会话：`GET/POST /api/sessions`、`PATCH/DELETE /api/sessions/{session_id}`、`GET /api/sessions/{session_id}/messages`、`DELETE /api/sessions/{session_id}/messages`
+- 聊天与文件：`POST /api/chat/stream`、`POST /api/files/upload`、`GET /api/files/{session_id}/info`、`DELETE /api/sessions/{session_id}/file`
+- 预处理：`PATCH /api/sessions/{session_id}/table-config`、`PATCH /api/sessions/{session_id}/preprocess`
+- 知识库：兼容旧接口 `POST /api/kb/upload`，以及 `GET/POST /api/kb/documents`、`PATCH /api/kb/documents/{doc_id}`、`GET /api/kb/documents/{doc_id}/chunks`、`DELETE /api/kb/documents/{identifier}`、`GET /api/kb/categories`
+- 数据库连接：`POST/GET/DELETE /api/sessions/{session_id}/db-connection`、`POST /api/sessions/{session_id}/db-connection/test`
+- 报告导出：`POST /api/reports/export`、`POST /api/reports/render`
+- 设置与状态：`GET/PATCH /api/settings/workbench`、`GET/PATCH /api/settings/admin`、`PATCH /api/settings/charts-path`、`GET /api/status`、`GET /api/health`
 
 ## 运行方式
 

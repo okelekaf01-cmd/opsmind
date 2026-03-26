@@ -1,24 +1,41 @@
 """
 对话历史数据库管理模块
-使用 SQLite 存储会话和聊天记录
-支持多会话管理和上下文持久化
+使用 SQLite 存储用户、会话、聊天记录和知识库文档元数据
 """
 
+from __future__ import annotations
+
+import json
+import logging
 import sqlite3
 import uuid
-import json
-from pathlib import Path
-from typing import List, Dict, Optional, Any
+from dataclasses import dataclass
 from datetime import datetime
-from dataclasses import dataclass, asdict
-import logging
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional
 
 logger = logging.getLogger(__name__)
 
 
+def _now_iso() -> str:
+    return datetime.now().isoformat()
+
+
+def _json_dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _json_loads(value: Optional[str], default: Any) -> Any:
+    if not value:
+        return default
+    try:
+        return json.loads(value)
+    except json.JSONDecodeError:
+        return default
+
+
 @dataclass
 class Session:
-    """会话数据结构"""
     session_id: str
     title: str
     created_at: str
@@ -27,11 +44,11 @@ class Session:
     context_summary: Optional[str] = None
     metadata: Optional[str] = None
     is_active: int = 1
+    user_id: Optional[str] = None
 
 
 @dataclass
 class Message:
-    """消息数据结构"""
     id: Optional[int]
     session_id: str
     role: str
@@ -41,90 +58,72 @@ class Message:
     metadata: Optional[str] = None
 
 
+@dataclass
+class User:
+    id: str
+    email: str
+    password_hash: str
+    display_name: str
+    is_active: int
+    is_admin: int
+    auth_provider: str
+    auth_provider_id: Optional[str]
+    created_at: str
+    last_login_at: Optional[str]
+    preferences: Optional[str] = None
+
+
 class ChatDatabase:
-    """对话数据库管理类 - 支持多会话"""
-    
+    """对话数据库管理类。"""
+
     def __init__(self, db_path: str = "./data/opsmind.db"):
         self.db_path = db_path
         self._ensure_db_exists()
-    
-    def _ensure_db_exists(self):
-        """确保数据库存在并初始化表，支持从旧版本迁移"""
-        Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
-        
+
+    def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        
-        self._migrate_old_schema(cursor)
-        
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS sessions (
-                session_id TEXT PRIMARY KEY,
-                title TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                file_path TEXT,
-                context_summary TEXT,
-                metadata TEXT,
-                is_active INTEGER DEFAULT 1
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _ensure_column(
+        self,
+        cursor: sqlite3.Cursor,
+        table: str,
+        column: str,
+        definition: str,
+    ) -> None:
+        columns = {
+            row["name"] if isinstance(row, sqlite3.Row) else row[1]
+            for row in cursor.execute(f"PRAGMA table_info({table})").fetchall()
+        }
+        if column not in columns:
+            cursor.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+    def _ensure_db_exists(self) -> None:
+        Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+
+        with self._connect() as conn:
+            cursor = conn.cursor()
+
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS sessions (
+                    session_id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    file_path TEXT,
+                    context_summary TEXT,
+                    metadata TEXT,
+                    is_active INTEGER DEFAULT 1,
+                    user_id TEXT
+                )
+                """
             )
-        ''')
-        
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS chat_messages (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id TEXT NOT NULL,
-                role TEXT NOT NULL,
-                content TEXT NOT NULL,
-                timestamp TEXT NOT NULL,
-                intent TEXT,
-                metadata TEXT,
-                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                FOREIGN KEY (session_id) REFERENCES sessions(session_id)
-            )
-        ''')
-        
-        cursor.execute('''
-            CREATE INDEX IF NOT EXISTS idx_messages_session 
-            ON chat_messages(session_id)
-        ''')
-        
-        cursor.execute('''
-            CREATE INDEX IF NOT EXISTS idx_sessions_updated 
-            ON sessions(updated_at DESC)
-        ''')
-        
-        conn.commit()
-        conn.close()
-    
-    def _migrate_old_schema(self, cursor):
-        """从旧版本数据库迁移"""
-        cursor.execute('''
-            SELECT name FROM sqlite_master 
-            WHERE type='table' AND name='chat_messages'
-        ''')
-        
-        if not cursor.fetchone():
-            return
-        
-        cursor.execute('PRAGMA table_info(chat_messages)')
-        columns = [col[1] for col in cursor.fetchall()]
-        
-        if 'session_id' not in columns:
-            logger.info("检测到旧版本数据库，开始迁移...")
-            
-            col_names = []
-            for col in ['id', 'role', 'content', 'timestamp', 'intent', 'created_at']:
-                if col in columns:
-                    col_names.append(col)
-            
-            cursor.execute(f'SELECT {", ".join(col_names)} FROM chat_messages')
-            old_messages = cursor.fetchall()
-            
-            cursor.execute('DROP TABLE chat_messages')
-            
-            cursor.execute('''
-                CREATE TABLE chat_messages (
+
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS chat_messages (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     session_id TEXT NOT NULL,
                     role TEXT NOT NULL,
@@ -135,497 +134,952 @@ class ChatDatabase:
                     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                     FOREIGN KEY (session_id) REFERENCES sessions(session_id)
                 )
-            ''')
-            
-            default_session = self._create_default_session_internal(cursor)
-            
-            col_idx = {name: idx for idx, name in enumerate(col_names)}
-            
-            for msg in old_messages:
-                role = msg[col_idx['role']] if 'role' in col_idx else ''
-                content = msg[col_idx['content']] if 'content' in col_idx else ''
-                timestamp = msg[col_idx['timestamp']] if 'timestamp' in col_idx else ''
-                intent = msg[col_idx['intent']] if 'intent' in col_idx else None
-                
-                cursor.execute('''
-                    INSERT INTO chat_messages (session_id, role, content, timestamp, intent)
-                    VALUES (?, ?, ?, ?, ?)
-                ''', (default_session, role, content, timestamp, intent))
-            
-            logger.info(f"迁移完成: {len(old_messages)} 条消息已迁移到默认会话")
-    
-    def _create_default_session_internal(self, cursor) -> str:
-        """在事务内部创建默认会话"""
+                """
+            )
+
+            self._ensure_column(cursor, "sessions", "file_path", "TEXT")
+            self._ensure_column(cursor, "sessions", "context_summary", "TEXT")
+            self._ensure_column(cursor, "sessions", "metadata", "TEXT")
+            self._ensure_column(cursor, "sessions", "is_active", "INTEGER DEFAULT 1")
+            self._ensure_column(cursor, "sessions", "user_id", "TEXT")
+
+            self._ensure_column(cursor, "chat_messages", "session_id", "TEXT")
+            self._ensure_column(cursor, "chat_messages", "intent", "TEXT")
+            self._ensure_column(cursor, "chat_messages", "metadata", "TEXT")
+            self._ensure_column(
+                cursor,
+                "chat_messages",
+                "created_at",
+                "DATETIME DEFAULT CURRENT_TIMESTAMP",
+            )
+
+            self._migrate_orphan_messages(cursor)
+            self._ensure_users_table(cursor)
+            self._ensure_kb_documents_table(cursor)
+            self._ensure_app_settings_table(cursor)
+
+            cursor.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_messages_session
+                ON chat_messages(session_id)
+                """
+            )
+            cursor.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_sessions_updated
+                ON sessions(updated_at DESC)
+                """
+            )
+            cursor.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_sessions_user_updated
+                ON sessions(user_id, updated_at DESC)
+                """
+            )
+            cursor.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_users_email
+                ON users(email)
+                """
+            )
+            cursor.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_kb_documents_visibility
+                ON kb_documents(collection_type, uploaded_by, updated_at DESC)
+                """
+            )
+            conn.commit()
+
+    def _ensure_users_table(self, cursor: sqlite3.Cursor) -> None:
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                id TEXT PRIMARY KEY,
+                email TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                is_admin INTEGER NOT NULL DEFAULT 0,
+                auth_provider TEXT NOT NULL DEFAULT 'local',
+                auth_provider_id TEXT,
+                created_at TEXT NOT NULL,
+                last_login_at TEXT,
+                preferences TEXT
+            )
+            """
+        )
+        self._ensure_column(cursor, "users", "display_name", "TEXT DEFAULT ''")
+        self._ensure_column(cursor, "users", "is_active", "INTEGER NOT NULL DEFAULT 1")
+        self._ensure_column(cursor, "users", "is_admin", "INTEGER NOT NULL DEFAULT 0")
+        self._ensure_column(cursor, "users", "auth_provider", "TEXT NOT NULL DEFAULT 'local'")
+        self._ensure_column(cursor, "users", "auth_provider_id", "TEXT")
+        self._ensure_column(cursor, "users", "created_at", "TEXT")
+        self._ensure_column(cursor, "users", "last_login_at", "TEXT")
+        self._ensure_column(cursor, "users", "preferences", "TEXT")
+
+    def _ensure_kb_documents_table(self, cursor: sqlite3.Cursor) -> None:
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS kb_documents (
+                id TEXT PRIMARY KEY,
+                filename TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                collection_type TEXT NOT NULL DEFAULT 'enterprise',
+                category TEXT,
+                tags TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL DEFAULT 'processing',
+                chunk_count INTEGER NOT NULL DEFAULT 0,
+                uploaded_by TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                error_message TEXT,
+                size_bytes INTEGER,
+                stored_path TEXT
+            )
+            """
+        )
+        self._ensure_column(cursor, "kb_documents", "display_name", "TEXT")
+        self._ensure_column(cursor, "kb_documents", "collection_type", "TEXT NOT NULL DEFAULT 'enterprise'")
+        self._ensure_column(cursor, "kb_documents", "category", "TEXT")
+        self._ensure_column(cursor, "kb_documents", "tags", "TEXT NOT NULL DEFAULT '[]'")
+        self._ensure_column(cursor, "kb_documents", "status", "TEXT NOT NULL DEFAULT 'processing'")
+        self._ensure_column(cursor, "kb_documents", "chunk_count", "INTEGER NOT NULL DEFAULT 0")
+        self._ensure_column(cursor, "kb_documents", "uploaded_by", "TEXT")
+        self._ensure_column(cursor, "kb_documents", "created_at", "TEXT")
+        self._ensure_column(cursor, "kb_documents", "updated_at", "TEXT")
+        self._ensure_column(cursor, "kb_documents", "error_message", "TEXT")
+        self._ensure_column(cursor, "kb_documents", "size_bytes", "INTEGER")
+        self._ensure_column(cursor, "kb_documents", "stored_path", "TEXT")
+
+    def _ensure_app_settings_table(self, cursor: sqlite3.Cursor) -> None:
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                updated_by TEXT
+            )
+            """
+        )
+
+    def _migrate_orphan_messages(self, cursor: sqlite3.Cursor) -> None:
+        row = cursor.execute(
+            """
+            SELECT COUNT(*) AS count
+            FROM chat_messages
+            WHERE session_id IS NULL OR session_id = ''
+            """
+        ).fetchone()
+        orphan_count = int((row["count"] if row else 0) or 0)
+        if orphan_count <= 0:
+            return
+
+        default_session = self._get_or_create_default_session_internal(cursor)
+        cursor.execute(
+            """
+            UPDATE chat_messages
+            SET session_id = ?
+            WHERE session_id IS NULL OR session_id = ''
+            """,
+            (default_session,),
+        )
+        logger.info("迁移了 %s 条消息到默认会话 %s", orphan_count, default_session)
+
+    def _create_default_session_internal(
+        self,
+        cursor: sqlite3.Cursor,
+        user_id: Optional[str] = None,
+        title: str = "默认会话",
+    ) -> str:
         session_id = str(uuid.uuid4())[:8]
-        now = datetime.now().isoformat()
-        
-        cursor.execute('''
-            INSERT INTO sessions (session_id, title, created_at, updated_at)
-            VALUES (?, ?, ?, ?)
-        ''', (session_id, "默认会话", now, now))
-        
+        now = _now_iso()
+        cursor.execute(
+            """
+            INSERT INTO sessions (session_id, title, created_at, updated_at, user_id)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (session_id, title, now, now, user_id),
+        )
         return session_id
-    
-    def create_session(self, title: str = None) -> str:
-        """
-        创建新会话
-        
-        Args:
-            title: 会话标题，默认自动生成
-            
-        Returns:
-            session_id: 新会话的ID
-        """
-        session_id = str(uuid.uuid4())[:8]
-        now = datetime.now().isoformat()
-        
-        if title is None:
-            title = f"新会话 {datetime.now().strftime('%m-%d %H:%M')}"
-        
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        
-        cursor.execute('''
-            INSERT INTO sessions (session_id, title, created_at, updated_at)
-            VALUES (?, ?, ?, ?)
-        ''', (session_id, title, now, now))
-        
-        conn.commit()
-        conn.close()
-        
-        logger.info(f"创建新会话: {session_id} - {title}")
-        return session_id
-    
-    def get_session(self, session_id: str) -> Optional[Dict]:
-        """
-        获取会话信息
-        
-        Args:
-            session_id: 会话ID
-            
-        Returns:
-            会话信息字典，不存在返回None
-        """
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        
-        cursor.execute('''
-            SELECT session_id, title, created_at, updated_at, 
-                   file_path, context_summary, metadata, is_active
-            FROM sessions
-            WHERE session_id = ?
-        ''', (session_id,))
-        
-        row = cursor.fetchone()
-        conn.close()
-        
+
+    def _get_or_create_default_session_internal(
+        self,
+        cursor: sqlite3.Cursor,
+        user_id: Optional[str] = None,
+    ) -> str:
+        if user_id is None:
+            row = cursor.execute(
+                """
+                SELECT session_id
+                FROM sessions
+                WHERE is_active = 1
+                ORDER BY updated_at DESC
+                LIMIT 1
+                """
+            ).fetchone()
+        else:
+            row = cursor.execute(
+                """
+                SELECT session_id
+                FROM sessions
+                WHERE is_active = 1 AND user_id = ?
+                ORDER BY updated_at DESC
+                LIMIT 1
+                """,
+                (user_id,),
+            ).fetchone()
+        if row:
+            return str(row["session_id"])
+        return self._create_default_session_internal(cursor, user_id=user_id)
+
+    def _row_to_session(self, row: sqlite3.Row) -> Dict[str, Any]:
+        return {
+            "session_id": row["session_id"],
+            "title": row["title"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "file_path": row["file_path"],
+            "context_summary": row["context_summary"],
+            "metadata": _json_loads(row["metadata"], None),
+            "is_active": bool(row["is_active"]),
+            "user_id": row["user_id"],
+        }
+
+    def _row_to_user(self, row: sqlite3.Row) -> Dict[str, Any]:
+        return {
+            "id": row["id"],
+            "email": row["email"],
+            "password_hash": row["password_hash"],
+            "display_name": row["display_name"],
+            "is_active": bool(row["is_active"]),
+            "is_admin": bool(row["is_admin"]),
+            "auth_provider": row["auth_provider"],
+            "auth_provider_id": row["auth_provider_id"],
+            "created_at": row["created_at"],
+            "last_login_at": row["last_login_at"],
+            "preferences": _json_loads(row["preferences"], {}),
+        }
+
+    def _row_to_kb_document(self, row: sqlite3.Row) -> Dict[str, Any]:
+        return {
+            "id": row["id"],
+            "filename": row["filename"],
+            "display_name": row["display_name"],
+            "collection_type": row["collection_type"],
+            "category": row["category"],
+            "tags": _json_loads(row["tags"], []),
+            "status": row["status"],
+            "chunk_count": int(row["chunk_count"] or 0),
+            "uploaded_by": row["uploaded_by"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "error_message": row["error_message"],
+            "size_bytes": row["size_bytes"],
+            "stored_path": row["stored_path"],
+        }
+
+    # ── 用户管理 ──────────────────────────────────────────────────────────
+
+    def count_users(self) -> int:
+        with self._connect() as conn:
+            row = conn.execute("SELECT COUNT(*) AS count FROM users").fetchone()
+        return int((row["count"] if row else 0) or 0)
+
+    def create_user(
+        self,
+        *,
+        email: str,
+        password_hash: str,
+        display_name: str,
+        is_active: bool = True,
+        is_admin: bool = False,
+        auth_provider: str = "local",
+        auth_provider_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        user_id = str(uuid.uuid4())
+        now = _now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO users (
+                    id, email, password_hash, display_name, is_active, is_admin,
+                    auth_provider, auth_provider_id, created_at, last_login_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                """,
+                (
+                    user_id,
+                    email.strip().lower(),
+                    password_hash,
+                    display_name.strip() or email.strip().split("@")[0],
+                    1 if is_active else 0,
+                    1 if is_admin else 0,
+                    auth_provider,
+                    auth_provider_id,
+                    now,
+                ),
+            )
+            conn.commit()
+        return self.get_user(user_id)  # type: ignore[return-value]
+
+    def ensure_default_admin(
+        self,
+        *,
+        email: str,
+        password_hash: str,
+        display_name: str = "管理员",
+        claim_orphan_sessions: bool = True,
+    ) -> Dict[str, Any]:
+        email = email.strip().lower()
+        existing = self.get_user_by_email(email)
+        if existing:
+            return existing
+
+        if self.count_users() > 0:
+            user = self.create_user(
+                email=email,
+                password_hash=password_hash,
+                display_name=display_name,
+                is_active=True,
+                is_admin=True,
+            )
+            if claim_orphan_sessions:
+                self.assign_orphan_sessions(user["id"])
+            return user
+
+        user = self.create_user(
+            email=email,
+            password_hash=password_hash,
+            display_name=display_name,
+            is_active=True,
+            is_admin=True,
+        )
+        if claim_orphan_sessions:
+            self.assign_orphan_sessions(user["id"])
+        return user
+
+    def assign_orphan_sessions(self, user_id: str) -> int:
+        with self._connect() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                UPDATE sessions
+                SET user_id = ?
+                WHERE user_id IS NULL
+                """,
+                (user_id,),
+            )
+            affected = cursor.rowcount
+            conn.commit()
+        return int(affected or 0)
+
+    def get_user(self, user_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM users WHERE id = ?",
+                (user_id,),
+            ).fetchone()
         if row is None:
             return None
-        
-        return {
-            "session_id": row[0],
-            "title": row[1],
-            "created_at": row[2],
-            "updated_at": row[3],
-            "file_path": row[4],
-            "context_summary": row[5],
-            "metadata": json.loads(row[6]) if row[6] else None,
-            "is_active": bool(row[7])
+        return self._row_to_user(row)
+
+    def get_user_by_email(self, email: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM users WHERE email = ?",
+                (email.strip().lower(),),
+            ).fetchone()
+        if row is None:
+            return None
+        return self._row_to_user(row)
+
+    def update_user(self, user_id: str, **kwargs: Any) -> bool:
+        allowed_fields = {
+            "display_name",
+            "password_hash",
+            "is_active",
+            "is_admin",
+            "auth_provider",
+            "auth_provider_id",
+            "last_login_at",
+            "preferences",
         }
-    
-    def list_sessions(self, limit: int = 50) -> List[Dict]:
-        """
-        获取会话列表（按更新时间倒序）
-        
-        Args:
-            limit: 返回数量限制
-            
-        Returns:
-            会话列表
-        """
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        
-        cursor.execute('''
-            SELECT session_id, title, created_at, updated_at, 
-                   file_path, is_active
-            FROM sessions
-            WHERE is_active = 1
-            ORDER BY updated_at DESC
-            LIMIT ?
-        ''', (limit,))
-        
-        rows = cursor.fetchall()
-        conn.close()
-        
-        sessions = []
-        for row in rows:
-            sessions.append({
-                "session_id": row[0],
-                "title": row[1],
-                "created_at": row[2],
-                "updated_at": row[3],
-                "file_path": row[4],
-                "is_active": bool(row[5])
-            })
-        
-        return sessions
-    
-    def update_session(self, session_id: str, **kwargs) -> bool:
-        """
-        更新会话信息
-        
-        Args:
-            session_id: 会话ID
-            **kwargs: 要更新的字段（title, file_path, context_summary, metadata）
-            
-        Returns:
-            是否更新成功
-        """
-        allowed_fields = ['title', 'file_path', 'context_summary', 'metadata']
-        updates = {}
-        
+        updates: Dict[str, Any] = {}
         for key, value in kwargs.items():
-            if key in allowed_fields:
-                if key == 'metadata' and isinstance(value, dict):
-                    value = json.dumps(value, ensure_ascii=False)
-                updates[key] = value
-        
+            if key not in allowed_fields:
+                continue
+            if key in {"is_active", "is_admin"} and value is not None:
+                value = 1 if bool(value) else 0
+            if key == "preferences" and isinstance(value, dict):
+                value = _json_dumps(value)
+            updates[key] = value
         if not updates:
             return False
-        
-        updates['updated_at'] = datetime.now().isoformat()
-        
-        set_clause = ', '.join([f"{k} = ?" for k in updates.keys()])
-        values = list(updates.values()) + [session_id]
-        
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        
-        cursor.execute(f'''
-            UPDATE sessions 
-            SET {set_clause}
-            WHERE session_id = ?
-        ''', values)
-        
-        affected = cursor.rowcount
-        conn.commit()
-        conn.close()
-        
-        return affected > 0
-    
-    def delete_session(self, session_id: str) -> bool:
-        """
-        删除会话（软删除）
-        
-        Args:
-            session_id: 会话ID
-            
-        Returns:
-            是否删除成功
-        """
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        
-        cursor.execute('''
-            UPDATE sessions 
-            SET is_active = 0, updated_at = ?
-            WHERE session_id = ?
-        ''', (datetime.now().isoformat(), session_id))
-        
-        affected = cursor.rowcount
-        conn.commit()
-        conn.close()
-        
-        logger.info(f"删除会话: {session_id}")
-        return affected > 0
-    
-    def add_message(self, role: str, content: str, timestamp: str, 
-                    intent: str = None, session_id: str = None,
-                    metadata: Dict = None) -> int:
-        """
-        添加消息到数据库
-        
-        Args:
-            role: 角色（user/assistant/info/error）
-            content: 消息内容
-            timestamp: 时间戳
-            intent: 意图类型
-            session_id: 会话ID，为None则使用默认会话
-            metadata: 额外元数据
-            
-        Returns:
-            消息ID
-        """
+
+        set_clause = ", ".join(f"{key} = ?" for key in updates.keys())
+        values = list(updates.values()) + [user_id]
+        with self._connect() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                f"UPDATE users SET {set_clause} WHERE id = ?",
+                values,
+            )
+            affected = cursor.rowcount
+            conn.commit()
+        return bool(affected)
+
+    def mark_user_login(self, user_id: str) -> bool:
+        return self.update_user(user_id, last_login_at=_now_iso())
+
+    def get_user_preferences(self, user_id: str) -> Dict[str, Any]:
+        user = self.get_user(user_id)
+        if not user:
+            return {}
+        return dict(user.get("preferences") or {})
+
+    def update_user_preferences(self, user_id: str, preferences: Dict[str, Any]) -> bool:
+        current = self.get_user_preferences(user_id)
+        current.update(dict(preferences or {}))
+        return self.update_user(user_id, preferences=current)
+
+    def get_app_settings(self) -> Dict[str, Any]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT key, value FROM app_settings"
+            ).fetchall()
+        settings: Dict[str, Any] = {}
+        for row in rows:
+            settings[str(row["key"])] = _json_loads(row["value"], row["value"])
+        return settings
+
+    def get_app_setting(self, key: str, default: Any = None) -> Any:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM app_settings WHERE key = ?",
+                (key,),
+            ).fetchone()
+        if row is None:
+            return default
+        return _json_loads(row["value"], default)
+
+    def upsert_app_settings(self, settings: Dict[str, Any], updated_by: Optional[str] = None) -> None:
+        now = _now_iso()
+        with self._connect() as conn:
+            for key, value in dict(settings or {}).items():
+                conn.execute(
+                    """
+                    INSERT INTO app_settings (key, value, updated_at, updated_by)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET
+                        value = excluded.value,
+                        updated_at = excluded.updated_at,
+                        updated_by = excluded.updated_by
+                    """,
+                    (str(key), _json_dumps(value), now, updated_by),
+                )
+            conn.commit()
+
+    # ── 会话管理 ──────────────────────────────────────────────────────────
+
+    def create_session(self, title: Optional[str] = None, user_id: Optional[str] = None) -> str:
+        session_id = str(uuid.uuid4())[:8]
+        now = _now_iso()
+        if title is None:
+            title = f"新会话 {datetime.now().strftime('%m-%d %H:%M')}"
+
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO sessions (session_id, title, created_at, updated_at, user_id)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (session_id, title, now, now, user_id),
+            )
+            conn.commit()
+
+        logger.info("创建新会话: %s - %s", session_id, title)
+        return session_id
+
+    def get_session(self, session_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            if user_id is None:
+                row = conn.execute(
+                    "SELECT * FROM sessions WHERE session_id = ?",
+                    (session_id,),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM sessions WHERE session_id = ? AND user_id = ?",
+                    (session_id, user_id),
+                ).fetchone()
+        if row is None:
+            return None
+        return self._row_to_session(row)
+
+    def list_sessions(self, limit: int = 50, user_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            if user_id is None:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM sessions
+                    WHERE is_active = 1
+                    ORDER BY updated_at DESC
+                    LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM sessions
+                    WHERE is_active = 1 AND user_id = ?
+                    ORDER BY updated_at DESC
+                    LIMIT ?
+                    """,
+                    (user_id, limit),
+                ).fetchall()
+        return [self._row_to_session(row) for row in rows]
+
+    def update_session(self, session_id: str, user_id: Optional[str] = None, **kwargs: Any) -> bool:
+        allowed_fields = ["title", "file_path", "context_summary", "metadata", "user_id"]
+        updates: Dict[str, Any] = {}
+        for key, value in kwargs.items():
+            if key in allowed_fields:
+                if key == "metadata" and isinstance(value, dict):
+                    value = _json_dumps(value)
+                updates[key] = value
+
+        if not updates:
+            return False
+
+        updates["updated_at"] = _now_iso()
+        set_clause = ", ".join(f"{key} = ?" for key in updates.keys())
+        values = list(updates.values())
+        if user_id is None:
+            query = f"UPDATE sessions SET {set_clause} WHERE session_id = ?"
+            values.append(session_id)
+        else:
+            query = f"UPDATE sessions SET {set_clause} WHERE session_id = ? AND user_id = ?"
+            values.extend([session_id, user_id])
+
+        with self._connect() as conn:
+            cursor = conn.cursor()
+            cursor.execute(query, values)
+            affected = cursor.rowcount
+            conn.commit()
+        return bool(affected)
+
+    def delete_session(self, session_id: str, user_id: Optional[str] = None) -> bool:
+        with self._connect() as conn:
+            cursor = conn.cursor()
+            if user_id is None:
+                cursor.execute(
+                    """
+                    UPDATE sessions
+                    SET is_active = 0, updated_at = ?
+                    WHERE session_id = ?
+                    """,
+                    (_now_iso(), session_id),
+                )
+            else:
+                cursor.execute(
+                    """
+                    UPDATE sessions
+                    SET is_active = 0, updated_at = ?
+                    WHERE session_id = ? AND user_id = ?
+                    """,
+                    (_now_iso(), session_id, user_id),
+                )
+            affected = cursor.rowcount
+            conn.commit()
+
+        logger.info("删除会话: %s", session_id)
+        return bool(affected)
+
+    # ── 消息管理 ──────────────────────────────────────────────────────────
+
+    def add_message(
+        self,
+        role: str,
+        content: str,
+        timestamp: str,
+        intent: Optional[str] = None,
+        session_id: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> int:
         if session_id is None:
             session_id = self._get_or_create_default_session()
-        
-        metadata_str = json.dumps(metadata, ensure_ascii=False) if metadata else None
-        
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        
-        cursor.execute('''
-            INSERT INTO chat_messages 
-            (session_id, role, content, timestamp, intent, metadata)
-            VALUES (?, ?, ?, ?, ?, ?)
-        ''', (session_id, role, content, timestamp, intent, metadata_str))
-        
-        message_id = cursor.lastrowid
-        
-        cursor.execute('''
-            UPDATE sessions 
-            SET updated_at = ?
-            WHERE session_id = ?
-        ''', (datetime.now().isoformat(), session_id))
-        
-        conn.commit()
-        conn.close()
-        
+
+        metadata_str = _json_dumps(metadata) if metadata else None
+        with self._connect() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                INSERT INTO chat_messages
+                (session_id, role, content, timestamp, intent, metadata)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (session_id, role, content, timestamp, intent, metadata_str),
+            )
+            message_id = int(cursor.lastrowid)
+            cursor.execute(
+                """
+                UPDATE sessions
+                SET updated_at = ?
+                WHERE session_id = ?
+                """,
+                (_now_iso(), session_id),
+            )
+            conn.commit()
         return message_id
-    
-    def get_messages(self, session_id: str, limit: int = 100) -> List[Dict]:
-        """
-        获取指定会话的消息
-        
-        Args:
-            session_id: 会话ID
-            limit: 返回数量限制
-            
-        Returns:
-            消息列表
-        """
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        
-        cursor.execute('''
-            SELECT id, session_id, role, content, timestamp, intent, metadata
-            FROM chat_messages
-            WHERE session_id = ?
-            ORDER BY id ASC
-            LIMIT ?
-        ''', (session_id, limit))
-        
-        rows = cursor.fetchall()
-        conn.close()
-        
-        messages = []
+
+    def get_messages(self, session_id: str, limit: int = 100) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, session_id, role, content, timestamp, intent, metadata
+                FROM chat_messages
+                WHERE session_id = ?
+                ORDER BY id ASC
+                LIMIT ?
+                """,
+                (session_id, limit),
+            ).fetchall()
+        messages: List[Dict[str, Any]] = []
         for row in rows:
-            messages.append({
-                "id": row[0],
-                "session_id": row[1],
-                "role": row[2],
-                "content": row[3],
-                "timestamp": row[4],
-                "intent": row[5],
-                "metadata": json.loads(row[6]) if row[6] else None
-            })
-        
+            messages.append(
+                {
+                    "id": row["id"],
+                    "session_id": row["session_id"],
+                    "role": row["role"],
+                    "content": row["content"],
+                    "timestamp": row["timestamp"],
+                    "intent": row["intent"],
+                    "metadata": _json_loads(row["metadata"], None),
+                }
+            )
         return messages
-    
-    def get_all_messages(self, session_id: str = None) -> List[Dict]:
-        """
-        获取所有消息（向后兼容）
-        
-        Args:
-            session_id: 会话ID，为None则获取默认会话消息
-            
-        Returns:
-            消息列表
-        """
+
+    def get_all_messages(self, session_id: Optional[str] = None) -> List[Dict[str, Any]]:
         if session_id is None:
             session_id = self._get_or_create_default_session()
         return self.get_messages(session_id)
-    
-    def clear_session_messages(self, session_id: str) -> bool:
-        """
-        清空指定会话的消息
-        
-        Args:
-            session_id: 会话ID
-            
-        Returns:
-            是否成功
-        """
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        
-        cursor.execute('''
-            DELETE FROM chat_messages
-            WHERE session_id = ?
-        ''', (session_id,))
-        
-        cursor.execute('''
-            UPDATE sessions 
-            SET updated_at = ?, context_summary = NULL
-            WHERE session_id = ?
-        ''', (datetime.now().isoformat(), session_id))
-        
-        conn.commit()
-        conn.close()
-        
-        logger.info(f"清空会话消息: {session_id}")
-        return True
-    
-    def clear_all_messages(self):
-        """清空所有消息（向后兼容）"""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        
-        cursor.execute('DELETE FROM chat_messages')
-        
-        conn.commit()
-        conn.close()
-    
-    def get_message_count(self, session_id: str = None) -> int:
-        """
-        获取消息总数
-        
-        Args:
-            session_id: 会话ID，为None则统计所有
-            
-        Returns:
-            消息数量
-        """
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        
-        if session_id:
+
+    def clear_session_messages(self, session_id: str, user_id: Optional[str] = None) -> bool:
+        if user_id is not None and self.get_session(session_id, user_id=user_id) is None:
+            return False
+
+        with self._connect() as conn:
+            cursor = conn.cursor()
             cursor.execute(
-                'SELECT COUNT(*) FROM chat_messages WHERE session_id = ?',
-                (session_id,)
+                "DELETE FROM chat_messages WHERE session_id = ?",
+                (session_id,),
             )
-        else:
-            cursor.execute('SELECT COUNT(*) FROM chat_messages')
-        
-        count = cursor.fetchone()[0]
-        conn.close()
-        return count
-    
-    def get_recent_messages(self, session_id: str, limit: int = 20) -> List[Dict]:
-        """
-        获取最近N条消息（用于构建上下文）
-        
-        Args:
-            session_id: 会话ID
-            limit: 返回数量
-            
-        Returns:
-            消息列表（按时间正序）
-        """
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        
-        cursor.execute('''
-            SELECT role, content, intent
-            FROM chat_messages
-            WHERE session_id = ? AND role IN ('user', 'assistant')
-            ORDER BY id DESC
-            LIMIT ?
-        ''', (session_id, limit))
-        
-        rows = cursor.fetchall()
-        conn.close()
-        
-        messages = []
-        for row in reversed(rows):
-            messages.append({
-                "role": row[0],
-                "content": row[1],
-                "intent": row[2]
-            })
-        
-        return messages
-    
-    def update_context_summary(self, session_id: str, summary: str) -> bool:
-        """
-        更新会话的上下文摘要
-        
-        Args:
-            session_id: 会话ID
-            summary: 摘要内容
-            
-        Returns:
-            是否成功
-        """
-        return self.update_session(session_id, context_summary=summary)
-    
-    def get_context_summary(self, session_id: str) -> Optional[str]:
-        """
-        获取会话的上下文摘要
-        
-        Args:
-            session_id: 会话ID
-            
-        Returns:
-            摘要内容，不存在返回None
-        """
-        session = self.get_session(session_id)
-        if session:
-            return session.get('context_summary')
-        return None
-    
-    def _get_or_create_default_session(self) -> str:
-        """获取或创建默认会话"""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        
-        cursor.execute('''
-            SELECT session_id FROM sessions 
-            WHERE is_active = 1 
-            ORDER BY updated_at DESC 
-            LIMIT 1
-        ''')
-        
-        row = cursor.fetchone()
-        conn.close()
-        
-        if row:
-            return row[0]
-        
-        return self.create_session("默认会话")
-    
-    def migrate_from_old_format(self):
-        """
-        从旧格式迁移数据
-        将没有session_id的消息关联到默认会话
-        """
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        
-        cursor.execute('''
-            SELECT name FROM sqlite_master 
-            WHERE type='table' AND name='chat_messages'
-        ''')
-        
-        if not cursor.fetchone():
-            conn.close()
-            return
-        
-        cursor.execute('PRAGMA table_info(chat_messages)')
-        columns = [col[1] for col in cursor.fetchall()]
-        
-        if 'session_id' not in columns:
-            conn.close()
-            return
-        
-        cursor.execute('''
-            SELECT COUNT(*) FROM chat_messages 
-            WHERE session_id IS NULL OR session_id = ''
-        ''')
-        
-        orphan_count = cursor.fetchone()[0]
-        
-        if orphan_count > 0:
-            default_session = self._get_or_create_default_session()
-            
-            cursor.execute('''
-                UPDATE chat_messages 
-                SET session_id = ?
-                WHERE session_id IS NULL OR session_id = ''
-            ''', (default_session,))
-            
+            cursor.execute(
+                """
+                UPDATE sessions
+                SET updated_at = ?, context_summary = NULL
+                WHERE session_id = ?
+                """,
+                (_now_iso(), session_id),
+            )
             conn.commit()
-            logger.info(f"迁移了 {orphan_count} 条消息到默认会话")
-        
-        conn.close()
+        logger.info("清空会话消息: %s", session_id)
+        return True
+
+    def clear_all_messages(self) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM chat_messages")
+            conn.commit()
+
+    def get_message_count(self, session_id: Optional[str] = None, user_id: Optional[str] = None) -> int:
+        with self._connect() as conn:
+            if session_id:
+                if user_id is not None and self.get_session(session_id, user_id=user_id) is None:
+                    return 0
+                row = conn.execute(
+                    "SELECT COUNT(*) AS count FROM chat_messages WHERE session_id = ?",
+                    (session_id,),
+                ).fetchone()
+            elif user_id is not None:
+                row = conn.execute(
+                    """
+                    SELECT COUNT(*) AS count
+                    FROM chat_messages
+                    WHERE session_id IN (
+                        SELECT session_id FROM sessions WHERE user_id = ? AND is_active = 1
+                    )
+                    """,
+                    (user_id,),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT COUNT(*) AS count FROM chat_messages"
+                ).fetchone()
+        return int((row["count"] if row else 0) or 0)
+
+    def get_recent_messages(self, session_id: str, limit: int = 20) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT role, content, intent
+                FROM chat_messages
+                WHERE session_id = ? AND role IN ('user', 'assistant')
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (session_id, limit),
+            ).fetchall()
+        messages: List[Dict[str, Any]] = []
+        for row in reversed(rows):
+            messages.append(
+                {
+                    "role": row["role"],
+                    "content": row["content"],
+                    "intent": row["intent"],
+                }
+            )
+        return messages
+
+    def update_context_summary(self, session_id: str, summary: str, user_id: Optional[str] = None) -> bool:
+        return self.update_session(session_id, user_id=user_id, context_summary=summary)
+
+    def get_context_summary(self, session_id: str, user_id: Optional[str] = None) -> Optional[str]:
+        session = self.get_session(session_id, user_id=user_id)
+        if session:
+            return session.get("context_summary")
+        return None
+
+    def _get_or_create_default_session(self, user_id: Optional[str] = None) -> str:
+        with self._connect() as conn:
+            session_id = self._get_or_create_default_session_internal(conn.cursor(), user_id=user_id)
+            conn.commit()
+        return session_id
+
+    def migrate_from_old_format(self) -> None:
+        with self._connect() as conn:
+            self._migrate_orphan_messages(conn.cursor())
+            conn.commit()
+
+    # ── 知识库文档管理 ────────────────────────────────────────────────────
+
+    def create_kb_document(
+        self,
+        *,
+        doc_id: Optional[str] = None,
+        filename: str,
+        display_name: Optional[str] = None,
+        collection_type: str = "enterprise",
+        category: Optional[str] = None,
+        tags: Optional[Iterable[str]] = None,
+        status: str = "processing",
+        chunk_count: int = 0,
+        uploaded_by: Optional[str] = None,
+        error_message: Optional[str] = None,
+        size_bytes: Optional[int] = None,
+        stored_path: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        doc_id = doc_id or str(uuid.uuid4())
+        now = _now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO kb_documents (
+                    id, filename, display_name, collection_type, category, tags, status,
+                    chunk_count, uploaded_by, created_at, updated_at, error_message, size_bytes, stored_path
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    doc_id,
+                    filename,
+                    display_name or filename,
+                    collection_type,
+                    category,
+                    _json_dumps(list(tags or [])),
+                    status,
+                    int(chunk_count or 0),
+                    uploaded_by,
+                    now,
+                    now,
+                    error_message,
+                    size_bytes,
+                    stored_path,
+                ),
+            )
+            conn.commit()
+        return self.get_kb_document(doc_id)  # type: ignore[return-value]
+
+    def get_kb_document(self, doc_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM kb_documents WHERE id = ?",
+                (doc_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return self._row_to_kb_document(row)
+
+    def get_kb_document_by_filename(
+        self,
+        filename: str,
+        *,
+        collection_type: str = "enterprise",
+        uploaded_by: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            if uploaded_by is None:
+                row = conn.execute(
+                    """
+                    SELECT * FROM kb_documents
+                    WHERE filename = ? AND collection_type = ? AND uploaded_by IS NULL
+                    ORDER BY updated_at DESC
+                    LIMIT 1
+                    """,
+                    (filename, collection_type),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT * FROM kb_documents
+                    WHERE filename = ? AND collection_type = ? AND uploaded_by = ?
+                    ORDER BY updated_at DESC
+                    LIMIT 1
+                    """,
+                    (filename, collection_type, uploaded_by),
+                ).fetchone()
+        if row is None:
+            return None
+        return self._row_to_kb_document(row)
+
+    def update_kb_document(self, doc_id: str, **kwargs: Any) -> bool:
+        allowed_fields = {
+            "filename",
+            "display_name",
+            "collection_type",
+            "category",
+            "tags",
+            "status",
+            "chunk_count",
+            "uploaded_by",
+            "error_message",
+            "size_bytes",
+            "stored_path",
+        }
+        updates: Dict[str, Any] = {}
+        for key, value in kwargs.items():
+            if key not in allowed_fields:
+                continue
+            if key == "tags" and value is not None:
+                value = _json_dumps(list(value))
+            updates[key] = value
+        if not updates:
+            return False
+        updates["updated_at"] = _now_iso()
+        set_clause = ", ".join(f"{key} = ?" for key in updates.keys())
+        values = list(updates.values()) + [doc_id]
+        with self._connect() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                f"UPDATE kb_documents SET {set_clause} WHERE id = ?",
+                values,
+            )
+            affected = cursor.rowcount
+            conn.commit()
+        return bool(affected)
+
+    def delete_kb_document(self, doc_id: str) -> bool:
+        with self._connect() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM kb_documents WHERE id = ?", (doc_id,))
+            affected = cursor.rowcount
+            conn.commit()
+        return bool(affected)
+
+    def list_kb_documents(
+        self,
+        *,
+        search: str = "",
+        offset: int = 0,
+        limit: int = 20,
+        category: Optional[str] = None,
+        tag: Optional[str] = None,
+        status: Optional[str] = None,
+        collection_type: Optional[str] = None,
+        viewer_user_id: Optional[str] = None,
+        include_all: bool = False,
+    ) -> Dict[str, Any]:
+        conditions: List[str] = ["1 = 1"]
+        params: List[Any] = []
+
+        if collection_type:
+            conditions.append("collection_type = ?")
+            params.append(collection_type)
+
+        if status:
+            conditions.append("status = ?")
+            params.append(status)
+
+        if category:
+            conditions.append("category = ?")
+            params.append(category)
+
+        if viewer_user_id and not include_all:
+            conditions.append("(collection_type = 'system' OR uploaded_by = ?)")
+            params.append(viewer_user_id)
+
+        query = f"""
+            SELECT * FROM kb_documents
+            WHERE {' AND '.join(conditions)}
+            ORDER BY updated_at DESC
+        """
+        with self._connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+
+        documents = [self._row_to_kb_document(row) for row in rows]
+        normalized_search = search.strip().lower()
+        if normalized_search:
+            documents = [
+                doc
+                for doc in documents
+                if normalized_search in doc["filename"].lower()
+                or normalized_search in doc["display_name"].lower()
+            ]
+        if tag:
+            documents = [
+                doc for doc in documents
+                if tag in (doc.get("tags") or [])
+            ]
+
+        safe_offset = max(0, offset)
+        safe_limit = max(1, min(limit, 100))
+        sliced = documents[safe_offset:safe_offset + safe_limit]
+        return {
+            "documents": sliced,
+            "total_documents": len(documents),
+            "offset": safe_offset,
+            "limit": safe_limit,
+            "has_more": safe_offset + safe_limit < len(documents),
+            "total_chunks": sum(int(doc.get("chunk_count") or 0) for doc in documents),
+        }
+
+    def get_kb_categories(
+        self,
+        *,
+        viewer_user_id: Optional[str] = None,
+        include_all: bool = False,
+    ) -> List[str]:
+        listing = self.list_kb_documents(
+            search="",
+            offset=0,
+            limit=10000,
+            viewer_user_id=viewer_user_id,
+            include_all=include_all,
+        )
+        categories = {
+            str(doc["category"]).strip()
+            for doc in listing["documents"]
+            if doc.get("category")
+        }
+        return sorted(categories)

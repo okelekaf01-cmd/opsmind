@@ -6,9 +6,10 @@ import { cn } from '@/lib/utils'
 interface DataPreviewTableProps {
   data: Record<string, unknown>[]
   className?: string
+  rowLimit?: number
 }
 
-export function DataPreviewTable({ data, className }: DataPreviewTableProps) {
+export function DataPreviewTable({ data, className, rowLimit = 5 }: DataPreviewTableProps) {
   if (data.length === 0) return null
   const columns = Object.keys(data[0])
 
@@ -29,7 +30,7 @@ export function DataPreviewTable({ data, className }: DataPreviewTableProps) {
             </tr>
           </thead>
           <tbody>
-            {data.slice(0, 5).map((row, i) => (
+            {data.slice(0, rowLimit).map((row, i) => (
               <tr
                 key={i}
                 className="border-b border-[var(--border)] last:border-0 hover:bg-[var(--surface-high)] transition-colors"

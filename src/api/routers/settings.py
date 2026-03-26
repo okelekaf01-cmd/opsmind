@@ -1,22 +1,76 @@
 """
-系统设置路由
-PATCH /api/settings/charts-path  ← 更新图表保存路径
+工作台与管理设置路由。
+
+同时保留图表导出路径的兼容更新接口。
 """
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from src.api.dependencies import get_current_admin_user, get_current_user
 from src.api.deps import get_opsmind_core
-from src.api.schemas import ChartsPathRequest, ChartsPathResponse
+from src.api.schemas import (
+    AdminSettings,
+    AdminSettingsUpdate,
+    ChartsPathRequest,
+    ChartsPathResponse,
+    WorkbenchSettings,
+    WorkbenchSettingsUpdate,
+)
 from src.main_workflow import OpsMindCore
 
 router = APIRouter()
+
+
+@router.get("/settings/workbench", response_model=WorkbenchSettings)
+def get_workbench_settings(
+    core: OpsMindCore = Depends(get_opsmind_core),
+    current_user=Depends(get_current_user),
+):
+    return WorkbenchSettings(**core.get_workbench_settings(current_user["id"]))
+
+
+@router.patch("/settings/workbench", response_model=WorkbenchSettings)
+def update_workbench_settings(
+    body: WorkbenchSettingsUpdate,
+    core: OpsMindCore = Depends(get_opsmind_core),
+    current_user=Depends(get_current_user),
+):
+    payload = body.model_dump(exclude_none=True) if hasattr(body, "model_dump") else body.dict(exclude_none=True)
+    return WorkbenchSettings(**core.update_workbench_settings(current_user["id"], payload))
+
+
+@router.get("/settings/admin", response_model=AdminSettings)
+def get_admin_settings(
+    core: OpsMindCore = Depends(get_opsmind_core),
+    current_user=Depends(get_current_admin_user),
+):
+    return AdminSettings(**core.get_admin_settings())
+
+
+@router.patch("/settings/admin", response_model=AdminSettings)
+def update_admin_settings(
+    body: AdminSettingsUpdate,
+    core: OpsMindCore = Depends(get_opsmind_core),
+    current_user=Depends(get_current_admin_user),
+):
+    payload = body.model_dump(exclude_none=True) if hasattr(body, "model_dump") else body.dict(exclude_none=True)
+    if "charts_path" in payload:
+        raw = str(payload["charts_path"]).strip()
+        if not raw:
+            raise HTTPException(status_code=422, detail="路径不能为空")
+        resolved = Path(raw)
+        if ".." in resolved.parts:
+            raise HTTPException(status_code=422, detail="路径中不允许包含 '..'")
+        payload["charts_path"] = raw
+    return AdminSettings(**core.update_admin_settings(current_user["id"], payload))
 
 
 @router.patch("/settings/charts-path", response_model=ChartsPathResponse)
 def update_charts_path(
     body: ChartsPathRequest,
     core: OpsMindCore = Depends(get_opsmind_core),
+    current_user=Depends(get_current_admin_user),
 ):
     """
     更新图表保存路径。

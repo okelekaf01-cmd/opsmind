@@ -1,13 +1,13 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { Sparkles } from 'lucide-react'
+import { BookOpenText, Database, MessageSquareText, Settings, Sparkles } from 'lucide-react'
+import { usePathname, useRouter } from 'next/navigation'
 import { getSessions, getFileInfo } from '@/lib/api'
 import { useAppContext } from '@/lib/context'
 import type { FileInfo } from '@/types'
 import { ThemeToggle } from '@/components/ui/ThemeToggle'
 import { BrandMark } from './BrandMark'
-import { DBConnectionPanel } from './DBConnectionPanel'
 import { NewChatButton } from './NewChatButton'
 import { SessionItem } from './SessionItem'
 
@@ -16,10 +16,19 @@ interface SidebarProps {
 }
 
 export function Sidebar({ onClose }: SidebarProps = {}) {
+  const pathname = usePathname()
+  const router = useRouter()
   const { state, dispatch } = useAppContext()
   const { sessions, activeSessionId, uploadedFile, uploadedFiles } = state
   const restoringSessions = useRef<Set<string>>(new Set())
   const [loadError, setLoadError] = useState<string | null>(null)
+
+  const navItems = [
+    { href: '/chat', label: '聊天工作台', icon: MessageSquareText },
+    { href: '/data-sources', label: '数据源', icon: Database },
+    { href: '/knowledge', label: '知识库', icon: BookOpenText },
+    { href: '/settings', label: '系统设置', icon: Settings },
+  ]
 
   useEffect(() => {
     let cancelled = false
@@ -174,10 +183,52 @@ export function Sidebar({ onClose }: SidebarProps = {}) {
         >
           <div
             style={{
+              padding: '10px 10px 0',
+              display: 'grid',
+              gap: '6px',
+            }}
+          >
+            {navItems.map(item => {
+              const Icon = item.icon
+              const active = pathname === item.href
+              return (
+                <button
+                  key={item.href}
+                  onClick={() => {
+                    router.push(item.href)
+                    onClose?.()
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '10px',
+                    borderRadius: '12px',
+                    border: active
+                      ? '1px solid color-mix(in srgb, var(--brand) 28%, transparent)'
+                      : '1px solid transparent',
+                    background: active
+                      ? 'color-mix(in srgb, var(--brand) 10%, transparent)'
+                      : 'transparent',
+                    color: active ? 'var(--text-bright)' : 'var(--text)',
+                    padding: '10px 12px',
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                    transition: 'all 0.16s ease',
+                  }}
+                >
+                  <Icon size={15} />
+                  <span style={{ fontSize: '13px', fontWeight: 600 }}>{item.label}</span>
+                </button>
+              )
+            })}
+          </div>
+
+          <div
+            style={{
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
-              padding: '12px 14px 8px',
+              padding: '14px 14px 8px',
               color: 'var(--text-bright)',
               fontSize: '13px',
               fontWeight: 700,
@@ -238,8 +289,6 @@ export function Sidebar({ onClose }: SidebarProps = {}) {
             )}
           </div>
         </section>
-
-        <DBConnectionPanel />
 
         <ThemeToggle />
       </div>

@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 from fastapi.testclient import TestClient
 
 from src.api.main import app
+from src.api.dependencies import get_current_admin_user, get_current_user
 from src.api.deps import get_opsmind_core
 
 
@@ -62,6 +63,25 @@ def mock_core():
         "message_count": 1,
         "timestamp": "2026-03-22T10:00:00",
     }
+    core.get_workbench_settings.return_value = {
+        "theme": "dark",
+        "default_home": "chat",
+        "default_report_format": "md",
+        "context_auto_compress_enabled": True,
+        "context_auto_compress_threshold": 24,
+        "context_summary_refresh_interval": 8,
+        "recent_messages_with_summary": 8,
+    }
+    core.update_workbench_settings.return_value = core.get_workbench_settings.return_value
+    core.get_admin_settings.return_value = {
+        "charts_path": "./data/exports/charts",
+        "report_default_format": "md",
+        "context_auto_compress_enabled": True,
+        "context_auto_compress_threshold": 24,
+        "context_summary_refresh_interval": 8,
+        "recent_messages_with_summary": 8,
+    }
+    core.update_admin_settings.return_value = core.get_admin_settings.return_value
 
     # context_manager（历史消息 + 重命名）
     core.context_manager = MagicMock()
@@ -131,7 +151,50 @@ def mock_core():
         }
     ]
     core.context_manager.db = MagicMock()
+    core.context_manager.db.get_session.return_value = {
+        "session_id": "sess-001",
+        "title": "测试会话",
+        "created_at": "2026-03-22T10:00:00",
+        "updated_at": "2026-03-22T10:00:00",
+        "file_path": None,
+        "context_summary": None,
+        "metadata": {},
+        "is_active": True,
+        "user_id": "user-001",
+    }
     core.context_manager.db.update_session.return_value = True
+    core.context_manager.db.list_kb_documents.return_value = {
+        "documents": [
+            {
+                "id": "kb-doc-001",
+                "filename": "员工请假制度.md",
+                "display_name": "员工请假制度",
+                "collection_type": "enterprise",
+                "category": "制度",
+                "tags": ["人事"],
+                "status": "ready",
+                "chunk_count": 6,
+                "uploaded_by": "user-001",
+                "created_at": "2026-03-24T12:00:00",
+                "updated_at": "2026-03-24T12:00:00",
+                "size_bytes": 2048,
+            }
+        ],
+        "total_documents": 1,
+        "total_chunks": 42,
+        "offset": 0,
+        "limit": 20,
+        "has_more": False,
+    }
+    core.context_manager.db.get_kb_categories.return_value = ["制度"]
+    core.context_manager.db.get_kb_document_by_filename.return_value = {
+        "id": "kb-doc-001",
+        "filename": "员工请假制度.md",
+        "display_name": "员工请假制度",
+        "collection_type": "enterprise",
+        "uploaded_by": "user-001",
+    }
+    core.context_manager.db.delete_kb_document.return_value = True
 
     # 文件上传
     core.set_uploaded_file.return_value = None
@@ -184,7 +247,19 @@ def mock_core():
 @pytest.fixture
 def client(mock_core):
     """TestClient，已注入 mock_core，隔离所有外部依赖。"""
+    fake_user = {
+        "id": "user-001",
+        "email": "ann@example.com",
+        "display_name": "Ann",
+        "is_active": True,
+        "is_admin": True,
+        "auth_provider": "local",
+        "created_at": "2026-03-22T09:00:00",
+        "last_login_at": None,
+    }
     app.dependency_overrides[get_opsmind_core] = lambda: mock_core
+    app.dependency_overrides[get_current_user] = lambda: fake_user
+    app.dependency_overrides[get_current_admin_user] = lambda: fake_user
     with TestClient(app) as c:
         yield c
     app.dependency_overrides.clear()

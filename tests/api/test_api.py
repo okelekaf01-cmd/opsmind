@@ -67,7 +67,7 @@ def test_status_default_session(client, mock_core):
     resp = client.get("/api/status")
     assert resp.status_code == 200
     assert resp.json()["session_id"] == "sess-001"
-    mock_core.get_status.assert_called_once_with(session_id=None)
+    mock_core.get_status.assert_called_once_with(session_id=None, user_id="user-001")
 
 
 def test_status_specific_session(client, mock_core):
@@ -87,7 +87,7 @@ def test_status_specific_session(client, mock_core):
     assert body["session_id"] == "sess-002"
     assert body["has_file"] is True
     assert body["message_count"] == 3
-    mock_core.get_status.assert_called_once_with(session_id="sess-002")
+    mock_core.get_status.assert_called_once_with(session_id="sess-002", user_id="user-001")
 
 
 def test_status_session_not_found(client, mock_core):
@@ -104,13 +104,13 @@ def test_create_session(client, mock_core):
     body = resp.json()
     assert body["session_id"] == "sess-new"
     assert body["name"] == "pytest会话"
-    mock_core.create_session.assert_called_once_with("pytest会话")
+    mock_core.create_session.assert_called_once_with("pytest会话", user_id="user-001")
 
 
 def test_create_session_default_name(client, mock_core):
     resp = client.post("/api/sessions", json={})
     assert resp.status_code == 200
-    mock_core.create_session.assert_called_once_with("新对话")
+    mock_core.create_session.assert_called_once_with("新对话", user_id="user-001")
 
 
 def test_list_sessions(client):
@@ -130,7 +130,7 @@ def test_rename_session(client, mock_core):
     assert resp.status_code == 200
     assert resp.json()["success"] is True
     mock_core.context_manager.db.update_session.assert_called_once_with(
-        "sess-001", title="新名称"
+        "sess-001", user_id="user-001", title="新名称"
     )
 
 
@@ -262,7 +262,7 @@ def test_get_messages_exposes_db_query_export_field(client, mock_core):
 
 
 def test_get_messages_session_not_found(client, mock_core):
-    mock_core.context_manager.get_messages.return_value = None
+    mock_core.context_manager.db.get_session.return_value = None
     resp = client.get("/api/sessions/no-such-id/messages")
     assert resp.status_code == 404
 
@@ -271,7 +271,7 @@ def test_clear_session_messages(client, mock_core):
     resp = client.delete("/api/sessions/sess-001/messages")
     assert resp.status_code == 200
     assert resp.json()["success"] is True
-    mock_core.clear_session.assert_called_once_with("sess-001")
+    mock_core.clear_session.assert_called_once_with("sess-001", user_id="user-001")
 
 
 def test_clear_session_messages_not_found(client, mock_core):
@@ -285,7 +285,7 @@ def test_get_db_connection_returns_null_when_not_configured(client, mock_core):
     resp = client.get("/api/sessions/sess-001/db-connection")
     assert resp.status_code == 200
     assert resp.json() is None
-    mock_core.get_db_connection_info.assert_called_once_with("sess-001")
+    mock_core.get_db_connection_info.assert_called_once_with("sess-001", user_id="user-001")
 
 
 def test_set_db_connection(client, mock_core):
@@ -308,14 +308,14 @@ def test_remove_db_connection(client, mock_core):
     resp = client.delete("/api/sessions/sess-001/db-connection")
     assert resp.status_code == 200
     assert resp.json()["success"] is True
-    mock_core.remove_db_connection.assert_called_once_with("sess-001")
+    mock_core.remove_db_connection.assert_called_once_with("sess-001", user_id="user-001")
 
 
 def test_test_saved_db_connection(client, mock_core):
     resp = client.post("/api/sessions/sess-001/db-connection/test", json=None)
     assert resp.status_code == 200
     assert resp.json()["success"] is True
-    mock_core.test_session_db_connection.assert_called_once_with("sess-001")
+    mock_core.test_session_db_connection.assert_called_once_with("sess-001", user_id="user-001")
 
 
 def test_test_unsaved_db_connection(client, mock_core):
@@ -524,7 +524,7 @@ def test_chat_stream_error_on_exception(client, mock_core):
 def test_chat_stream_error_on_timeout(client, mock_core, monkeypatch):
     monkeypatch.setattr(chat_router, "API_REQUEST_TIMEOUT_SECONDS", 0.01)
 
-    def slow_side_effect(query, session_id, status_callback):
+    def slow_side_effect(query, session_id, status_callback, user_id=None):
         time.sleep(0.05)
         return {
             "status": "success",
@@ -552,7 +552,7 @@ def test_chat_stream_error_on_timeout(client, mock_core, monkeypatch):
 
 
 def test_chat_stream_emits_status_and_tool_progress(client, mock_core):
-    def side_effect(query, session_id, status_callback):
+    def side_effect(query, session_id, status_callback, user_id=None):
         status_callback("status", {"message": "正在读取数据结构..."})
         status_callback("tool", {"name": "get_data_info", "status": "running"})
         status_callback("tool", {"name": "get_data_info", "status": "done"})
@@ -593,7 +593,7 @@ def test_chat_stream_emits_status_and_tool_progress(client, mock_core):
 
 
 def test_chat_stream_emits_preprocessing_issues_event(client, mock_core):
-    def side_effect(query, session_id, status_callback):
+    def side_effect(query, session_id, status_callback, user_id=None):
         status_callback("status", {"message": "正在检查数据格式..."})
         status_callback("tool", {"name": "preprocess_data", "status": "running"})
         status_callback(
@@ -665,7 +665,7 @@ def test_chat_stream_emits_preprocessing_issues_event(client, mock_core):
 
 
 def test_chat_stream_emits_agent_trace_event(client, mock_core):
-    def side_effect(query, session_id, status_callback):
+    def side_effect(query, session_id, status_callback, user_id=None):
         status_callback("status", {"message": "正在思考..."})
         status_callback(
             "agent_trace",
@@ -726,7 +726,7 @@ def test_chat_stream_emits_response_blocks_event(client, mock_core):
         },
     ]
 
-    def side_effect(query, session_id, status_callback):
+    def side_effect(query, session_id, status_callback, user_id=None):
         status_callback("status", {"message": "正在组织结构化回答..."})
         return {
             "status": "success",
@@ -761,7 +761,7 @@ def test_chat_stream_emits_response_blocks_event(client, mock_core):
 
 
 def test_chat_stream_emits_db_query_export_event(client, mock_core):
-    def side_effect(query, session_id, status_callback):
+    def side_effect(query, session_id, status_callback, user_id=None):
         status_callback("status", {"message": "正在执行数据库查询..."})
         return {
             "status": "success",
@@ -803,7 +803,7 @@ def test_chat_stream_emits_db_query_export_event(client, mock_core):
 
 
 def test_chat_stream_skips_token_replay_when_response_already_streamed(client, mock_core):
-    def side_effect(query, session_id, status_callback):
+    def side_effect(query, session_id, status_callback, user_id=None):
         status_callback("intent", {"primary": "RAG", "logic": None, "domain": None})
         status_callback("token", {"content": "测"})
         status_callback("token", {"content": "试"})

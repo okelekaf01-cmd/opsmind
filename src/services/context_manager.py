@@ -36,6 +36,7 @@ class SessionContext:
     metadata: Dict[str, Any] = field(default_factory=dict)
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
+    user_id: Optional[str] = None
 
 
 class ContextManager:
@@ -51,7 +52,11 @@ class ContextManager:
     
     MAX_CONTEXT_MESSAGES = 20
     MAX_SUMMARY_LENGTH = 2000
-    COMPRESS_THRESHOLD = 15
+    COMPRESS_THRESHOLD = int(os.getenv("CONTEXT_AUTO_COMPRESS_THRESHOLD", "24"))
+    SUMMARY_REFRESH_INTERVAL = int(os.getenv("CONTEXT_SUMMARY_REFRESH_INTERVAL", "8"))
+    RECENT_MESSAGES_WITH_SUMMARY = int(os.getenv("CONTEXT_RECENT_MESSAGES_WITH_SUMMARY", "8"))
+    COMPRESS_SOURCE_WINDOW = int(os.getenv("CONTEXT_COMPRESS_SOURCE_WINDOW", "50"))
+    SUMMARY_META_KEY = "_context_summary_meta"
     
     def __init__(self, db_path: str = "./data/opsmind.db"):
         """
@@ -66,14 +71,59 @@ class ContextManager:
         
         self._init_default_session()
         logger.info("ContextManager 初始化完成")
+
+    def _resolve_context_settings(
+        self,
+        *,
+        session_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        resolved_user_id = user_id
+        if resolved_user_id is None and session_id is not None:
+            session = self.db.get_session(session_id)
+            if session is not None:
+                resolved_user_id = session.get("user_id")
+
+        app_settings = self.db.get_app_settings()
+        settings = {
+            "context_auto_compress_enabled": bool(
+                app_settings.get("context_auto_compress_enabled", True)
+            ),
+            "context_auto_compress_threshold": int(
+                app_settings.get("context_auto_compress_threshold", self.COMPRESS_THRESHOLD)
+            ),
+            "context_summary_refresh_interval": int(
+                app_settings.get("context_summary_refresh_interval", self.SUMMARY_REFRESH_INTERVAL)
+            ),
+            "recent_messages_with_summary": int(
+                app_settings.get("recent_messages_with_summary", self.RECENT_MESSAGES_WITH_SUMMARY)
+            ),
+        }
+
+        if resolved_user_id:
+            user_preferences = self.db.get_user_preferences(str(resolved_user_id))
+            for key in (
+                "context_auto_compress_enabled",
+                "context_auto_compress_threshold",
+                "context_summary_refresh_interval",
+                "recent_messages_with_summary",
+            ):
+                if key in user_preferences and user_preferences[key] is not None:
+                    settings[key] = user_preferences[key]
+
+        settings["context_auto_compress_enabled"] = bool(settings["context_auto_compress_enabled"])
+        settings["context_auto_compress_threshold"] = max(8, int(settings["context_auto_compress_threshold"]))
+        settings["context_summary_refresh_interval"] = max(1, int(settings["context_summary_refresh_interval"]))
+        settings["recent_messages_with_summary"] = max(1, int(settings["recent_messages_with_summary"]))
+        return settings
     
-    def _init_default_session(self):
+    def _init_default_session(self, user_id: Optional[str] = None):
         """初始化默认会话"""
-        sessions = self.db.list_sessions(limit=1)
+        sessions = self.db.list_sessions(limit=1, user_id=user_id)
         if sessions:
             self._current_session_id = sessions[0]["session_id"]
         else:
-            self._current_session_id = self.db.create_session("默认会话")
+            self._current_session_id = self.db.create_session("默认会话", user_id=user_id)
         logger.info(f"当前会话: {self._current_session_id}")
     
     @property
@@ -83,7 +133,7 @@ class ContextManager:
             self._init_default_session()
         return self._current_session_id
     
-    def create_session(self, title: str = None) -> str:
+    def create_session(self, title: str = None, user_id: Optional[str] = None) -> str:
         """
         创建新会话
         
@@ -93,13 +143,13 @@ class ContextManager:
         Returns:
             新会话的ID
         """
-        session_id = self.db.create_session(title)
+        session_id = self.db.create_session(title, user_id=user_id)
         self._current_session_id = session_id
         self._session_cache.pop(session_id, None)
         logger.info(f"创建会话: {session_id}")
         return session_id
     
-    def switch_session(self, session_id: str) -> bool:
+    def switch_session(self, session_id: str, user_id: Optional[str] = None) -> bool:
         """
         切换到指定会话
         
@@ -109,7 +159,7 @@ class ContextManager:
         Returns:
             是否切换成功
         """
-        session = self.db.get_session(session_id)
+        session = self.db.get_session(session_id, user_id=user_id)
         if session is None:
             logger.warning(f"会话不存在: {session_id}")
             return False
@@ -128,7 +178,7 @@ class ContextManager:
         """
         return self.get_session_context(self.current_session_id)
     
-    def get_session_context(self, session_id: str) -> SessionContext:
+    def get_session_context(self, session_id: str, user_id: Optional[str] = None) -> SessionContext:
         """
         获取指定会话的完整上下文
         
@@ -141,7 +191,7 @@ class ContextManager:
         if session_id in self._session_cache:
             return self._session_cache[session_id]
         
-        session_info = self.db.get_session(session_id)
+        session_info = self.db.get_session(session_id, user_id=user_id)
         if session_info is None:
             raise ValueError(f"会话不存在: {session_id}")
         
@@ -161,13 +211,14 @@ class ContextManager:
             context_summary=session_info.get("context_summary"),
             metadata=session_info.get("metadata", {}),
             created_at=session_info.get("created_at"),
-            updated_at=session_info.get("updated_at")
+            updated_at=session_info.get("updated_at"),
+            user_id=session_info.get("user_id"),
         )
         
         self._session_cache[session_id] = context
         return context
     
-    def list_sessions(self, limit: int = 50) -> List[Dict]:
+    def list_sessions(self, limit: int = 50, user_id: Optional[str] = None) -> List[Dict]:
         """
         获取会话列表
         
@@ -177,9 +228,9 @@ class ContextManager:
         Returns:
             会话列表
         """
-        return self.db.list_sessions(limit)
+        return self.db.list_sessions(limit, user_id=user_id)
     
-    def delete_session(self, session_id: str) -> bool:
+    def delete_session(self, session_id: str, user_id: Optional[str] = None) -> bool:
         """
         删除会话
         
@@ -190,22 +241,22 @@ class ContextManager:
             是否删除成功
         """
         if session_id == self._current_session_id:
-            sessions = self.db.list_sessions()
+            sessions = self.db.list_sessions(user_id=user_id)
             if len(sessions) <= 1:
-                self.db.create_session("新会话")
+                self.db.create_session("新会话", user_id=user_id)
         
-        result = self.db.delete_session(session_id)
+        result = self.db.delete_session(session_id, user_id=user_id)
         self._session_cache.pop(session_id, None)
         
         if session_id == self._current_session_id:
-            sessions = self.db.list_sessions(limit=1)
+            sessions = self.db.list_sessions(limit=1, user_id=user_id)
             if sessions:
                 self._current_session_id = sessions[0]["session_id"]
         
         logger.info(f"删除会话: {session_id}")
         return result
     
-    def rename_session(self, session_id: str, title: str) -> bool:
+    def rename_session(self, session_id: str, title: str, user_id: Optional[str] = None) -> bool:
         """
         重命名会话
         
@@ -216,7 +267,7 @@ class ContextManager:
         Returns:
             是否成功
         """
-        result = self.db.update_session(session_id, title=title)
+        result = self.db.update_session(session_id, user_id=user_id, title=title)
         self._session_cache.pop(session_id, None)
         return result
     
@@ -270,7 +321,7 @@ class ContextManager:
             session_id = self.current_session_id
         return self.db.get_messages(session_id)
     
-    def clear_session(self, session_id: str = None) -> bool:
+    def clear_session(self, session_id: str = None, user_id: Optional[str] = None) -> bool:
         """
         清空会话消息
         
@@ -283,15 +334,22 @@ class ContextManager:
         if session_id is None:
             session_id = self.current_session_id
 
-        if self.db.get_session(session_id) is None:
+        if self.db.get_session(session_id, user_id=user_id) is None:
             logger.warning(f"会话不存在，无法清空消息: {session_id}")
             return False
         
-        result = self.db.clear_session_messages(session_id)
+        result = self.db.clear_session_messages(session_id, user_id=user_id)
+        if result:
+            session = self.db.get_session(session_id, user_id=user_id)
+            if session is not None:
+                metadata = dict(session.get("metadata") or {})
+                if self.SUMMARY_META_KEY in metadata:
+                    metadata.pop(self.SUMMARY_META_KEY, None)
+                    self.db.update_session(session_id, user_id=user_id, metadata=metadata)
         self._session_cache.pop(session_id, None)
         return result
     
-    def set_session_file(self, session_id: str, file_path: str) -> bool:
+    def set_session_file(self, session_id: str, file_path: str, user_id: Optional[str] = None) -> bool:
         """
         关联文件到会话
         
@@ -302,12 +360,12 @@ class ContextManager:
         Returns:
             是否成功
         """
-        result = self.db.update_session(session_id, file_path=file_path)
+        result = self.db.update_session(session_id, user_id=user_id, file_path=file_path)
         self._session_cache.pop(session_id, None)
         logger.info(f"会话 {session_id} 关联文件: {file_path}")
         return result
     
-    def get_session_file(self, session_id: str = None) -> Optional[str]:
+    def get_session_file(self, session_id: str = None, user_id: Optional[str] = None) -> Optional[str]:
         """
         获取会话关联的文件
         
@@ -320,13 +378,34 @@ class ContextManager:
         if session_id is None:
             session_id = self.current_session_id
         
-        session = self.db.get_session(session_id)
+        session = self.db.get_session(session_id, user_id=user_id)
         if session:
             return session.get("file_path")
         return None
     
-    def build_context_for_llm(self, session_id: str = None, 
-                               max_messages: int = None) -> List[Dict]:
+    def build_context_summary_message(
+        self,
+        session_id: str = None,
+        user_id: Optional[str] = None,
+    ) -> Optional[Dict[str, str]]:
+        if session_id is None:
+            session_id = self.current_session_id
+
+        context = self.get_session_context(session_id, user_id=user_id)
+        settings = self._resolve_context_settings(session_id=session_id, user_id=user_id)
+        if not settings["context_auto_compress_enabled"]:
+            return None
+        if not context.context_summary:
+            return None
+
+        return {
+            "role": "system",
+            "content": f"之前的对话摘要：{context.context_summary}",
+        }
+
+    def build_context_for_llm(self, session_id: str = None,
+                               max_messages: int = None,
+                               user_id: Optional[str] = None) -> List[Dict]:
         """
         构建 LLM 上下文消息
         
@@ -344,19 +423,22 @@ class ContextManager:
         if max_messages is None:
             max_messages = self.MAX_CONTEXT_MESSAGES
         
-        context = self.get_session_context(session_id)
+        context = self.get_session_context(session_id, user_id=user_id)
+        settings = self._resolve_context_settings(session_id=session_id, user_id=user_id)
         
         llm_messages = []
         
-        if context.context_summary:
-            llm_messages.append({
-                "role": "system",
-                "content": f"之前的对话摘要：{context.context_summary}"
-            })
+        summary_message = self.build_context_summary_message(session_id, user_id=user_id)
+        if summary_message:
+            llm_messages.append(summary_message)
+
+        recent_limit = max_messages
+        if context.context_summary and settings["context_auto_compress_enabled"]:
+            recent_limit = min(max_messages, int(settings["recent_messages_with_summary"]))
         
         recent_messages = self.db.get_recent_messages(
             session_id, 
-            limit=max_messages
+            limit=recent_limit
         )
         
         for msg in recent_messages:
@@ -383,18 +465,20 @@ class ContextManager:
         """
         if session_id is None:
             session_id = self.current_session_id
-        
+
         context = self.get_session_context(session_id)
+        settings = self._resolve_context_settings(session_id=session_id)
         
         context_hints = []
         
-        if context.intent_history:
-            recent_intents = context.intent_history[-3:]
-            if recent_intents:
-                context_hints.append(f"最近对话类型: {', '.join(recent_intents)}")
-        
         if context.uploaded_file:
             context_hints.append(f"已上传数据文件")
+
+        if settings["context_auto_compress_enabled"] and context.context_summary:
+            summary_preview = context.context_summary[:120].strip()
+            if len(context.context_summary) > 120:
+                summary_preview += "..."
+            context_hints.append(f"之前对话摘要: {summary_preview}")
         
         if context_hints:
             enhanced = f"[上下文: {'; '.join(context_hints)}] {query}"
@@ -402,7 +486,44 @@ class ContextManager:
         
         return query
     
-    def compress_context(self, session_id: str = None) -> str:
+    def should_auto_compress(self, session_id: str = None, user_id: Optional[str] = None) -> bool:
+        if session_id is None:
+            session_id = self.current_session_id
+
+        session = self.db.get_session(session_id, user_id=user_id)
+        if session is None:
+            return False
+
+        total_messages = self.db.get_message_count(session_id)
+        settings = self._resolve_context_settings(session_id=session_id, user_id=user_id)
+        if not settings["context_auto_compress_enabled"]:
+            return False
+
+        if total_messages < int(settings["context_auto_compress_threshold"]):
+            return False
+
+        summary_meta = dict(((session.get("metadata") or {}).get(self.SUMMARY_META_KEY)) or {})
+        if not session.get("context_summary"):
+            return True
+
+        try:
+            summarized_count = int(summary_meta.get("message_count") or 0)
+        except (TypeError, ValueError):
+            summarized_count = 0
+
+        return total_messages - summarized_count >= int(settings["context_summary_refresh_interval"])
+
+    def maybe_auto_compress_context(
+        self,
+        session_id: str = None,
+        user_id: Optional[str] = None,
+        force: bool = False,
+    ) -> Optional[str]:
+        if force or self.should_auto_compress(session_id, user_id=user_id):
+            return self.compress_context(session_id, user_id=user_id, force=force)
+        return None
+
+    def compress_context(self, session_id: str = None, user_id: Optional[str] = None, force: bool = False) -> str:
         """
         压缩会话上下文
         
@@ -417,21 +538,53 @@ class ContextManager:
         if session_id is None:
             session_id = self.current_session_id
         
-        messages = self.db.get_recent_messages(session_id, limit=50)
-        
-        if len(messages) < self.COMPRESS_THRESHOLD:
+        session = self.db.get_session(session_id, user_id=user_id)
+        if session is None:
+            logger.warning(f"会话不存在，无法压缩上下文: {session_id}")
+            return None
+
+        total_messages = self.db.get_message_count(session_id)
+        messages = self.db.get_recent_messages(session_id, limit=self.COMPRESS_SOURCE_WINDOW)
+
+        settings = self._resolve_context_settings(session_id=session_id, user_id=user_id)
+        if not settings["context_auto_compress_enabled"]:
+            return None
+
+        if not force and total_messages < int(settings["context_auto_compress_threshold"]):
             logger.debug("消息数量不足，无需压缩")
             return None
-        
-        conversation_text = "\n".join([
-            f"{msg['role']}: {msg['content']}" 
-            for msg in messages
-        ])
+
+        if not messages:
+            return None
+
+        conversation_parts: List[str] = []
+        existing_summary = session.get("context_summary")
+        if existing_summary:
+            conversation_parts.append(f"已有对话摘要：\n{existing_summary}")
+
+        conversation_parts.append(
+            "最近消息：\n" + "\n".join([
+                f"{msg['role']}: {msg['content']}"
+                for msg in messages
+            ])
+        )
+        conversation_text = "\n\n".join(conversation_parts)
         
         summary = self._generate_summary(conversation_text)
         
         if summary:
-            self.db.update_context_summary(session_id, summary)
+            metadata = dict(session.get("metadata") or {})
+            metadata[self.SUMMARY_META_KEY] = {
+                "message_count": total_messages,
+                "updated_at": datetime.now().isoformat(),
+                "recent_window": len(messages),
+            }
+            self.db.update_session(
+                session_id,
+                user_id=user_id,
+                context_summary=summary,
+                metadata=metadata,
+            )
             self._session_cache.pop(session_id, None)
             logger.info(f"会话 {session_id} 上下文已压缩")
         

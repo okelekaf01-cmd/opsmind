@@ -24,6 +24,7 @@ import type {
   ToolCall,
 } from '@/types'
 import { resolveApiUrl } from '@/lib/api'
+import { getToken } from '@/lib/auth'
 
 // ── 事件类型 ──────────────────────────────────────────────────
 
@@ -59,7 +60,10 @@ export function useSSE() {
   ): void => {
     fetchEventSource(resolveApiUrl('/api/chat/stream'), {
       method:  'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
+      },
       body:    JSON.stringify({ session_id: sessionId, query }),
       signal,
 

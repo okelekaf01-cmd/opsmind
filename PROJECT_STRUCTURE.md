@@ -71,16 +71,20 @@ FastAPI 适配层。
   - API 请求/响应模型
 - `routers/sessions.py`
   - 会话、消息、文件解绑、预处理修复、表格配置
+- `routers/auth.py`
+  - 登录、当前用户、资料修改、密码修改
 - `routers/chat.py`
   - SSE 流式对话接口
 - `routers/files.py`
   - 数据文件上传、文件信息恢复、图表静态资源访问
 - `routers/knowledge.py`
-  - 企业知识库文档上传、分页列表、删除
+  - 企业知识库文档上传、列表筛选、元数据更新、分块查看、删除
+- `routers/reports.py`
+  - 报告预览、Markdown/PDF 导出、HTML 渲染
 - `routers/db_connections.py`
   - 会话级数据库连接配置与测试
 - `routers/settings.py`
-  - 当前仅提供图表导出路径设置
+  - 工作台设置、管理设置，以及图表路径兼容接口
 - `routers/status.py`
   - 返回工作流状态、当前意图、消息数、文件状态
 
@@ -112,8 +116,6 @@ FastAPI 适配层。
 - `db_engine.py`
   - 会话级数据库直连
   - schema 获取、只读 SQL 执行、结果导出
-- `knowledge_engine.py`
-  - 历史 `MaxKB` 兼容实现，已不是当前主线
 
 ### `src/`
 
@@ -151,24 +153,32 @@ frontend/
 - `layout.tsx`
   - 根布局、主题初始化、全局 Provider
 - `page.tsx`
-  - 根路由，重定向到 `/chat`
+  - 根路由，负责登录态校验与默认首页跳转
+- `login/page.tsx`
+  - 邮箱密码登录页
 - `chat/layout.tsx`
   - 聊天工作台整体布局
   - 负责响应式侧边栏和移动端提示
 - `chat/page.tsx`
-  - 当前唯一业务主页面
+  - 核心聊天页面
   - 串联状态栏、工作区面板、聊天区、输入区
+- `data-sources/page.tsx`
+  - 数据文件与数据库连接管理页
+- `knowledge/page.tsx`
+  - 知识库文档管理页
+- `settings/page.tsx`
+  - 个人设置、工作台设置、管理设置
 
 ### `frontend/components/`
 
 - `sidebar/Sidebar.tsx`
-  - 会话列表与数据库连接入口
+  - 统一侧边导航与会话列表
 - `sidebar/DBConnectionPanel.tsx`
   - 会话级数据库连接配置 UI
 - `sidebar/KnowledgeUploadZone.tsx`
-  - 企业知识库文档管理第一版
+  - 保留的知识库管理原型组件，当前主路径已迁到独立知识库页面
 - `chat/WorkspaceToolbar.tsx`
-  - 知识库、工具、状态三个工作区面板
+  - 报告导出按钮，以及工具/状态工作区面板
 - `chat/ChatPanel.tsx`
   - 消息列表与流式消息渲染
 - `chat/MessageInput.tsx`
@@ -276,7 +286,6 @@ tests/
 
 - `src/main.py` 的 Streamlit 界面
 - `run.sh` / `run.bat`
-- `services/knowledge_engine.py` 中的 `MaxKBEngine`
 - 一些未完全清理的前端过渡组件
 
 ## 现阶段最重要的后续方向
