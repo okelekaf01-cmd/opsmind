@@ -23,6 +23,7 @@ import numpy as np
 import pandas as pd
 from jsonschema import ValidationError, validate
 from src.utils.llm_timeouts import LLM_TIMEOUT_SECONDS, extract_json_text
+from src.utils.model_config import ModelRole, get_model, get_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -1100,7 +1101,7 @@ class DataPreprocessor:
 
         try:
             response = self.client.chat.completions.create(
-                model="deepseek-reasoner",
+                model=get_model(ModelRole.STRUCT_JSON),
                 messages=[
                     {
                         "role": "system",
@@ -1109,7 +1110,7 @@ class DataPreprocessor:
                     {"role": "user", "content": prompt},
                 ],
                 temperature=0.2,
-                timeout=LLM_TIMEOUT_SECONDS,
+                timeout=get_timeout(ModelRole.STRUCT_JSON),
                 max_tokens=800,
             )
             raw = extract_json_text(response.choices[0].message.content.strip())
@@ -1423,7 +1424,7 @@ class DataPreprocessor:
                     for issue in issues
                 ]
                 response = self.client.chat.completions.create(
-                    model="deepseek-reasoner",
+                    model=get_model(ModelRole.STRUCT_JSON),
                     messages=[
                         {
                             "role": "system",
@@ -1449,7 +1450,7 @@ class DataPreprocessor:
                         },
                     ],
                     temperature=0.1,
-                    timeout=LLM_TIMEOUT_SECONDS,
+                    timeout=get_timeout(ModelRole.STRUCT_JSON),
                     max_tokens=700,
                 )
                 raw = extract_json_text((response.choices[0].message.content or "").strip())
@@ -1543,7 +1544,7 @@ class DataPreprocessor:
 
         try:
             response = self.client.chat.completions.create(
-                model="deepseek-reasoner",
+                model=get_model(ModelRole.STRUCT_JSON),
                 messages=[
                     {
                         "role": "system",
@@ -1562,7 +1563,7 @@ class DataPreprocessor:
                     {"role": "user", "content": json.dumps(payload, ensure_ascii=False, default=str)},
                 ],
                 temperature=0.1,
-                timeout=LLM_TIMEOUT_SECONDS,
+                timeout=get_timeout(ModelRole.STRUCT_JSON),
                 max_tokens=320,
             )
             raw = extract_json_text((response.choices[0].message.content or "").strip())

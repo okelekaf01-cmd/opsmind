@@ -24,6 +24,7 @@ import seaborn as sns
 from openai import OpenAI
 from dotenv import load_dotenv
 from src.utils.llm_timeouts import LLM_TIMEOUT_SECONDS, extract_json_text
+from src.utils.model_config import ModelRole, get_model, get_timeout
 
 from .chart_recommender import ChartRecommender
 from .interactive_charts import InteractiveChartGenerator
@@ -438,7 +439,7 @@ class DataAnalysisEngine:
 }}"""
             
             response = self.client.chat.completions.create(
-                model="deepseek-reasoner",
+                model=get_model(ModelRole.STRUCT_JSON),
                 messages=[
                     {
                         "role": "system",
@@ -450,7 +451,7 @@ class DataAnalysisEngine:
                     }
                 ],
                 temperature=0.3,
-                timeout=LLM_TIMEOUT_SECONDS,
+                timeout=get_timeout(ModelRole.STRUCT_JSON),
                 max_tokens=300
             )
             
@@ -681,14 +682,14 @@ class DataAnalysisEngine:
         raw_output: Dict[str, Any] = {}
         try:
             response = self.client.chat.completions.create(
-                model="deepseek-reasoner",
+                model=get_model(ModelRole.STRUCT_JSON),
                 messages=[
                     {"role": "system",
                      "content": "你是数据可视化配置专家，根据数据详情和字段规范输出精确的列映射 JSON，不输出其他内容。"},
                     {"role": "user", "content": prompt}
                 ],
                 temperature=0.05,
-                timeout=LLM_TIMEOUT_SECONDS,
+                timeout=get_timeout(ModelRole.STRUCT_JSON),
                 max_tokens=2000,
             )
             result_text = response.choices[0].message.content or ""
@@ -888,13 +889,13 @@ class DataAnalysisEngine:
 }}"""
             try:
                 retry_resp = self.client.chat.completions.create(
-                    model="deepseek-reasoner",
+                    model=get_model(ModelRole.STRUCT_JSON),
                     messages=[
                         {"role": "system", "content": "你是数据可视化配置专家，只返回JSON，不返回其他内容。"},
                         {"role": "user", "content": retry_prompt},
                     ],
                     temperature=0,
-                    timeout=LLM_TIMEOUT_SECONDS,
+                    timeout=get_timeout(ModelRole.STRUCT_JSON),
                     max_tokens=800,
                 )
                 retry_text = retry_resp.choices[0].message.content or ""
@@ -1137,7 +1138,7 @@ class DataAnalysisEngine:
 只返回 JSON，不要其他内容。"""
             
             response = self.client.chat.completions.create(
-                model="deepseek-reasoner",
+                model=get_model(ModelRole.STRUCT_JSON),
                 messages=[
                     {
                         "role": "system",
@@ -1149,7 +1150,7 @@ class DataAnalysisEngine:
                     }
                 ],
                 temperature=0.3,
-                timeout=LLM_TIMEOUT_SECONDS,
+                timeout=get_timeout(ModelRole.STRUCT_JSON),
                 max_tokens=500
             )
             
@@ -1276,14 +1277,14 @@ class DataAnalysisEngine:
         raw_output: Dict[str, Any] = {}
         try:
             response = self.client.chat.completions.create(
-                model="deepseek-reasoner",
+                model=get_model(ModelRole.STRUCT_JSON),
                 messages=[
                     {"role": "system",
                      "content": "你是数据分析配置专家，根据数据详情和字段规范输出精确的列映射 JSON，不输出其他内容。"},
                     {"role": "user", "content": prompt}
                 ],
                 temperature=0.05,
-                timeout=LLM_TIMEOUT_SECONDS,
+                timeout=get_timeout(ModelRole.STRUCT_JSON),
                 max_tokens=2000,
             )
             result_text = response.choices[0].message.content or ""
@@ -3183,7 +3184,7 @@ class DataAnalysisEngine:
 """
 
             response = self.client.chat.completions.create(
-                model="deepseek-reasoner",
+                model=get_model(ModelRole.INSIGHT),
                 messages=[
                     {
                         "role": "system",
@@ -3195,7 +3196,7 @@ class DataAnalysisEngine:
                     {"role": "user", "content": analysis_prompt},
                 ],
                 temperature=0.7,
-                timeout=LLM_TIMEOUT_SECONDS,
+                timeout=get_timeout(ModelRole.INSIGHT),
                 max_tokens=2000,
             )
 
@@ -3572,7 +3573,7 @@ class DataAnalysisEngine:
                     heading="业务规则与口径上下文",
                 )
                 response = self.client.chat.completions.create(
-                    model="deepseek-reasoner",
+                    model=get_model(ModelRole.INSIGHT),
                     messages=[
                         {"role": "system", "content": "你是一个专业的数据分析师，能够深入分析数据并提供有价值的见解。"},
                         {"role": "user", "content": (
@@ -3583,7 +3584,7 @@ class DataAnalysisEngine:
                         )},
                     ],
                     temperature=0.7,
-                    timeout=LLM_TIMEOUT_SECONDS,
+                    timeout=get_timeout(ModelRole.INSIGHT),
                     max_tokens=2000,
                 )
                 result_text = response.choices[0].message.content
@@ -3756,7 +3757,7 @@ class DataAnalysisEngine:
             
             # 调用 DeepSeek API
             response = self.client.chat.completions.create(
-                model="deepseek-reasoner",
+                model=get_model(ModelRole.SYNTHESIS),
                 messages=[
                     {
                         "role": "system",
@@ -3768,7 +3769,7 @@ class DataAnalysisEngine:
                     }
                 ],
                 temperature=0.7,
-                timeout=LLM_TIMEOUT_SECONDS,
+                timeout=get_timeout(ModelRole.SYNTHESIS),
                 max_tokens=1000
             )
             

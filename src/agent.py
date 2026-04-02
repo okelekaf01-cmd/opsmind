@@ -26,6 +26,7 @@ from src.utils.llm_timeouts import (
     LLM_TIMEOUT_SECONDS,
     MIN_AGENT_FINALIZATION_TIMEOUT_SECONDS,
 )
+from src.utils.model_config import ModelRole, get_model, get_timeout
 from src.utils.chat_assets import (
     build_response_blocks_from_markdown,
     normalize_chart_items,
@@ -262,11 +263,7 @@ class OpsMindAgent:
         self.charts_path = charts_path
         self.max_iterations = max_iterations
 
-        # 混合模型配置：推理模型负责规划决策，快速模型负责最终文案生成
-        # 可通过 .env 覆盖：AGENT_PLAN_MODEL / AGENT_FAST_MODEL
-        self._plan_model: str = os.getenv("AGENT_PLAN_MODEL", "deepseek-reasoner")
-        self._fast_model: str = os.getenv("AGENT_FAST_MODEL", "deepseek-chat")
-
+        # 模型选择由 src/utils/model_config.py 统一管理（可通过 .env 逐角色覆盖）
         self.client: Optional[OpenAI] = None
         self._knowledge_engine_lock = threading.Lock()
         self._data_engine_lock = threading.Lock()
@@ -326,12 +323,10 @@ class OpsMindAgent:
             session_messages: Optional[List[Dict]] = None,
             progress_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None) -> Dict[str, Any]:
         """
-        执行 ReAct 循环，返回最终结果
+        入口分发器：根据请求类型选择最优执行路径。
 
-        Args:
-            query: 用户当前问题
-            file_path: 已上传文件路径（可为 None）
-            session_messages: 会话历史消息
+        - direct_analysis：有文件 + 纯数据查询 → 直接执行三步（无 ReAct 开销）
+        - react：混合/模糊/DB/知识库 → 完整 ReAct 循环兜底
 
         Returns:
             与原 pipeline 兼容的结果字典
@@ -339,12 +334,230 @@ class OpsMindAgent:
         self._last_analysis_result = None
         self._last_db_query_result = None
         self._analysis_memory_snapshot = None
+        started_at = monotonic()
+
+        strategy = self._classify_execution_strategy(query, file_path)
+        logger.info(f"[Agent] 执行策略: {strategy}")
+
+        if strategy == "direct_analysis":
+            return self._run_direct_analysis(
+                query, file_path, session_id,
+                session_metadata, session_messages,
+                progress_callback, started_at,
+            )
+        return self._run_react_loop(
+            query, file_path, session_id,
+            session_metadata, session_messages,
+            progress_callback, started_at,
+        )
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # 执行策略分类
+    # ─────────────────────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _classify_execution_strategy(query: str, file_path: Optional[str]) -> str:
+        """
+        基于上下文信号（规则驱动，无 LLM 开销）选择执行路径：
+
+        direct_analysis — 文件已知 + 纯数据查询
+        react          — 以下任一情况：
+                         · 无文件
+                         · 含知识库关键词（制度/政策/流程/报销等）
+                         · 含数据库/SQL 关键词
+                         · 含对话延续词（"刚才"/"上次"/"换个"）
+        """
+        if not file_path or not os.path.exists(file_path):
+            return "react"
+
+        q = query.lower()
+
+        # 知识库信号
+        _KB = {"请假", "规定", "制度", "政策", "流程", "报销", "考勤", "入职",
+               "合同", "福利", "绩效", "差旅", "保密", "薪资", "奖金", "离职"}
+        if any(kw in q for kw in _KB):
+            return "react"
+
+        # 数据库/SQL 信号
+        _DB = {"sql", "数据库", "数据表", "select", "join", "schema", "表结构", "查库"}
+        if any(kw in q for kw in _DB):
+            return "react"
+
+        # 延续性对话（引用上次结果）→ ReAct 可利用 analysis_memory
+        _CONT = {"刚才", "上次", "之前", "换个", "换成", "改成", "那张", "那个图", "再加"}
+        if any(kw in q for kw in _CONT):
+            return "react"
+
+        return "direct_analysis"
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # 快速路径：直接执行 get_data_info → plan_analysis → execute_analysis
+    # ─────────────────────────────────────────────────────────────────────────
+
+    def _run_direct_analysis(
+        self,
+        query: str,
+        file_path: Optional[str],
+        session_id: Optional[str],
+        session_metadata: Optional[Dict[str, Any]],
+        session_messages: Optional[List[Dict]],
+        progress_callback: Optional[Callable[[str, Dict[str, Any]], None]],
+        started_at: float,
+    ) -> Dict[str, Any]:
+        """
+        快速执行路径，跳过 ReAct 开销。
+        顺序调用三步工具，每步失败时优雅回退到 _run_react_loop。
+
+        预期耗时：30-60s（vs ReAct 路径 120-240s）
+        """
+        session_metadata = dict(session_metadata or {})
+        tool_calls_log: List[Dict] = []
+        agent_trace: List[Dict[str, Any]] = []
+        tools_used: List[str] = []
+        raw_history = (session_messages or [])[-10:]
+        self._analysis_memory_snapshot = self._extract_recent_analysis_memory(raw_history)
+
+        def _fallback(reason: str) -> Dict[str, Any]:
+            logger.warning(f"[Agent] 直接路径回退 ReAct: {reason}")
+            return self._run_react_loop(
+                query, file_path, session_id,
+                session_metadata, session_messages,
+                progress_callback, started_at,
+            )
+
+        # ── 步骤 1：读取数据结构（无 LLM 开销）─────────────────────────────
+        self._record_trace(agent_trace, progress_callback,
+                           "直接分析模式：读取数据文件结构", phase="direct_analysis")
+        self._emit_progress(progress_callback, "status", {"message": "正在读取数据结构..."})
+        self._emit_progress(progress_callback, "tool", {"name": "get_data_info", "status": "running"})
+
+        data_info_str = self._handle_get_data_info(file_path)
+        try:
+            data_info = json.loads(data_info_str)
+        except json.JSONDecodeError:
+            return _fallback("get_data_info 返回非 JSON")
+
+        tool_calls_log.append({"name": "get_data_info", "args": {"file_path": file_path},
+                                "status": "success" if data_info.get("success") else "error"})
+        tools_used.append("get_data_info")
+        self._emit_progress(progress_callback, "tool",
+                             {"name": "get_data_info",
+                              "status": "done" if data_info.get("success") else "error"})
+
+        if not data_info.get("success"):
+            return _fallback(f"get_data_info 失败: {data_info.get('error')}")
+
+        # ── 步骤 2：制定分析计划 ─────────────────────────────────────────────
+        self._record_trace(agent_trace, progress_callback,
+                           "直接分析模式：制定图表和表格分析计划", phase="direct_analysis")
+        self._emit_progress(progress_callback, "status", {"message": "正在制定分析计划..."})
+        self._emit_progress(progress_callback, "tool", {"name": "plan_analysis", "status": "running"})
+
+        plan_str = self._handle_plan_analysis(
+            file_path, query,
+            progress_callback=progress_callback,
+            agent_trace=agent_trace,
+        )
+        try:
+            plan = json.loads(plan_str)
+        except json.JSONDecodeError:
+            return _fallback("plan_analysis 返回非 JSON")
+
+        plan_ok = plan.get("success", False)
+        tool_calls_log.append({"name": "plan_analysis",
+                                "args": {"file_path": file_path, "query": query},
+                                "status": "success" if plan_ok else "error"})
+        tools_used.append("plan_analysis")
+        self._emit_progress(progress_callback, "tool",
+                             {"name": "plan_analysis",
+                              "status": "done" if plan_ok else "error",
+                              **({} if plan_ok else {"errorMsg": plan.get("error", "规划失败")})})
+
+        if not plan_ok:
+            return _fallback(f"plan_analysis 失败: {plan.get('error')}")
+
+        if not plan.get("ok_charts") and not plan.get("ok_tables"):
+            # 没有可渲染内容，交给 ReAct 让模型自行决策
+            return _fallback("无可渲染图表/表格，交由 ReAct 处理")
+
+        # ── 步骤 3：执行分析渲染 ─────────────────────────────────────────────
+        self._record_trace(agent_trace, progress_callback,
+                           "直接分析模式：渲染图表、生成表格与分析洞察", phase="direct_analysis")
+        self._emit_progress(progress_callback, "status", {"message": "正在生成图表和分析洞察..."})
+        self._emit_progress(progress_callback, "tool", {"name": "execute_analysis", "status": "running"})
+
+        exec_str = self._handle_execute_analysis(
+            file_path=file_path,
+            query=query,
+            chart_plan=plan.get("chart_plan", {}),
+            table_plan=plan.get("table_plan", {}),
+            progress_callback=progress_callback,
+            agent_trace=agent_trace,
+        )
+        try:
+            exec_result = json.loads(exec_str)
+        except json.JSONDecodeError:
+            return _fallback("execute_analysis 返回非 JSON")
+
+        exec_ok = exec_result.get("success", False)
+        tool_calls_log.append({"name": "execute_analysis", "args": {},
+                                "status": "success" if exec_ok else "error"})
+        tools_used.append("execute_analysis")
+        self._emit_progress(progress_callback, "tool",
+                             {"name": "execute_analysis",
+                              "status": "done" if exec_ok else "error",
+                              **({} if exec_ok else {"errorMsg": exec_result.get("error", "执行失败")})})
+
+        # ── 步骤 4：取用洞察文本（data_engine 已生成）──────────────────────
+        # _handle_execute_analysis 将完整结果写入 self._last_analysis_result，
+        # 直接取出，避免额外 LLM 调用。
+        final_text = ""
+        if self._last_analysis_result:
+            final_text = self._last_analysis_result.get("response", "")
+
+        if not final_text:
+            # 兜底：用摘要字段拼接
+            parts = []
+            charts = exec_result.get("charts_generated", [])
+            tables = exec_result.get("table_types", [])
+            insight = exec_result.get("insight_summary", "")
+            if charts:
+                parts.append(f"已生成图表：{', '.join(charts)}")
+            if tables:
+                parts.append(f"已生成表格：{', '.join(tables)}")
+            if insight:
+                parts.append(insight)
+            final_text = "\n\n".join(parts) if parts else "分析已完成，请查看上方图表和表格。"
+
+        self._record_trace(agent_trace, progress_callback,
+                           "直接分析模式：分析完成", phase="direct_analysis")
+        self._emit_final_answer_events(final_text, tools_used, progress_callback)
+        return self._build_result(final_text, tools_used, tool_calls_log,
+                                   agent_trace=agent_trace, response_streamed=True)
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # 兜底路径：完整 ReAct 循环
+    # ─────────────────────────────────────────────────────────────────────────
+
+    def _run_react_loop(
+        self,
+        query: str,
+        file_path: Optional[str],
+        session_id: Optional[str],
+        session_metadata: Optional[Dict[str, Any]],
+        session_messages: Optional[List[Dict]],
+        progress_callback: Optional[Callable[[str, Dict[str, Any]], None]],
+        started_at: float,
+    ) -> Dict[str, Any]:
+        """
+        完整 ReAct 工具调用循环。处理复杂/混合/延续性请求。
+        对简单请求而言是备用路径（_run_direct_analysis 失败时的兜底）。
+        """
         tool_calls_log: List[Dict] = []
         agent_trace: List[Dict[str, Any]] = []
         tools_used: List[str] = []
         # 方案 A：重复调用指纹集合，key = (tool_name, sorted_args_json)
         call_fingerprints: set = set()
-        started_at = monotonic()
 
         # ── 构建初始 messages ────────────────────────────────────────────────
         session_metadata = dict(session_metadata or {})
@@ -390,12 +603,12 @@ class OpsMindAgent:
 
             llm_messages = self._prepare_messages_for_llm(messages)
             response = self._get_client().chat.completions.create(
-                model=self._plan_model,
+                model=get_model(ModelRole.PLAN),
                 messages=llm_messages,
                 tools=TOOLS,
                 tool_choice="auto",
                 max_tokens=2000,
-                timeout=min(LLM_TIMEOUT_SECONDS, remaining_budget),
+                timeout=min(get_timeout(ModelRole.PLAN), remaining_budget),
             )
 
             msg = response.choices[0].message
@@ -646,11 +859,11 @@ class OpsMindAgent:
 
         final_messages = self._prepare_messages_for_llm(messages)
         final_response = self._get_client().chat.completions.create(
-            model=self._fast_model,
+            model=get_model(ModelRole.SYNTHESIS),
             messages=final_messages,
             temperature=0.2,
             max_tokens=2000,
-            timeout=min(LLM_TIMEOUT_SECONDS, remaining_budget),
+            timeout=min(get_timeout(ModelRole.SYNTHESIS), remaining_budget),
         )
         final_text = final_response.choices[0].message.content or ""
         self._emit_final_answer_events(
@@ -1520,41 +1733,35 @@ class OpsMindAgent:
             # ── 有文件模式：数据分析专家 ─────────────────────────────────────
             return (
                 base
-                + "【当前模式：数据分析】\n"
+                + "【当前模式：数据分析 + 混合智能】\n"
                 f"已上传文件：{file_path}\n\n"
                 "你拥有以下工具：\n"
-                "1. query_knowledge_base：查询企业知识库（政策/制度/规范/流程）\n"
-                "2. get_data_info：获取数据文件结构信息（列名、缺失率、唯一值数、高基数标记）\n"
+                "1. query_knowledge_base：查询企业知识库（政策/制度/规范/流程/薪资/报销等）\n"
+                "2. get_data_info：获取数据文件结构（列名、类型、缺失率、高基数标记）\n"
                 "3. plan_analysis：制定分析计划（确定图表/表格类型和列映射），不渲染图表\n"
                 "4. execute_analysis：执行分析计划（渲染图表、生成表格、撰写洞察）\n"
-                "5. get_db_schema：读取数据库表结构（如果当前会话已绑定数据库）\n"
-                "6. execute_sql：执行只读 SQL 并把结果注册为当前数据集（如果当前会话已绑定数据库）\n"
+                "5. get_db_schema：读取数据库表结构（当前会话已绑定数据库时可用）\n"
+                "6. execute_sql：执行只读 SQL 并把结果注册为当前数据集\n"
                 + "".join(
                     f"{6 + i + 1}. {s['name']}（Skill）：{s['display_name']} — {s['description'][:40]}\n"
                     for i, s in enumerate(_SKILL_DEFS)
                 )
                 + "\n"
-                "Skill 工具（7-10）是端到端分析快捷方式：一次调用自动完成规划+渲染+洞察，无需手动走三步流程。\n"
-                "当用户明确描述分析目标且与某个 Skill 匹配时，优先调用对应 Skill 工具。\n\n"
-                "数据分析标准流程（必须按顺序）：\n"
-                "  步骤1: get_data_info → 了解数据结构\n"
-                "  步骤2: plan_analysis → 制定图表/表格计划，检查 skip_charts\n"
-                "  步骤3: execute_analysis → 传入 plan_analysis 返回的 chart_plan 和 table_plan\n\n"
+                "Skill 工具是端到端分析快捷方式：一次调用完成规划+渲染+洞察，用户目标明确时优先使用。\n\n"
                 "工作原则：\n"
-                "- 知识类问题 → 调用 query_knowledge_base\n"
-                "- 数据分析问题 → 严格按步骤1→2→3执行\n"
-                "- 方法论/概念类问题 → 直接回答，无需调用工具\n"
-                "- 混合问题 → 知识库查询与数据分析步骤可并行\n"
-                "- 收到所有工具结果后，综合给出完整、专业的回答\n\n"
+                "- 知识类问题（政策/制度/流程）→ 直接调用 query_knowledge_base，无需数据工具\n"
+                "- 方法论/概念类问题 → 直接回答，无需任何工具\n"
+                "- 混合问题（既要知识库又要分析）→ 先 query_knowledge_base，再走数据分析流程\n"
+                "- 延续上次分析（换图/对比/追问）→ 利用已有 chart_plan/table_plan，只调用必要工具\n\n"
+                "数据分析标准流程（按需执行，不必每次从头走）：\n"
+                "  · 首次分析未知数据：get_data_info → plan_analysis → execute_analysis\n"
+                "  · 已知数据结构时：直接 plan_analysis → execute_analysis\n"
+                "  · 微调上次结果时：直接 execute_analysis（复用已有 chart_plan）\n\n"
                 "异常处理规则：\n"
-                "- 若 plan_analysis 返回 skip_charts 非空：\n"
-                "  可直接调用 execute_analysis（跳过的图表不影响其他图表）；\n"
-                "  或在回答中向用户说明哪些图表因数据不满足条件而跳过\n"
-                "- 若 get_data_info 中某列 high_cardinality=true，\n"
-                "  在 plan_analysis 的 query 中注明'该列基数高，bar图加 top_n 限制'\n"
-                "- 若 execute_analysis 返回 failed_charts 非空，说明渲染时出错；\n"
-                "  向用户说明原因，不要重复调用相同参数的工具\n"
-                "- 工具调用失败时，告知用户失败原因，不要重复调用相同参数\n"
+                "- plan_analysis 返回 skip_charts 非空 → 告知用户哪些图跳过，其余正常执行\n"
+                "- get_data_info 中 high_cardinality=true → plan_analysis query 中注明加 top_n 限制\n"
+                "- execute_analysis 返回 failed_charts → 向用户说明原因，不重复相同参数\n"
+                "- 任何工具失败 → 告知原因，不重复相同参数，可换策略或直接给出结论\n"
                 + db_section
             )
 

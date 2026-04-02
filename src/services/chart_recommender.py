@@ -13,6 +13,7 @@ from scipy import stats
 from openai import OpenAI
 from dotenv import load_dotenv
 from src.utils.llm_timeouts import LLM_TIMEOUT_SECONDS, extract_json_text
+from src.utils.model_config import ModelRole, get_model, get_timeout
 
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -1384,13 +1385,13 @@ class ChartRecommender:
             prompt = self._build_inference_prompt(chart_type, features, query)
             
             response = self.client.chat.completions.create(
-                model="deepseek-reasoner",
+                model=get_model(ModelRole.STRUCT_JSON),
                 messages=[
                     {"role": "system", "content": "你是数据可视化专家，能够准确判断图表所需的列映射。"},
                     {"role": "user", "content": prompt}
                 ],
                 temperature=0.3,
-                timeout=LLM_TIMEOUT_SECONDS,
+                timeout=get_timeout(ModelRole.STRUCT_JSON),
                 max_tokens=500
             )
             
@@ -1880,13 +1881,13 @@ class ChartRecommender:
 """
             
             response = self.client.chat.completions.create(
-                model="deepseek-reasoner",
+                model=get_model(ModelRole.STRUCT_JSON),
                 messages=[
                     {"role": "system", "content": "你是数据可视化专家。"},
                     {"role": "user", "content": prompt}
                 ],
                 temperature=0.3,
-                timeout=LLM_TIMEOUT_SECONDS,
+                timeout=get_timeout(ModelRole.STRUCT_JSON),
                 max_tokens=200
             )
             

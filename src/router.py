@@ -22,6 +22,7 @@ from typing import Optional
 from dotenv import load_dotenv
 from openai import OpenAI
 from src.utils.llm_timeouts import LLM_TIMEOUT_SECONDS
+from src.utils.model_config import ModelRole, get_model, get_timeout
 
 load_dotenv()
 logger = logging.getLogger(__name__)
@@ -345,14 +346,14 @@ def classify_query(user_query: str) -> IntentResult:
 
         client = _get_client()
         response = client.chat.completions.create(
-            model="deepseek-chat",
+            model=get_model(ModelRole.ROUTE),
             messages=[
                 {"role": "system", "content": _SYSTEM_PROMPT},
                 {"role": "user", "content": user_query},
             ],
             temperature=0.1,
             max_tokens=60,
-            timeout=LLM_TIMEOUT_SECONDS,
+            timeout=get_timeout(ModelRole.ROUTE),
         )
 
         raw = response.choices[0].message.content.strip()

@@ -17,6 +17,7 @@ if project_root not in sys.path:
 
 from src.utils.database import ChatDatabase
 from src.config import Config
+from src.utils.model_config import ModelRole, get_model
 from src.utils.llm_timeouts import LLM_TIMEOUT_SECONDS
 
 load_dotenv()
@@ -616,7 +617,7 @@ class ContextManager:
             )
             
             response = client.chat.completions.create(
-                model="deepseek-chat",
+                model=get_model(ModelRole.SYNTHESIS),
                 messages=[
                     {
                         "role": "system",
