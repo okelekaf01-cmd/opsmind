@@ -28,7 +28,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from src.api.routers import auth, chat, db_connections, files, knowledge, reports, sessions, settings, status
+from src.api.routers import auth, chat, db_connections, files, knowledge, reports, sessions, settings, skills, status
 
 app = FastAPI(
     title="OpsMind API",
@@ -39,13 +39,30 @@ app = FastAPI(
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    """捕获所有未处理异常，返回详细错误信息（仅开发环境）。"""
-    detail = f"{type(exc).__name__}: {exc}\n{_traceback.format_exc()}"
+    """捕获所有未处理异常，开发环境返回详情，生产环境返回通用错误。"""
+    import logging as _logging
+    _logging.getLogger("opsmind").error("Unhandled exception: %s", _traceback.format_exc())
+    if _APP_ENV == "development":
+        detail = f"{type(exc).__name__}: {exc}\n{_traceback.format_exc()}"
+    else:
+        detail = "服务器内部错误，请稍后重试"
     return JSONResponse(status_code=500, content={"detail": detail})
+
+_APP_ENV = _os.getenv("APP_ENV", "development")
+_raw_origins = _os.getenv("ALLOWED_ORIGINS", "")
+if _raw_origins.strip():
+    _allow_origins = [o.strip() for o in _raw_origins.split(",") if o.strip()]
+else:
+    _allow_origins = [
+        "http://localhost:3000",
+        "http://localhost:3001",
+        "http://127.0.0.1:3000",
+        "http://127.0.0.1:3001",
+    ]
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_allow_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -59,6 +76,7 @@ app.include_router(files.router, prefix="/api")
 app.include_router(knowledge.router, prefix="/api")
 app.include_router(reports.router, prefix="/api")
 app.include_router(settings.router, prefix="/api")
+app.include_router(skills.router, prefix="/api")
 app.include_router(status.router, prefix="/api")
 
 

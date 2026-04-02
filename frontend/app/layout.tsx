@@ -1,5 +1,6 @@
 import type { Metadata } from 'next'
 import { Inter, Red_Hat_Display } from 'next/font/google'
+import Script from 'next/script'
 import { AppProvider }    from '@/lib/context'
 import { ErrorBoundary }  from '@/components/ui/ErrorBoundary'
 import './globals.css'
@@ -28,16 +29,14 @@ export default function RootLayout({
       className={`${inter.variable} ${redHatDisplay.variable} h-full`}
       suppressHydrationWarning
     >
-      {/* 在 React 水合前应用主题，避免闪烁 */}
-      <head>
-        <script dangerouslySetInnerHTML={{ __html: `
+      <body className="h-full antialiased" suppressHydrationWarning>
+        {/* 在 React 水合前应用主题，避免闪烁 */}
+        <Script id="theme-init" strategy="beforeInteractive" dangerouslySetInnerHTML={{ __html: `
           try {
             var t = localStorage.getItem('opsmind-theme') || 'dark';
             if (t === 'light') document.documentElement.classList.add('light');
           } catch(e) {}
         `}} />
-      </head>
-      <body className="h-full antialiased" suppressHydrationWarning>
         <ErrorBoundary>
           <AppProvider>{children}</AppProvider>
         </ErrorBoundary>

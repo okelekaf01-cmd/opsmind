@@ -214,6 +214,16 @@ TOOLS: List[Dict] = [
     }
 ]
 
+# ── 动态注册 Skill 工具（OpenAI function calling 标准格式）──────────────────
+# 从 registry 读取所有 Skill 定义并追加到 TOOLS 列表，
+# 使 Agent 可以像调用普通工具一样直接触发完整分析 Skill。
+from src.skills.registry import (  # noqa: E402
+    SKILLS as _SKILL_DEFS,
+    SKILL_INDEX as _SKILL_INDEX,
+    to_tool_schema as _to_tool_schema,
+)
+TOOLS.extend([_to_tool_schema(s) for s in _SKILL_DEFS])
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # OpsMindAgent
@@ -251,6 +261,11 @@ class OpsMindAgent:
         self.attach_data_file = attach_data_file
         self.charts_path = charts_path
         self.max_iterations = max_iterations
+
+        # 混合模型配置：推理模型负责规划决策，快速模型负责最终文案生成
+        # 可通过 .env 覆盖：AGENT_PLAN_MODEL / AGENT_FAST_MODEL
+        self._plan_model: str = os.getenv("AGENT_PLAN_MODEL", "deepseek-reasoner")
+        self._fast_model: str = os.getenv("AGENT_FAST_MODEL", "deepseek-chat")
 
         self.client: Optional[OpenAI] = None
         self._knowledge_engine_lock = threading.Lock()
@@ -373,12 +388,12 @@ class OpsMindAgent:
                 else {"message": "正在继续推理并决定下一步..."},
             )
 
+            llm_messages = self._prepare_messages_for_llm(messages)
             response = self._get_client().chat.completions.create(
-                model="deepseek-chat",
-                messages=messages,
+                model=self._plan_model,
+                messages=llm_messages,
                 tools=TOOLS,
                 tool_choice="auto",
-                temperature=0.2,
                 max_tokens=2000,
                 timeout=min(LLM_TIMEOUT_SECONDS, remaining_budget),
             )
@@ -629,9 +644,10 @@ class OpsMindAgent:
             )
         })
 
+        final_messages = self._prepare_messages_for_llm(messages)
         final_response = self._get_client().chat.completions.create(
-            model="deepseek-chat",
-            messages=messages,
+            model=self._fast_model,
+            messages=final_messages,
             temperature=0.2,
             max_tokens=2000,
             timeout=min(LLM_TIMEOUT_SECONDS, remaining_budget),
@@ -737,6 +753,15 @@ class OpsMindAgent:
                     agent_trace=agent_trace,
                 )
 
+            elif name in _SKILL_INDEX:
+                return self._handle_invoke_skill(
+                    skill_name=name,
+                    args=args,
+                    file_path=file_path,
+                    progress_callback=progress_callback,
+                    agent_trace=agent_trace,
+                )
+
             else:
                 return json.dumps({"error": f"未知工具: {name}"}, ensure_ascii=False)
 
@@ -781,6 +806,63 @@ class OpsMindAgent:
     def _remaining_agent_budget(started_at: float) -> float:
         """返回当前 ReAct 循环剩余预算（秒）。"""
         return max(0.0, AGENT_TOTAL_TIMEOUT_SECONDS - (monotonic() - started_at))
+
+    @staticmethod
+    def _compress_old_tool_result(content: str) -> str:
+        """
+        将已消费的旧 tool result 压缩为关键字段摘要。
+        保留状态/结构信息，丢弃大体积内容（chart_plan、table_plan、详细列表等）。
+        """
+        try:
+            data = json.loads(content)
+        except (json.JSONDecodeError, TypeError):
+            return (content[:800] + "…[已压缩]") if len(content) > 800 else content
+
+        # 失败结果体积小，直接保留
+        if data.get("error") or data.get("success") is False:
+            return content
+
+        # 保留核心状态字段
+        keep_keys = {
+            "success", "status", "error",
+            "rows", "columns", "data_shape",
+            "ok_charts", "skip_charts", "ok_tables",
+            "charts_generated", "failed_charts", "table_types",
+            "mode", "filename", "truncated",
+        }
+        summary: Dict[str, Any] = {k: v for k, v in data.items() if k in keep_keys}
+
+        # insight / answer 保留前 200 字
+        for text_key in ("insight_summary", "answer"):
+            if text_key in data:
+                val = str(data[text_key])
+                summary[text_key] = val[:200] + "…" if len(val) > 200 else val
+
+        summary["_compressed"] = True
+        return json.dumps(summary, ensure_ascii=False)
+
+    @staticmethod
+    def _prepare_messages_for_llm(messages: List[Dict]) -> List[Dict]:
+        """
+        每次发送给 LLM 前调用：
+        - 找出所有 role=tool 的消息
+        - 保留最近 2 条原文不动（LLM 当前决策依赖最新结果）
+        - 超过阈值（1500 字符）的旧 tool 消息 → 提取摘要，防止 context 污染
+        """
+        COMPRESS_THRESHOLD = 1500
+        KEEP_RECENT = 2
+
+        tool_indices = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
+        compress_set = set(tool_indices[:-KEEP_RECENT]) if len(tool_indices) > KEEP_RECENT else set()
+
+        result: List[Dict] = []
+        for i, msg in enumerate(messages):
+            if i in compress_set and len(msg.get("content", "")) > COMPRESS_THRESHOLD:
+                compressed = OpsMindAgent._compress_old_tool_result(msg["content"])
+                result.append({**msg, "content": compressed})
+            else:
+                result.append(msg)
+        return result
 
     @staticmethod
     def _merge_asset_items(
@@ -1446,7 +1528,14 @@ class OpsMindAgent:
                 "3. plan_analysis：制定分析计划（确定图表/表格类型和列映射），不渲染图表\n"
                 "4. execute_analysis：执行分析计划（渲染图表、生成表格、撰写洞察）\n"
                 "5. get_db_schema：读取数据库表结构（如果当前会话已绑定数据库）\n"
-                "6. execute_sql：执行只读 SQL 并把结果注册为当前数据集（如果当前会话已绑定数据库）\n\n"
+                "6. execute_sql：执行只读 SQL 并把结果注册为当前数据集（如果当前会话已绑定数据库）\n"
+                + "".join(
+                    f"{6 + i + 1}. {s['name']}（Skill）：{s['display_name']} — {s['description'][:40]}\n"
+                    for i, s in enumerate(_SKILL_DEFS)
+                )
+                + "\n"
+                "Skill 工具（7-10）是端到端分析快捷方式：一次调用自动完成规划+渲染+洞察，无需手动走三步流程。\n"
+                "当用户明确描述分析目标且与某个 Skill 匹配时，优先调用对应 Skill 工具。\n\n"
                 "数据分析标准流程（必须按顺序）：\n"
                 "  步骤1: get_data_info → 了解数据结构\n"
                 "  步骤2: plan_analysis → 制定图表/表格计划，检查 skip_charts\n"
@@ -1469,12 +1558,75 @@ class OpsMindAgent:
                 + db_section
             )
 
+    def _handle_invoke_skill(
+        self,
+        skill_name: str,
+        args: Dict[str, Any],
+        file_path: Optional[str],
+        progress_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+        agent_trace: Optional[List[Dict[str, Any]]] = None,
+    ) -> str:
+        """
+        执行 Skill：渲染 prompt → plan_analysis → execute_analysis。
+        一次工具调用完成完整的端到端数据分析流程。
+        """
+        from src.skills.registry import SKILL_INDEX, render_prompt
+
+        skill = SKILL_INDEX.get(skill_name)
+        if not skill:
+            return json.dumps({"error": f"未知 skill: {skill_name}"}, ensure_ascii=False)
+
+        if skill.get("requires_file") and not file_path:
+            return json.dumps(
+                {"error": f"Skill '{skill['display_name']}' 需要数据文件，请先上传文件"},
+                ensure_ascii=False,
+            )
+
+        # 渲染 prompt（仅保留字符串类型的参数值）
+        str_args = {k: v for k, v in args.items() if isinstance(v, str)}
+        try:
+            query = render_prompt(skill_name, str_args)
+        except ValueError as e:
+            return json.dumps({"error": str(e)}, ensure_ascii=False)
+
+        self._record_trace(
+            agent_trace,
+            progress_callback,
+            f"触发 Skill：{skill['display_name']}",
+            phase="skill_invoke",
+        )
+
+        # Step 1: plan_analysis
+        plan_result_str = self._handle_plan_analysis(
+            file_path=file_path,
+            query=query,
+            domain=skill.get("domain"),
+            logic=skill.get("logic"),
+            progress_callback=progress_callback,
+            agent_trace=agent_trace,
+        )
+        plan_result = json.loads(plan_result_str)
+        if not plan_result.get("success"):
+            return plan_result_str
+
+        # Step 2: execute_analysis
+        return self._handle_execute_analysis(
+            file_path=file_path,
+            query=query,
+            chart_plan=plan_result.get("chart_plan", {}),
+            table_plan=plan_result.get("table_plan", {}),
+            domain=skill.get("domain"),
+            logic=skill.get("logic"),
+            progress_callback=progress_callback,
+            agent_trace=agent_trace,
+        )
+
     def _infer_intent(self, tools_used: List[str]) -> str:
         """根据实际调用的工具推断意图类型"""
         has_rag = "query_knowledge_base" in tools_used
         has_data = any(t in tools_used for t in (
             "get_data_info", "plan_analysis", "execute_analysis", "get_db_schema", "execute_sql"
-        ))
+        )) or any(t in _SKILL_INDEX for t in tools_used)
 
         if has_rag and has_data:
             return "MIXED"

@@ -23,7 +23,7 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 from openai import OpenAI
 from dotenv import load_dotenv
-from src.utils.llm_timeouts import LLM_TIMEOUT_SECONDS
+from src.utils.llm_timeouts import LLM_TIMEOUT_SECONDS, extract_json_text
 
 from .chart_recommender import ChartRecommender
 from .interactive_charts import InteractiveChartGenerator
@@ -438,7 +438,7 @@ class DataAnalysisEngine:
 }}"""
             
             response = self.client.chat.completions.create(
-                model="deepseek-chat",
+                model="deepseek-reasoner",
                 messages=[
                     {
                         "role": "system",
@@ -454,18 +454,10 @@ class DataAnalysisEngine:
                 max_tokens=300
             )
             
-            result_text = response.choices[0].message.content.strip()
-            
-            try:
-                # 清理可能的 markdown 代码块标记
-                clean_text = result_text.strip()
-                if clean_text.startswith("```"):
-                    clean_text = clean_text.split("```")[1]
-                    if clean_text.startswith("json"):
-                        clean_text = clean_text[4:]
-                    clean_text = clean_text.strip()
+            result_text = response.choices[0].message.content or ""
 
-                result = json.loads(clean_text)
+            try:
+                result = json.loads(extract_json_text(result_text))
                 chart_types_needed = result.get("chart_types", [])
                 binned_columns = result.get("binned_columns", [])
                 reason = result.get("reason", "")
@@ -689,7 +681,7 @@ class DataAnalysisEngine:
         raw_output: Dict[str, Any] = {}
         try:
             response = self.client.chat.completions.create(
-                model="deepseek-chat",
+                model="deepseek-reasoner",
                 messages=[
                     {"role": "system",
                      "content": "你是数据可视化配置专家，根据数据详情和字段规范输出精确的列映射 JSON，不输出其他内容。"},
@@ -699,15 +691,8 @@ class DataAnalysisEngine:
                 timeout=LLM_TIMEOUT_SECONDS,
                 max_tokens=2000,
             )
-            result_text = response.choices[0].message.content.strip()
-            clean_text = result_text
-            if "```" in clean_text:
-                parts = clean_text.split("```")
-                clean_text = parts[1] if len(parts) > 1 else clean_text
-                if clean_text.startswith("json"):
-                    clean_text = clean_text[4:]
-                clean_text = clean_text.strip()
-            raw_output = json.loads(clean_text)
+            result_text = response.choices[0].message.content or ""
+            raw_output = json.loads(extract_json_text(result_text))
             logger.info(f"[chart_config] LLM 返回 keys: {list(raw_output.keys())}")
         except Exception as e:
             logger.warning(f"[chart_config] LLM 调用/解析失败: {e}，全部图表设为 skip")
@@ -903,7 +888,7 @@ class DataAnalysisEngine:
 }}"""
             try:
                 retry_resp = self.client.chat.completions.create(
-                    model="deepseek-chat",
+                    model="deepseek-reasoner",
                     messages=[
                         {"role": "system", "content": "你是数据可视化配置专家，只返回JSON，不返回其他内容。"},
                         {"role": "user", "content": retry_prompt},
@@ -912,14 +897,8 @@ class DataAnalysisEngine:
                     timeout=LLM_TIMEOUT_SECONDS,
                     max_tokens=800,
                 )
-                retry_text = retry_resp.choices[0].message.content.strip()
-                if "```" in retry_text:
-                    parts = retry_text.split("```")
-                    retry_text = parts[1] if len(parts) > 1 else retry_text
-                    if retry_text.startswith("json"):
-                        retry_text = retry_text[4:]
-                    retry_text = retry_text.strip()
-                retry_output = json.loads(retry_text)
+                retry_text = retry_resp.choices[0].message.content or ""
+                retry_output = json.loads(extract_json_text(retry_text))
 
                 for ct, retry_m in retry_output.items():
                     if ct not in retry_needed or retry_m.get("status") == "skip":
@@ -1158,7 +1137,7 @@ class DataAnalysisEngine:
 只返回 JSON，不要其他内容。"""
             
             response = self.client.chat.completions.create(
-                model="deepseek-chat",
+                model="deepseek-reasoner",
                 messages=[
                     {
                         "role": "system",
@@ -1174,16 +1153,16 @@ class DataAnalysisEngine:
                 max_tokens=500
             )
             
-            result_text = response.choices[0].message.content.strip()
-            
+            result_text = response.choices[0].message.content or ""
+
             try:
-                result = json.loads(result_text)
+                result = json.loads(extract_json_text(result_text))
                 table_types_needed = result.get("table_types", [])
                 reason = result.get("reason", "")
-                
+
                 logger.info(f"LLM 判断需要生成表格: {table_types_needed}, 原因: {reason}")
                 return table_types_needed
-            
+
             except json.JSONDecodeError:
                 logger.warning(f"无法解析 LLM 返回的 JSON: {result_text}")
                 return []
@@ -1297,7 +1276,7 @@ class DataAnalysisEngine:
         raw_output: Dict[str, Any] = {}
         try:
             response = self.client.chat.completions.create(
-                model="deepseek-chat",
+                model="deepseek-reasoner",
                 messages=[
                     {"role": "system",
                      "content": "你是数据分析配置专家，根据数据详情和字段规范输出精确的列映射 JSON，不输出其他内容。"},
@@ -1307,15 +1286,8 @@ class DataAnalysisEngine:
                 timeout=LLM_TIMEOUT_SECONDS,
                 max_tokens=2000,
             )
-            result_text = response.choices[0].message.content.strip()
-            clean_text = result_text
-            if "```" in clean_text:
-                parts = clean_text.split("```")
-                clean_text = parts[1] if len(parts) > 1 else clean_text
-                if clean_text.startswith("json"):
-                    clean_text = clean_text[4:]
-                clean_text = clean_text.strip()
-            raw_output = json.loads(clean_text)
+            result_text = response.choices[0].message.content or ""
+            raw_output = json.loads(extract_json_text(result_text))
             logger.info(f"[table_config] LLM 返回 keys: {list(raw_output.keys())}")
         except Exception as e:
             logger.warning(f"[table_config] LLM 调用/解析失败: {e}，全部表格设为 skip")
@@ -3211,7 +3183,7 @@ class DataAnalysisEngine:
 """
 
             response = self.client.chat.completions.create(
-                model="deepseek-chat",
+                model="deepseek-reasoner",
                 messages=[
                     {
                         "role": "system",
@@ -3600,7 +3572,7 @@ class DataAnalysisEngine:
                     heading="业务规则与口径上下文",
                 )
                 response = self.client.chat.completions.create(
-                    model="deepseek-chat",
+                    model="deepseek-reasoner",
                     messages=[
                         {"role": "system", "content": "你是一个专业的数据分析师，能够深入分析数据并提供有价值的见解。"},
                         {"role": "user", "content": (
@@ -3784,7 +3756,7 @@ class DataAnalysisEngine:
             
             # 调用 DeepSeek API
             response = self.client.chat.completions.create(
-                model="deepseek-chat",
+                model="deepseek-reasoner",
                 messages=[
                     {
                         "role": "system",

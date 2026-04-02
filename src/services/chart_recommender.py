@@ -12,7 +12,7 @@ import numpy as np
 from scipy import stats
 from openai import OpenAI
 from dotenv import load_dotenv
-from src.utils.llm_timeouts import LLM_TIMEOUT_SECONDS
+from src.utils.llm_timeouts import LLM_TIMEOUT_SECONDS, extract_json_text
 
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -1384,7 +1384,7 @@ class ChartRecommender:
             prompt = self._build_inference_prompt(chart_type, features, query)
             
             response = self.client.chat.completions.create(
-                model="deepseek-chat",
+                model="deepseek-reasoner",
                 messages=[
                     {"role": "system", "content": "你是数据可视化专家，能够准确判断图表所需的列映射。"},
                     {"role": "user", "content": prompt}
@@ -1395,7 +1395,7 @@ class ChartRecommender:
             )
             
             import json
-            result_text = response.choices[0].message.content.strip()
+            result_text = extract_json_text(response.choices[0].message.content.strip())
             result = json.loads(result_text)
             
             mapping = ChartColumnMapping(
@@ -1880,7 +1880,7 @@ class ChartRecommender:
 """
             
             response = self.client.chat.completions.create(
-                model="deepseek-chat",
+                model="deepseek-reasoner",
                 messages=[
                     {"role": "system", "content": "你是数据可视化专家。"},
                     {"role": "user", "content": prompt}
@@ -1891,7 +1891,7 @@ class ChartRecommender:
             )
             
             import json
-            result = json.loads(response.choices[0].message.content.strip())
+            result = json.loads(extract_json_text(response.choices[0].message.content.strip()))
             ordered_charts = result.get("ordered_charts", [])
             
             if ordered_charts:

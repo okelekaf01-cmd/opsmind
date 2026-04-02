@@ -3,7 +3,10 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { clearFile, uploadFile } from '@/lib/api'
 import { useAppContext } from '@/lib/context'
-import { ArrowUp, Database, FileClock, FileSpreadsheet, Plus, Square, Upload, X } from 'lucide-react'
+import { fetchSkills, renderSkillPrompt } from '@/lib/skills'
+import type { SkillDef } from '@/lib/skills'
+import { SkillPicker } from '@/components/chat/SkillPicker'
+import { ArrowUp, Database, FileClock, FileSpreadsheet, Plus, Sparkles, Square, Upload, X } from 'lucide-react'
 
 interface MessageInputProps {
   isStreaming: boolean
@@ -30,6 +33,8 @@ export function MessageInput({
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [draggingFile, setDraggingFile] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [menuTab, setMenuTab] = useState<'actions' | 'skills'>('actions')
+  const [skills, setSkills] = useState<SkillDef[]>([])
   const textareaRef       = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const composerRef = useRef<HTMLDivElement>(null)
@@ -53,6 +58,14 @@ export function MessageInput({
       .filter((item): item is NonNullable<typeof item> => item !== null)
       .slice(0, 4)
   ), [state.sessions, state.uploadedFiles, activeSessionId])
+
+  // 加载 Skill 列表（懒加载，只在首次打开菜单时）
+  const skillsLoadedRef = useRef(false)
+  useEffect(() => {
+    if (!menuOpen || skillsLoadedRef.current) return
+    skillsLoadedRef.current = true
+    fetchSkills().then(setSkills).catch(() => {/* 加载失败静默，不影响主功能 */})
+  }, [menuOpen])
 
   useEffect(() => {
     if (!menuOpen) return
@@ -218,91 +231,148 @@ export function MessageInput({
               padding: '12px',
               zIndex: 20,
             }}>
-              <button
-                onClick={() => fileInputRef.current?.click()}
-                disabled={!canManageFile}
-                style={menuItemStyle(canManageFile)}
-              >
-                <div style={menuItemIconStyle}>
-                  <Upload size={18} />
-                </div>
-                <div style={{ flex: 1, textAlign: 'left' }}>
-                  <div style={menuItemTitleStyle}>上传数据文件</div>
-                  <div style={menuItemSubtitleStyle}>Excel / CSV，附带到当前对话</div>
-                </div>
-              </button>
 
-              <div style={{ padding: '10px 6px 8px' }}>
-                <div style={{
-                  color: 'var(--text-muted)',
-                  fontSize: '11px',
-                  fontWeight: 700,
-                  letterSpacing: '0.08em',
-                  textTransform: 'uppercase',
-                }}>
-                  近期文件
-                </div>
+              {/* Tab 切换：操作 / 快捷分析 */}
+              <div style={{
+                display: 'flex',
+                gap: '4px',
+                marginBottom: '10px',
+                background: 'var(--bg)',
+                borderRadius: '12px',
+                padding: '3px',
+              }}>
+                {(['actions', 'skills'] as const).map(tab => (
+                  <button
+                    key={tab}
+                    onClick={() => setMenuTab(tab)}
+                    style={{
+                      flex: 1,
+                      padding: '7px 0',
+                      borderRadius: '9px',
+                      border: 'none',
+                      background: menuTab === tab ? 'var(--surface)' : 'transparent',
+                      color: menuTab === tab ? 'var(--text-bright)' : 'var(--text-muted)',
+                      fontSize: '13px',
+                      fontWeight: menuTab === tab ? 600 : 400,
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '5px',
+                      transition: 'background 0.12s ease, color 0.12s ease',
+                      boxShadow: menuTab === tab ? '0 1px 4px rgba(0,0,0,0.08)' : 'none',
+                    }}
+                  >
+                    {tab === 'actions' ? <Upload size={13} /> : <Sparkles size={13} />}
+                    {tab === 'actions' ? '操作' : '快捷分析'}
+                  </button>
+                ))}
               </div>
 
-              {recentFiles.length > 0 ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  {recentFiles.map(file => (
-                    <button
-                      key={`${file.sessionId}:${file.fileName}`}
-                      onClick={() => handleRecentFileAction(file.sessionId)}
-                      style={menuItemStyle(true)}
-                    >
-                      <div style={menuItemIconStyle}>
-                        <FileClock size={18} />
-                      </div>
-                      <div style={{ flex: 1, minWidth: 0, textAlign: 'left' }}>
-                        <div style={{
-                          ...menuItemTitleStyle,
-                          whiteSpace: 'nowrap',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                        }}>
-                          {file.fileName}
-                        </div>
-                        <div style={menuItemSubtitleStyle}>
-                          {file.isActive ? '当前对话' : file.sessionName} · {file.rows.toLocaleString()} 行 × {file.columns} 列
-                        </div>
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                <div style={{
-                  padding: '8px 10px 10px',
-                  color: 'var(--text-muted)',
-                  fontSize: '12px',
-                  lineHeight: 1.6,
-                }}>
-                  暂时还没有近期数据文件。上传一份表格后，它会出现在这里。
-                </div>
+              {/* 操作面板 */}
+              {menuTab === 'actions' && (
+                <>
+                  <button
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={!canManageFile}
+                    style={menuItemStyle(canManageFile)}
+                  >
+                    <div style={menuItemIconStyle}>
+                      <Upload size={18} />
+                    </div>
+                    <div style={{ flex: 1, textAlign: 'left' }}>
+                      <div style={menuItemTitleStyle}>上传数据文件</div>
+                      <div style={menuItemSubtitleStyle}>Excel / CSV，附带到当前对话</div>
+                    </div>
+                  </button>
+
+                  <div style={{ padding: '10px 6px 8px' }}>
+                    <div style={{
+                      color: 'var(--text-muted)',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      letterSpacing: '0.08em',
+                      textTransform: 'uppercase',
+                    }}>
+                      近期文件
+                    </div>
+                  </div>
+
+                  {recentFiles.length > 0 ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                      {recentFiles.map(file => (
+                        <button
+                          key={`${file.sessionId}:${file.fileName}`}
+                          onClick={() => handleRecentFileAction(file.sessionId)}
+                          style={menuItemStyle(true)}
+                        >
+                          <div style={menuItemIconStyle}>
+                            <FileClock size={18} />
+                          </div>
+                          <div style={{ flex: 1, minWidth: 0, textAlign: 'left' }}>
+                            <div style={{
+                              ...menuItemTitleStyle,
+                              whiteSpace: 'nowrap',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                            }}>
+                              {file.fileName}
+                            </div>
+                            <div style={menuItemSubtitleStyle}>
+                              {file.isActive ? '当前对话' : file.sessionName} · {file.rows.toLocaleString()} 行 × {file.columns} 列
+                            </div>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <div style={{
+                      padding: '8px 10px 10px',
+                      color: 'var(--text-muted)',
+                      fontSize: '12px',
+                      lineHeight: 1.6,
+                    }}>
+                      暂时还没有近期数据文件。上传一份表格后，它会出现在这里。
+                    </div>
+                  )}
+
+                  <div style={{
+                    margin: '10px 2px',
+                    height: '1px',
+                    background: 'var(--layer-border)',
+                  }} />
+
+                  <button
+                    onClick={handleKnowledgeBaseAction}
+                    style={{
+                      ...menuItemStyle(true),
+                      background: 'color-mix(in srgb, var(--surface-high) 88%, transparent)',
+                    }}
+                  >
+                    <div style={menuItemIconStyle}>
+                      <Database size={18} />
+                    </div>
+                    <div style={{ flex: 1, textAlign: 'left' }}>
+                      <div style={menuItemTitleStyle}>公司知识库</div>
+                      <div style={menuItemSubtitleStyle}>从制度、流程和规则开始问</div>
+                    </div>
+                  </button>
+                </>
               )}
 
-              <div style={{
-                margin: '10px 2px',
-                height: '1px',
-                background: 'var(--layer-border)',
-              }} />
-
-              <button
-                onClick={handleKnowledgeBaseAction}
-                style={{
-                  ...menuItemStyle(true),
-                  background: 'color-mix(in srgb, var(--surface-high) 88%, transparent)',
-                }}
-              >
-                <div style={menuItemIconStyle}>
-                  <Database size={18} />
-                </div>
-                <div style={{ flex: 1, textAlign: 'left' }}>
-                  <div style={menuItemTitleStyle}>公司知识库</div>
-                  <div style={menuItemSubtitleStyle}>从制度、流程和规则开始问</div>
-                </div>
-              </button>
+              {/* 快捷分析面板 */}
+              {menuTab === 'skills' && (
+                <SkillPicker
+                  skills={skills}
+                  hasFile={!!activeFile}
+                  disabled={!canSend && !activeFile}
+                  onSend={query => {
+                    setMenuOpen(false)
+                    onSend(query)
+                  }}
+                  onClose={() => setMenuOpen(false)}
+                />
+              )}
             </div>
           )}
 

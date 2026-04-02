@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 from jsonschema import ValidationError, validate
-from src.utils.llm_timeouts import LLM_TIMEOUT_SECONDS
+from src.utils.llm_timeouts import LLM_TIMEOUT_SECONDS, extract_json_text
 
 logger = logging.getLogger(__name__)
 
@@ -1100,7 +1100,7 @@ class DataPreprocessor:
 
         try:
             response = self.client.chat.completions.create(
-                model="deepseek-chat",
+                model="deepseek-reasoner",
                 messages=[
                     {
                         "role": "system",
@@ -1112,7 +1112,7 @@ class DataPreprocessor:
                 timeout=LLM_TIMEOUT_SECONDS,
                 max_tokens=800,
             )
-            raw = response.choices[0].message.content.strip()
+            raw = extract_json_text(response.choices[0].message.content.strip())
             # 提取第一个 JSON 数组
             match = re.search(r"\[.*?\]", raw, re.DOTALL)
             if match:
@@ -1423,7 +1423,7 @@ class DataPreprocessor:
                     for issue in issues
                 ]
                 response = self.client.chat.completions.create(
-                    model="deepseek-chat",
+                    model="deepseek-reasoner",
                     messages=[
                         {
                             "role": "system",
@@ -1452,7 +1452,7 @@ class DataPreprocessor:
                     timeout=LLM_TIMEOUT_SECONDS,
                     max_tokens=700,
                 )
-                raw = (response.choices[0].message.content or "").strip()
+                raw = extract_json_text((response.choices[0].message.content or "").strip())
                 match = re.search(r"\[.*\]", raw, re.DOTALL)
                 if match:
                     parsed = json.loads(match.group())
@@ -1543,7 +1543,7 @@ class DataPreprocessor:
 
         try:
             response = self.client.chat.completions.create(
-                model="deepseek-chat",
+                model="deepseek-reasoner",
                 messages=[
                     {
                         "role": "system",
@@ -1565,7 +1565,7 @@ class DataPreprocessor:
                 timeout=LLM_TIMEOUT_SECONDS,
                 max_tokens=320,
             )
-            raw = (response.choices[0].message.content or "").strip()
+            raw = extract_json_text((response.choices[0].message.content or "").strip())
             match = re.search(r"\{.*\}", raw, re.DOTALL)
             if match:
                 parsed = json.loads(match.group())

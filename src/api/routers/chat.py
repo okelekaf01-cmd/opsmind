@@ -122,8 +122,14 @@ async def stream_chat(
         db_query_export_streamed = False
 
         # 收集 process_query 执行期间的中间事件（status 等）
+        # 每 15 秒发送 SSE 心跳注释帧，防止 Nginx/浏览器因空闲超时断开连接
+        _HEARTBEAT_INTERVAL = 15.0
         while True:
-            item = await queue.get()
+            try:
+                item = await asyncio.wait_for(queue.get(), timeout=_HEARTBEAT_INTERVAL)
+            except asyncio.TimeoutError:
+                yield ": heartbeat\n\n"
+                continue
             if item is None:
                 break
             event = item["event"]

@@ -3,6 +3,7 @@
 POST /api/files/upload
 GET  /api/charts/{filename}
 """
+import re
 import shutil
 import traceback
 from pathlib import Path
@@ -37,9 +38,17 @@ async def upload_file(
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(status_code=400, detail=f"不支持的文件类型: {ext}，仅支持 .xlsx/.xls/.csv")
 
+    if not re.fullmatch(
+        r"(?:[0-9a-f]{8}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})",
+        session_id,
+        re.IGNORECASE,
+    ):
+        raise HTTPException(status_code=400, detail="无效的 session_id")
+
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     # 文件名拼接 session_id 前缀，同一会话重复上传会覆盖旧文件
-    safe_name = f"{session_id}_{file.filename}"
+    safe_filename = Path(file.filename).name  # 去掉任何路径前缀
+    safe_name = f"{session_id}_{safe_filename}"
     file_path = UPLOAD_DIR / safe_name
 
     with open(file_path, "wb") as f:

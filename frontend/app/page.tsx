@@ -10,7 +10,7 @@ export default function Home() {
 
   useEffect(() => {
     if (!isAuthenticated()) {
-      router.replace('/login')
+      router.replace('/landing')
       return
     }
 
@@ -21,12 +21,12 @@ export default function Home() {
           window.localStorage.setItem('opsmind-theme', settings.theme)
           window.localStorage.setItem('opsmind-default-report-format', settings.default_report_format)
           document.documentElement.classList.toggle('light', settings.theme === 'light')
-          router.replace(`/${settings.default_home}`)
+          router.replace('/landing')
         }
       })
       .catch(() => {
         if (!cancelled) {
-          router.replace('/chat')
+          router.replace('/landing')
         }
       })
 
