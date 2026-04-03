@@ -2,7 +2,6 @@
 
 import { AgentTraceCard }   from '@/components/chat/AgentTraceCard'
 import { AssistantResponseBlocks } from '@/components/chat/AssistantResponseBlocks'
-import { DBQueryExportCard } from '@/components/chat/DBQueryExportCard'
 import { ErrorBanner }     from '@/components/ui/ErrorBanner'
 import { IntentBadge }     from '@/components/chat/IntentBadge'
 import { PreprocessingAdvisorCard } from '@/components/chat/PreprocessingAdvisorCard'
@@ -15,7 +14,6 @@ import type {
   AgentTraceEntry,
   AssistantResponseBlock,
   ChartItem,
-  DBQueryExport,
   PreprocessingIssues,
   TableItem,
   ToolCall,
@@ -33,7 +31,6 @@ export interface StreamingState {
   charts:   ChartItem[]
   tables:   TableItem[]
   preprocessingIssues?: PreprocessingIssues
-  dbQueryExport?: DBQueryExport
   error:    boolean
   errorMessage?: string
 }
@@ -55,7 +52,6 @@ export function StreamingMessage({
   charts,
   tables,
   preprocessingIssues,
-  dbQueryExport,
   sessionId,
   error,
   errorMessage,
@@ -107,10 +103,6 @@ export function StreamingMessage({
           issues={preprocessingIssues}
           sessionId={sessionId}
         />
-      )}
-
-      {dbQueryExport && (
-        <DBQueryExportCard payload={dbQueryExport} />
       )}
 
       {renderBlocks ? (

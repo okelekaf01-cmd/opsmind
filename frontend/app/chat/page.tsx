@@ -6,7 +6,7 @@ import { flushSync } from 'react-dom'
 import { useAppContext }                  from '@/lib/context'
 import { extractResponseBlocks }          from '@/lib/responseBlocks'
 import { useSSE }                         from '@/lib/useSSE'
-import type { AgentTraceEntry, ChartItem, DBQueryExport, PreprocessingIssues, TableItem, ToolCall } from '@/types'
+import type { AgentTraceEntry, ChartItem, PreprocessingIssues, TableItem, ToolCall } from '@/types'
 import { ChatPanel }                      from '@/components/chat/ChatPanel'
 import { MessageInput }                   from '@/components/chat/MessageInput'
 import { StatusBar }                      from '@/components/chat/StatusBar'
@@ -216,9 +216,6 @@ export default function ChatPage() {
               case 'tables':
                 return { ...prev, tables: msg.data.files as TableItem[] }
 
-              case 'db_query_export':
-                return { ...prev, dbQueryExport: msg.data as DBQueryExport }
-
               default:
                 break
             }
@@ -274,7 +271,6 @@ export default function ChatPage() {
       prev.tables.length > 0 ||
       tools.length > 0 ||
       prev.agentTrace.length > 0 ||
-      !!prev.dbQueryExport ||
       hasPreprocessingIssues(prev.preprocessingIssues)
 
     if (!hasRenderableResult) {
@@ -303,7 +299,6 @@ export default function ChatPage() {
         agentTrace: prev.agentTrace.length > 0 ? prev.agentTrace : undefined,
         charts:     prev.charts.length > 0 ? prev.charts : undefined,
         tables:     prev.tables.length > 0 ? prev.tables : undefined,
-        dbQueryExport: prev.dbQueryExport,
         preprocessingIssues: hasPreprocessingIssues(prev.preprocessingIssues)
           ? prev.preprocessingIssues
           : undefined,

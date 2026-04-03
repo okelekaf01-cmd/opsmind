@@ -7,15 +7,11 @@ import { clearToken, getToken } from '@/lib/auth'
 import type {
   AdminSettings,
   AuthUser,
-  DBConnectionDraft,
-  DBConnectionInfo,
-  DBTestResponse,
   HistoryResponse,
   KnowledgeChunkInfo,
   KnowledgeDocumentInfo,
   KnowledgeDocumentListResponse,
   LoginResponse,
-  ReportPreview,
   Session,
   SessionListResponse,
   CreateSessionResponse,
@@ -43,10 +39,6 @@ export interface DeleteKnowledgeDocumentResponse {
   filename: string
   document_id?: string | null
   removed_chunks: number
-}
-
-export interface RemoveDBConnectionResponse {
-  success: boolean
 }
 
 interface RequestOptions extends RequestInit {
@@ -362,46 +354,3 @@ export async function getKnowledgeCategories(): Promise<string[]> {
   return result.categories
 }
 
-// ── 数据库连接 ────────────────────────────────────────────────
-
-export async function getDBConnection(sessionId: string): Promise<DBConnectionInfo | null> {
-  return request(`/api/sessions/${sessionId}/db-connection`)
-}
-
-export async function setDBConnection(
-  sessionId: string,
-  payload: DBConnectionDraft,
-): Promise<DBConnectionInfo> {
-  return request(`/api/sessions/${sessionId}/db-connection`, {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  })
-}
-
-export async function removeDBConnection(sessionId: string): Promise<RemoveDBConnectionResponse> {
-  return request(`/api/sessions/${sessionId}/db-connection`, {
-    method: 'DELETE',
-  })
-}
-
-export async function testDBConnection(
-  sessionId: string,
-  payload?: DBConnectionDraft,
-): Promise<DBTestResponse> {
-  return request(`/api/sessions/${sessionId}/db-connection/test`, {
-    method: 'POST',
-    body: payload ? JSON.stringify(payload) : 'null',
-  })
-}
-
-// ── 报告导出 ──────────────────────────────────────────────────
-
-export async function getReportPreview(sessionId: string): Promise<ReportPreview> {
-  return request(`/api/sessions/${sessionId}/report/preview`)
-}
-
-export async function exportReport(sessionId: string, format: 'md' | 'pdf'): Promise<Blob> {
-  return request(`/api/sessions/${sessionId}/report/export?format=${format}`, {
-    responseType: 'blob',
-  })
-}

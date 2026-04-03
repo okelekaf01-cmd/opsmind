@@ -11,9 +11,6 @@ from typing import Any, Dict, Tuple
 _EXPORTS: Dict[str, Tuple[str, str]] = {
     "DataAnalysisEngine": (".data_engine", "DataAnalysisEngine"),
     "analyze_data": (".data_engine", "analyze_data"),
-    "DBEngine": (".db_engine", "DBEngine"),
-    "sanitize_connection_info": (".db_engine", "sanitize_connection_info"),
-    "validate_sql": (".db_engine", "validate_sql"),
     "ChromaKBEngine": (".chroma_engine", "ChromaKBEngine"),
     "ChatAssistantEngine": (".chat_engine", "ChatAssistantEngine"),
     "KBIngestor": (".kb_ingestor", "KBIngestor"),

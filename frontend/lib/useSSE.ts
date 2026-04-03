@@ -18,7 +18,6 @@ import type {
   AgentTraceEntry,
   AssistantResponseBlock,
   ChartItem,
-  DBQueryExport,
   PreprocessingIssues,
   TableItem,
   ToolCall,
@@ -39,7 +38,6 @@ export type SSEMessage =
   | { event: 'charts';  data: { files: ChartItem[] } }
   | { event: 'tables';  data: { files: TableItem[] } }
   | { event: 'preprocessing_issues'; data: PreprocessingIssues }
-  | { event: 'db_query_export'; data: DBQueryExport }
   | { event: 'done';    data: { session_id: string } }
   | { event: 'error';   data: { message: string } }
 

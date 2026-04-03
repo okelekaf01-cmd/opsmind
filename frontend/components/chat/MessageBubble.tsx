@@ -3,7 +3,6 @@
 import type { Message } from '@/types'
 import { AgentTraceCard }   from '@/components/chat/AgentTraceCard'
 import { AssistantResponseBlocks } from '@/components/chat/AssistantResponseBlocks'
-import { DBQueryExportCard } from '@/components/chat/DBQueryExportCard'
 import { IntentBadge }     from '@/components/chat/IntentBadge'
 import { PreprocessingAdvisorCard } from '@/components/chat/PreprocessingAdvisorCard'
 import { ToolCallCard }    from '@/components/chat/ToolCallCard'
@@ -28,7 +27,6 @@ export function MessageBubble({ message }: MessageBubbleProps) {
     charts,
     tables,
     preprocessingIssues,
-    dbQueryExport,
     timestamp,
   } = message
   const responseBlocks = extractResponseBlocks(message)
@@ -98,10 +96,6 @@ export function MessageBubble({ message }: MessageBubbleProps) {
           issues={preprocessingIssues}
           sessionId={message.session_id}
         />
-      )}
-
-      {dbQueryExport && (
-        <DBQueryExportCard payload={dbQueryExport} />
       )}
 
       {renderBlocks ? (

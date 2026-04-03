@@ -3,10 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { clearFile, uploadFile } from '@/lib/api'
 import { useAppContext } from '@/lib/context'
-import { fetchSkills, renderSkillPrompt } from '@/lib/skills'
-import type { SkillDef } from '@/lib/skills'
-import { SkillPicker } from '@/components/chat/SkillPicker'
-import { ArrowUp, Database, FileClock, FileSpreadsheet, Plus, Sparkles, Square, Upload, X } from 'lucide-react'
+import { ArrowUp, Database, FileClock, FileSpreadsheet, Plus, Square, Upload, X } from 'lucide-react'
 
 interface MessageInputProps {
   isStreaming: boolean
@@ -33,8 +30,6 @@ export function MessageInput({
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [draggingFile, setDraggingFile] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
-  const [menuTab, setMenuTab] = useState<'actions' | 'skills'>('actions')
-  const [skills, setSkills] = useState<SkillDef[]>([])
   const textareaRef       = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const composerRef = useRef<HTMLDivElement>(null)
@@ -58,14 +53,6 @@ export function MessageInput({
       .filter((item): item is NonNullable<typeof item> => item !== null)
       .slice(0, 4)
   ), [state.sessions, state.uploadedFiles, activeSessionId])
-
-  // 加载 Skill 列表（懒加载，只在首次打开菜单时）
-  const skillsLoadedRef = useRef(false)
-  useEffect(() => {
-    if (!menuOpen || skillsLoadedRef.current) return
-    skillsLoadedRef.current = true
-    fetchSkills().then(setSkills).catch(() => {/* 加载失败静默，不影响主功能 */})
-  }, [menuOpen])
 
   useEffect(() => {
     if (!menuOpen) return
@@ -232,47 +219,9 @@ export function MessageInput({
               zIndex: 20,
             }}>
 
-              {/* Tab 切换：操作 / 快捷分析 */}
-              <div style={{
-                display: 'flex',
-                gap: '4px',
-                marginBottom: '10px',
-                background: 'var(--bg)',
-                borderRadius: '12px',
-                padding: '3px',
-              }}>
-                {(['actions', 'skills'] as const).map(tab => (
-                  <button
-                    key={tab}
-                    onClick={() => setMenuTab(tab)}
-                    style={{
-                      flex: 1,
-                      padding: '7px 0',
-                      borderRadius: '9px',
-                      border: 'none',
-                      background: menuTab === tab ? 'var(--surface)' : 'transparent',
-                      color: menuTab === tab ? 'var(--text-bright)' : 'var(--text-muted)',
-                      fontSize: '13px',
-                      fontWeight: menuTab === tab ? 600 : 400,
-                      cursor: 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: '5px',
-                      transition: 'background 0.12s ease, color 0.12s ease',
-                      boxShadow: menuTab === tab ? '0 1px 4px rgba(0,0,0,0.08)' : 'none',
-                    }}
-                  >
-                    {tab === 'actions' ? <Upload size={13} /> : <Sparkles size={13} />}
-                    {tab === 'actions' ? '操作' : '快捷分析'}
-                  </button>
-                ))}
-              </div>
-
               {/* 操作面板 */}
-              {menuTab === 'actions' && (
-                <>
-                  <button
+              <>
+                <button
                     onClick={() => fileInputRef.current?.click()}
                     disabled={!canManageFile}
                     style={menuItemStyle(canManageFile)}
@@ -357,22 +306,7 @@ export function MessageInput({
                       <div style={menuItemSubtitleStyle}>从制度、流程和规则开始问</div>
                     </div>
                   </button>
-                </>
-              )}
-
-              {/* 快捷分析面板 */}
-              {menuTab === 'skills' && (
-                <SkillPicker
-                  skills={skills}
-                  hasFile={!!activeFile}
-                  disabled={!canSend && !activeFile}
-                  onSend={query => {
-                    setMenuOpen(false)
-                    onSend(query)
-                  }}
-                  onClose={() => setMenuOpen(false)}
-                />
-              )}
+              </>
             </div>
           )}
 

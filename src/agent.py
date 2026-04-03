@@ -168,63 +168,7 @@ TOOLS: List[Dict] = [
             }
         }
     },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_db_schema",
-            "description": (
-                "获取当前 session 关联数据库的表结构。"
-                "执行 SQL 查询前应先调用，确认可用的表和字段。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "keyword": {
-                        "type": "string",
-                        "description": "按表名关键词过滤（可选）"
-                    },
-                    "table_names": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "指定要查看的表名列表（可选）"
-                    }
-                },
-                "required": []
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "execute_sql",
-            "description": (
-                "对当前 session 关联的数据库执行只读 SELECT 查询。"
-                "查询结果会自动注册为当前会话的数据集，可继续分析。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "sql": {
-                        "type": "string",
-                        "description": "要执行的 SELECT SQL 语句"
-                    }
-                },
-                "required": ["sql"]
-            }
-        }
-    }
 ]
-
-# ── 动态注册 Skill 工具（OpenAI function calling 标准格式）──────────────────
-# 从 registry 读取所有 Skill 定义并追加到 TOOLS 列表，
-# 使 Agent 可以像调用普通工具一样直接触发完整分析 Skill。
-from src.skills.registry import (  # noqa: E402
-    SKILLS as _SKILL_DEFS,
-    SKILL_INDEX as _SKILL_INDEX,
-    to_tool_schema as _to_tool_schema,
-)
-TOOLS.extend([_to_tool_schema(s) for s in _SKILL_DEFS])
-
 
 # ─────────────────────────────────────────────────────────────────────────────
 # OpsMindAgent
@@ -243,7 +187,6 @@ class OpsMindAgent:
     def __init__(self,
                  knowledge_engine: Union[Any, Callable[[], Any]],
                  data_engine: Union[Any, Callable[[], Any]],
-                 db_engine: Optional[Union[Any, Callable[[], Any]]] = None,
                  attach_data_file: Optional[Callable[[str, str], None]] = None,
                  charts_path: str = "./data/exports/charts",
                  max_iterations: int = 6):
@@ -258,7 +201,6 @@ class OpsMindAgent:
         """
         self.knowledge_engine = knowledge_engine
         self.data_engine = data_engine
-        self.db_engine = db_engine
         self.attach_data_file = attach_data_file
         self.charts_path = charts_path
         self.max_iterations = max_iterations
@@ -267,11 +209,9 @@ class OpsMindAgent:
         self.client: Optional[OpenAI] = None
         self._knowledge_engine_lock = threading.Lock()
         self._data_engine_lock = threading.Lock()
-        self._db_engine_lock = threading.Lock()
 
         # 存储最近一次 analyze_data 完整结果，供 run() 合并到返回值
         self._last_analysis_result: Optional[Dict] = None
-        self._last_db_query_result: Optional[Dict[str, Any]] = None
         self._analysis_memory_snapshot: Optional[Dict[str, Any]] = None
 
         logger.info("OpsMindAgent 初始化完成")
@@ -296,10 +236,6 @@ class OpsMindAgent:
     def _get_data_engine(self):
         """按需获取数据引擎，允许传入工厂函数以避免不必要初始化。"""
         return self._resolve_lazy_dependency("data_engine", self._data_engine_lock)
-
-    def _get_db_engine(self):
-        """按需获取数据库引擎。"""
-        return self._resolve_lazy_dependency("db_engine", self._db_engine_lock)
 
     def _get_client(self) -> OpenAI:
         """按需创建 LLM 客户端，避免在构造阶段因缺 key 阻断整个链路。"""
@@ -332,7 +268,6 @@ class OpsMindAgent:
             与原 pipeline 兼容的结果字典
         """
         self._last_analysis_result = None
-        self._last_db_query_result = None
         self._analysis_memory_snapshot = None
         started_at = monotonic()
 
@@ -945,36 +880,6 @@ class OpsMindAgent:
                     agent_trace=agent_trace,
                 )
 
-            elif name == "get_db_schema":
-                if not session_id:
-                    return json.dumps({"error": "缺少 session_id，无法访问数据库"}, ensure_ascii=False)
-                return self._handle_get_db_schema(
-                    session_id=session_id,
-                    session_metadata=session_metadata or {},
-                    keyword=args.get("keyword"),
-                    table_names=args.get("table_names"),
-                )
-
-            elif name == "execute_sql":
-                if not session_id:
-                    return json.dumps({"error": "缺少 session_id，无法执行数据库查询"}, ensure_ascii=False)
-                return self._handle_execute_sql(
-                    sql=args.get("sql", ""),
-                    session_id=session_id,
-                    session_metadata=session_metadata or {},
-                    progress_callback=progress_callback,
-                    agent_trace=agent_trace,
-                )
-
-            elif name in _SKILL_INDEX:
-                return self._handle_invoke_skill(
-                    skill_name=name,
-                    args=args,
-                    file_path=file_path,
-                    progress_callback=progress_callback,
-                    agent_trace=agent_trace,
-                )
-
             else:
                 return json.dumps({"error": f"未知工具: {name}"}, ensure_ascii=False)
 
@@ -1270,8 +1175,6 @@ class OpsMindAgent:
             "get_data_info": "正在读取数据结构...",
             "plan_analysis": "正在规划分析步骤...",
             "execute_analysis": "正在生成图表、表格与洞察...",
-            "get_db_schema": "正在读取数据库表结构...",
-            "execute_sql": "正在执行数据库查询...",
         }.get(tool_name, f"正在执行 {tool_name} ...")
 
     def _emit_final_answer_events(
@@ -1544,150 +1447,6 @@ class OpsMindAgent:
 
         return json.dumps(payload, ensure_ascii=False)
 
-    def _get_db_connection_config(self, session_metadata: Dict[str, Any]) -> Dict[str, Any]:
-        conn_config = (session_metadata or {}).get("db_connection")
-        if not isinstance(conn_config, dict):
-            raise ValueError("当前会话未配置数据库连接，请先在侧边栏配置数据源")
-        return conn_config
-
-    def _handle_get_db_schema(
-        self,
-        *,
-        session_id: str,
-        session_metadata: Dict[str, Any],
-        keyword: Optional[str] = None,
-        table_names: Optional[List[str]] = None,
-    ) -> str:
-        db_engine = self._get_db_engine()
-        if db_engine is None:
-            return json.dumps({"error": "数据库能力未启用"}, ensure_ascii=False)
-
-        schema = db_engine.get_schema(
-            session_id=session_id,
-            conn_config=self._get_db_connection_config(session_metadata),
-            keyword=keyword,
-            table_names=table_names if isinstance(table_names, list) else None,
-        )
-        return json.dumps({"success": True, **schema}, ensure_ascii=False)
-
-    def _handle_execute_sql(
-        self,
-        *,
-        sql: str,
-        session_id: str,
-        session_metadata: Dict[str, Any],
-        progress_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None,
-        agent_trace: Optional[List[Dict[str, Any]]] = None,
-    ) -> str:
-        db_engine = self._get_db_engine()
-        if db_engine is None:
-            return json.dumps({"error": "数据库能力未启用"}, ensure_ascii=False)
-        if self.attach_data_file is None:
-            return json.dumps({"error": "当前环境不支持注册数据库查询结果"}, ensure_ascii=False)
-
-        self._record_trace(
-            agent_trace,
-            progress_callback,
-            "开始执行只读 SQL，并把结果注册为当前会话的数据集。",
-            phase="tool_execute_sql",
-        )
-
-        execution = db_engine.execute_safe_sql(
-            sql,
-            session_id=session_id,
-            conn_config=self._get_db_connection_config(session_metadata),
-        )
-        dataframe = execution.get("dataframe")
-        rows = int(execution.get("rows") or 0)
-        columns = list(execution.get("columns") or [])
-        requested_sql = execution.get("requested_sql") or sql
-        truncated = execution.get("truncated", False)
-
-        if dataframe is None:
-            empty_message = "查询未返回任何数据行，当前未生成可继续分析的数据集。"
-            error_message = "查询结果缺少可导出的数据集，当前无法注册为会话数据集。"
-            db_query_export = {
-                "mode": "empty",
-                "filename": None,
-                "file_path": None,
-                "total_rows": rows,
-                "columns": columns,
-                "preview_rows": [],
-                "message": empty_message,
-                "sql": requested_sql,
-                "table_items": [],
-            }
-            if rows == 0:
-                self._last_db_query_result = db_query_export
-                self._record_trace(
-                    agent_trace,
-                    progress_callback,
-                    "SQL 查询已执行，但没有返回可注册的数据行。",
-                    phase="tool_execute_sql",
-                    level="warning",
-                )
-                self._emit_progress(progress_callback, "db_query_export", db_query_export)
-                return json.dumps(
-                    {
-                        "success": True,
-                        "rows": rows,
-                        "columns": columns,
-                        "mode": "empty",
-                        "filename": None,
-                        "preview_rows": [],
-                        "message": empty_message,
-                        "truncated": truncated,
-                        "empty_result": True,
-                    },
-                    ensure_ascii=False,
-                )
-
-            self._record_trace(
-                agent_trace,
-                progress_callback,
-                "SQL 查询结果缺少 dataframe，无法继续注册当前会话数据集。",
-                phase="tool_execute_sql",
-                level="warning",
-            )
-            return json.dumps(
-                {
-                    "success": False,
-                    "error": error_message,
-                    "rows": rows,
-                    "columns": columns,
-                    "mode": "error",
-                    "filename": None,
-                    "preview_rows": [],
-                    "message": error_message,
-                    "truncated": truncated,
-                    "empty_result": False,
-                },
-                ensure_ascii=False,
-            )
-
-        export_payload = db_engine.handle_query_result(
-            dataframe,
-            session_id=session_id,
-            sql=requested_sql,
-            status_callback=progress_callback,
-            attach_file=self.attach_data_file,
-        )
-        self._last_db_query_result = export_payload
-
-        return json.dumps(
-            {
-                "success": True,
-                "rows": execution["rows"],
-                "columns": execution["columns"],
-                "mode": export_payload["mode"],
-                "filename": export_payload["filename"],
-                "preview_rows": export_payload["preview_rows"],
-                "message": export_payload["message"],
-                "truncated": truncated,
-            },
-            ensure_ascii=False,
-        )
-
     # ─────────────────────────────────────────────────────────────────────────
     # 辅助方法
     # ─────────────────────────────────────────────────────────────────────────
@@ -1699,16 +1458,6 @@ class OpsMindAgent:
     ) -> str:
         """构建 System Prompt"""
         has_file = bool(file_path and os.path.exists(file_path))
-        db_conn = ((session_metadata or {}).get("db_connection"))
-        db_section = ""
-        if isinstance(db_conn, dict):
-            db_section = (
-                "\n"
-                "数据库补充能力：\n"
-                f"- 当前已连接数据库：{db_conn.get('name')}（{db_conn.get('db_type')} / {db_conn.get('database')}）\n"
-                "- 先调用 get_db_schema 理解表结构，再调用 execute_sql 执行只读查询\n"
-                "- execute_sql 的结果会自动登记为当前会话数据集，后续可继续走数据分析工具\n"
-            )
 
         # ── 基础身份 ──────────────────────────────────────────────────────────
         base = (
@@ -1737,11 +1486,9 @@ class OpsMindAgent:
                 "- 若用户想分析具体数据，引导其上传 Excel 或 CSV 文件\n"
                 "- 回答应简洁有力，优先给出可操作的建议，而非泛泛而谈\n"
                 "- 使用 Markdown 格式让回答更易阅读（标题、列表、代码块等）\n\n"
-                "你拥有以下工具（无文件时，query_knowledge_base 始终可用；若当前会话已配置数据库，也可使用 get_db_schema / execute_sql）：\n"
+                "你拥有以下工具：\n"
                 "1. query_knowledge_base：查询企业知识库（政策/制度/规范/流程）\n"
                 "2-4. get_data_info / plan_analysis / execute_analysis：数据分析三步骤（需先上传文件）\n"
-                "5-6. get_db_schema / execute_sql：数据库直连分析（需当前会话已配置数据库）\n"
-                + db_section
             )
         else:
             # ── 有文件模式：数据分析专家 ─────────────────────────────────────
@@ -1754,14 +1501,7 @@ class OpsMindAgent:
                 "2. get_data_info：获取数据文件结构（列名、类型、缺失率、高基数标记）\n"
                 "3. plan_analysis：制定分析计划（确定图表/表格类型和列映射），不渲染图表\n"
                 "4. execute_analysis：执行分析计划（渲染图表、生成表格、撰写洞察）\n"
-                "5. get_db_schema：读取数据库表结构（当前会话已绑定数据库时可用）\n"
-                "6. execute_sql：执行只读 SQL 并把结果注册为当前数据集\n"
-                + "".join(
-                    f"{6 + i + 1}. {s['name']}（Skill）：{s['display_name']} — {s['description'][:40]}\n"
-                    for i, s in enumerate(_SKILL_DEFS)
-                )
-                + "\n"
-                "Skill 工具是端到端分析快捷方式：一次调用完成规划+渲染+洞察，用户目标明确时优先使用。\n\n"
+                "\n"
                 "工作原则：\n"
                 "- 知识类问题（政策/制度/流程）→ 直接调用 query_knowledge_base，无需数据工具\n"
                 "- 方法论/概念类问题 → 直接回答，无需任何工具\n"
@@ -1776,78 +1516,14 @@ class OpsMindAgent:
                 "- get_data_info 中 high_cardinality=true → plan_analysis query 中注明加 top_n 限制\n"
                 "- execute_analysis 返回 failed_charts → 向用户说明原因，不重复相同参数\n"
                 "- 任何工具失败 → 告知原因，不重复相同参数，可换策略或直接给出结论\n"
-                + db_section
             )
-
-    def _handle_invoke_skill(
-        self,
-        skill_name: str,
-        args: Dict[str, Any],
-        file_path: Optional[str],
-        progress_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None,
-        agent_trace: Optional[List[Dict[str, Any]]] = None,
-    ) -> str:
-        """
-        执行 Skill：渲染 prompt → plan_analysis → execute_analysis。
-        一次工具调用完成完整的端到端数据分析流程。
-        """
-        from src.skills.registry import SKILL_INDEX, render_prompt
-
-        skill = SKILL_INDEX.get(skill_name)
-        if not skill:
-            return json.dumps({"error": f"未知 skill: {skill_name}"}, ensure_ascii=False)
-
-        if skill.get("requires_file") and not file_path:
-            return json.dumps(
-                {"error": f"Skill '{skill['display_name']}' 需要数据文件，请先上传文件"},
-                ensure_ascii=False,
-            )
-
-        # 渲染 prompt（仅保留字符串类型的参数值）
-        str_args = {k: v for k, v in args.items() if isinstance(v, str)}
-        try:
-            query = render_prompt(skill_name, str_args)
-        except ValueError as e:
-            return json.dumps({"error": str(e)}, ensure_ascii=False)
-
-        self._record_trace(
-            agent_trace,
-            progress_callback,
-            f"触发 Skill：{skill['display_name']}",
-            phase="skill_invoke",
-        )
-
-        # Step 1: plan_analysis
-        plan_result_str = self._handle_plan_analysis(
-            file_path=file_path,
-            query=query,
-            domain=skill.get("domain"),
-            logic=skill.get("logic"),
-            progress_callback=progress_callback,
-            agent_trace=agent_trace,
-        )
-        plan_result = json.loads(plan_result_str)
-        if not plan_result.get("success"):
-            return plan_result_str
-
-        # Step 2: execute_analysis
-        return self._handle_execute_analysis(
-            file_path=file_path,
-            query=query,
-            chart_plan=plan_result.get("chart_plan", {}),
-            table_plan=plan_result.get("table_plan", {}),
-            domain=skill.get("domain"),
-            logic=skill.get("logic"),
-            progress_callback=progress_callback,
-            agent_trace=agent_trace,
-        )
 
     def _infer_intent(self, tools_used: List[str]) -> str:
         """根据实际调用的工具推断意图类型"""
         has_rag = "query_knowledge_base" in tools_used
         has_data = any(t in tools_used for t in (
-            "get_data_info", "plan_analysis", "execute_analysis", "get_db_schema", "execute_sql"
-        )) or any(t in _SKILL_INDEX for t in tools_used)
+            "get_data_info", "plan_analysis", "execute_analysis",
+        ))
 
         if has_rag and has_data:
             return "MIXED"
@@ -1901,7 +1577,6 @@ class OpsMindAgent:
             "chart_items": memory_chart_items,
             "table_items": memory_table_items,
             "response_blocks": memory_blocks or build_response_blocks_from_markdown(response_text),
-            "db_query_export": None,
         }
 
         # 若有 analyze_data 结果，合并完整数据字段
@@ -1941,18 +1616,6 @@ class OpsMindAgent:
                     r.get("table_items", []),
                     key_fields=("ref", "filename", "url"),
                 )
-
-        if self._last_db_query_result and not self._last_analysis_result:
-            base.update({
-                "db_query_export": self._last_db_query_result,
-                "columns": list(self._last_db_query_result.get("columns", []) or []),
-                "data_shape": f"{self._last_db_query_result.get('total_rows', 0)} rows",
-            })
-            base["table_items"] = self._merge_asset_items(
-                base.get("table_items"),
-                list(self._last_db_query_result.get("table_items", []) or []),
-                key_fields=("ref", "filename", "url"),
-            )
 
         return base
 

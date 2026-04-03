@@ -22,7 +22,6 @@ from src.router import get_intent, route_query, classify_query, IntentResult, Do
 from src.services.context_manager import ContextManager, SessionContext, get_context_manager
 from src.agent import OpsMindAgent
 from src.utils.auth import create_access_token, hash_password, verify_password
-from src.utils.encryption import encrypt
 from src.utils.chat_assets import (
     build_asset_timestamp,
     build_response_blocks_from_markdown,
@@ -33,7 +32,7 @@ from src.utils.chat_assets import (
 )
 
 if TYPE_CHECKING:
-    from src.services import ChromaKBEngine, DataAnalysisEngine, ChatAssistantEngine, DBEngine
+    from src.services import ChromaKBEngine, DataAnalysisEngine, ChatAssistantEngine
 
 load_dotenv()
 
@@ -111,7 +110,6 @@ class OpsMindCore:
         self.chat_engine: Optional["ChatAssistantEngine"] = None
         self.kb_engine: Optional["ChromaKBEngine"] = None
         self.data_engine: Optional["DataAnalysisEngine"] = None
-        self.db_engine: Optional["DBEngine"] = None
         self.agent: Optional[OpsMindAgent] = None
 
         self.current_state = WorkflowState.IDLE
@@ -302,14 +300,6 @@ class OpsMindCore:
             )
         return self.data_engine
 
-    def _ensure_db_engine(self) -> "DBEngine":
-        """按需初始化数据库直连引擎。"""
-        if self.db_engine is None:
-            from src.services import DBEngine
-            logger.info("按需初始化数据库直连引擎...")
-            self.db_engine = DBEngine()
-        return self.db_engine
-
     def _ensure_agent(self) -> OpsMindAgent:
         """按需初始化 ReAct Agent。"""
         if self.agent is None:
@@ -317,7 +307,6 @@ class OpsMindCore:
             self.agent = OpsMindAgent(
                 knowledge_engine=self._ensure_kb_engine,
                 data_engine=self._ensure_data_engine,
-                db_engine=self._ensure_db_engine,
                 attach_data_file=self.set_uploaded_file,
                 charts_path=self.charts_path
             )
@@ -338,17 +327,9 @@ class OpsMindCore:
         Returns:
             新会话ID
         """
-        previous_session_id = self.current_session_id if user_id is None else None
         session_id = self.context_manager.create_session(title, user_id=user_id)
         self.current_state = WorkflowState.IDLE
         self.current_intent = None
-
-        if (
-            self.db_engine is not None
-            and previous_session_id
-            and previous_session_id != session_id
-        ):
-            self.db_engine.release_session(previous_session_id)
 
         if self.data_engine is not None:
             if hasattr(self.data_engine, "set_table_config"):
@@ -367,19 +348,11 @@ class OpsMindCore:
         Returns:
             是否切换成功
         """
-        previous_session_id = self.current_session_id if user_id is None else None
         result = self.context_manager.switch_session(session_id, user_id=user_id)
         if result:
             self.current_state = WorkflowState.IDLE
             self.current_intent = None
 
-            if (
-                self.db_engine is not None
-                and previous_session_id
-                and previous_session_id != session_id
-            ):
-                self.db_engine.release_session(previous_session_id)
-            
             file_path = self.context_manager.get_session_file(session_id, user_id=user_id)
             if file_path and os.path.exists(file_path) and self.data_engine is not None:
                 self.data_engine.charts_path = self.charts_path
@@ -397,8 +370,6 @@ class OpsMindCore:
         Returns:
             是否删除成功
         """
-        if self.db_engine is not None:
-            self.db_engine.release_session(session_id)
         return self.context_manager.delete_session(session_id, user_id=user_id)
     
     def list_sessions(self, user_id: Optional[str] = None) -> List[Dict]:
@@ -451,119 +422,6 @@ class OpsMindCore:
             if hasattr(self.data_engine, "set_preprocess_config"):
                 self.data_engine.set_preprocess_config(None)
         logger.info(f"上传文件: {file_path} -> 会话: {session_id}")
-
-    def _normalize_db_connection_payload(
-        self,
-        payload: Dict[str, Any],
-        *,
-        require_password: bool,
-    ) -> Dict[str, Any]:
-        raw = dict(payload or {})
-        db_type = str(raw.get("db_type") or "").strip().lower()
-        if db_type not in {"mysql", "sqlite"}:
-            raise ValueError("数据库类型仅支持 mysql 或 sqlite")
-
-        name = str(raw.get("name") or "").strip()
-        if not name:
-            raise ValueError("数据库连接名称不能为空")
-
-        if db_type == "sqlite":
-            host = str(raw.get("host") or "").strip()
-            if not host:
-                raise ValueError("SQLite 连接必须提供文件路径")
-            sqlite_path = self._ensure_db_engine()._validate_sqlite_path(host)
-            return {
-                "name": name,
-                "db_type": "sqlite",
-                "host": str(sqlite_path),
-                "port": None,
-                "database": str(raw.get("database") or sqlite_path.stem),
-                "username": None,
-                "password_enc": None,
-            }
-
-        host = str(raw.get("host") or "").strip()
-        database = str(raw.get("database") or "").strip()
-        username = str(raw.get("username") or "").strip()
-        if not all([host, database, username]):
-            raise ValueError("MySQL 连接必须提供 host、database、username")
-
-        password = raw.get("password")
-        password_enc = raw.get("password_enc")
-        if not password_enc:
-            if require_password and not password:
-                raise ValueError("MySQL 连接必须提供密码")
-            if password:
-                password_enc = encrypt(str(password))
-
-        if not password_enc:
-            raise ValueError("缺少可用的数据库密码")
-
-        port = raw.get("port")
-        return {
-            "name": name,
-            "db_type": "mysql",
-            "host": host,
-            "port": int(port or 3306),
-            "database": database,
-            "username": username,
-            "password_enc": str(password_enc),
-        }
-
-    def get_db_connection_info(
-        self,
-        session_id: str,
-        user_id: Optional[str] = None,
-    ) -> Optional[Dict[str, Any]]:
-        session = self._require_session(session_id, user_id=user_id)
-        from src.services import sanitize_connection_info
-        return sanitize_connection_info((session.get("metadata") or {}).get("db_connection"))
-
-    def set_db_connection(
-        self,
-        session_id: str,
-        payload: Dict[str, Any],
-        user_id: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        session = self._require_session(session_id, user_id=user_id)
-        conn_config = self._normalize_db_connection_payload(payload, require_password=True)
-        test_result = self._ensure_db_engine().test_connection(conn_config)
-        if not test_result.get("success"):
-            raise ValueError(test_result.get("error") or "数据库连接失败")
-
-        metadata = dict(session.get("metadata") or {})
-        metadata["db_connection"] = conn_config
-        self.context_manager.db.update_session(session_id, user_id=user_id, metadata=metadata)
-        self.context_manager._session_cache.pop(session_id, None)
-        self._ensure_db_engine().release_session(session_id)
-        info = self.get_db_connection_info(session_id, user_id=user_id)
-        return dict(info or {})
-
-    def remove_db_connection(self, session_id: str, user_id: Optional[str] = None) -> bool:
-        session = self._require_session(session_id, user_id=user_id)
-        metadata = dict(session.get("metadata") or {})
-        existed = "db_connection" in metadata
-        metadata.pop("db_connection", None)
-        self.context_manager.db.update_session(session_id, user_id=user_id, metadata=metadata)
-        self.context_manager._session_cache.pop(session_id, None)
-        if self.db_engine is not None:
-            self.db_engine.release_session(session_id)
-        return existed
-
-    def test_db_connection(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        conn_config = self._normalize_db_connection_payload(payload, require_password=True)
-        return self._ensure_db_engine().test_connection(conn_config)
-
-    def test_session_db_connection(
-        self,
-        session_id: str,
-        user_id: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        session = self._require_session(session_id, user_id=user_id)
-        conn_config = ((session.get("metadata") or {}).get("db_connection"))
-        if not isinstance(conn_config, dict):
-            raise ValueError("当前会话尚未配置数据库连接")
-        return self._ensure_db_engine().test_connection(conn_config)
 
     def ingest_knowledge_document(self, file_path: str, source_name: Optional[str] = None) -> Dict[str, Any]:
         """
@@ -1346,38 +1204,18 @@ class OpsMindCore:
         route_info: Dict[str, Any],
         *,
         has_file: bool,
-        has_db_connection: bool = False,
     ) -> Tuple[IntentType, Dict[str, Any]]:
-        """
+        “””
         对低置信度 CHAT 结果做保守降级。
 
-        当模型把“有文件的数据分析请求”低置信识别成 CHAT 时，优先转回 DATA，
+        当模型把”有文件的数据分析请求”低置信识别成 CHAT 时，优先转回 DATA，
         避免纯聊天分支吞掉本该进入分析链路的请求。
-        """
-        confidence = route_info.get("confidence")
+        “””
+        confidence = route_info.get(“confidence”)
         try:
             confidence = float(confidence)
         except (TypeError, ValueError):
             return intent, route_info
-
-        normalized = query.lower()
-
-        if intent == IntentType.CHAT and has_db_connection:
-            db_keywords = (
-                "数据库", "sql", "schema", "表结构", "字段",
-                "select", "from ", "where ", "join ", "查询表",
-            )
-            if any(keyword in normalized for keyword in db_keywords):
-                logger.info("CHAT 命中数据库信号且会话已配置数据库，降级为 DATA 处理")
-                return (
-                    IntentType.DATA,
-                    {
-                        **route_info,
-                        "primary": IntentType.DATA.value,
-                        "needs_data": True,
-                        "route_reason": "db_capability_chat_demoted_to_data",
-                    },
-                )
 
         if intent != IntentType.CHAT or confidence >= 0.65 or not has_file:
             return intent, route_info
@@ -2077,8 +1915,6 @@ class OpsMindCore:
                 if user:
                     session_metadata["__user_id"] = user_id
                     session_metadata["__is_admin"] = bool(user.get("is_admin"))
-            has_db_connection = isinstance(session_metadata.get("db_connection"), dict)
-
             # 若有文件但文件已不存在，清除并提示
             if file_path and not os.path.exists(file_path):
                 logger.warning(f"文件已丢失: {file_path}，清除会话文件记录")
@@ -2108,7 +1944,6 @@ class OpsMindCore:
                 intent=intent,
                 route_info=route_info,
                 has_file=file_path is not None,
-                has_db_connection=has_db_connection,
             )
             capabilities = self._derive_route_capabilities(
                 query=query,

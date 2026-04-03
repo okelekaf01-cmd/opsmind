@@ -279,7 +279,6 @@ export default function SettingsPage() {
                 style={fieldStyle}
               >
                 <option value="chat">聊天工作台</option>
-                <option value="data-sources">数据源</option>
                 <option value="knowledge">知识库</option>
                 <option value="settings">设置</option>
               </select>

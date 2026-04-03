@@ -26,7 +26,7 @@ export interface LoginResponse {
 
 export interface WorkbenchSettings {
   theme: 'dark' | 'light'
-  default_home: 'chat' | 'data-sources' | 'knowledge' | 'settings'
+  default_home: 'chat' | 'knowledge' | 'settings'
   default_report_format: 'md' | 'pdf'
   context_auto_compress_enabled: boolean
   context_auto_compress_threshold: number
@@ -161,57 +161,6 @@ export interface PreprocessingIssues {
   inform_issues: PreprocessIssue[]
 }
 
-export interface DBConnectionInfo {
-  name: string
-  db_type: 'mysql' | 'sqlite'
-  host: string
-  port?: number | null
-  database?: string | null
-  username?: string | null
-}
-
-export interface DBConnectionDraft extends DBConnectionInfo {
-  password?: string | null
-}
-
-export interface DBTestResponse {
-  success: boolean
-  latency_ms?: number | null
-  error?: string | null
-}
-
-export interface DBQueryExport {
-  mode: 'inline' | 'exported'
-  filename: string
-  total_rows: number
-  columns: string[]
-  preview_rows: Record<string, unknown>[]
-  message: string
-  file_path?: string
-}
-
-export interface ReportTableData {
-  columns: string[]
-  rows: Record<string, unknown>[]
-}
-
-export interface ReportSection {
-  heading: string
-  content: string
-  charts: string[]
-  tables: ReportTableData[]
-}
-
-export interface ReportPreview {
-  title: string
-  generated_at: string
-  session_id: string
-  user_display_name: string
-  summary: string
-  sections: ReportSection[]
-  data_sources: string[]
-}
-
 // ── 消息 ──────────────────────────────────────────────────────
 
 export interface Message {
@@ -231,7 +180,6 @@ export interface Message {
   tools?:      ToolCall[]                   // 降级方案合成的工具调用列表
   agentTrace?: AgentTraceEntry[]
   preprocessingIssues?: PreprocessingIssues
-  dbQueryExport?: DBQueryExport
   isStreaming?: boolean                     // 流式进行中标记
   error?:      boolean                      // 断线/失败态
   metadata?:   Record<string, unknown>

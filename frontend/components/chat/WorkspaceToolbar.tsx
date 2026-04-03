@@ -2,7 +2,6 @@
 
 import { AnimatePresence, motion } from 'framer-motion'
 import { Activity, SlidersHorizontal } from 'lucide-react'
-import { ReportExportButton } from '@/components/chat/ReportExportButton'
 import { SidebarChartSettings } from '@/components/sidebar/SidebarChartSettings'
 import { SidebarSessionTools } from '@/components/sidebar/SidebarSessionTools'
 import { SidebarSystemStatus } from '@/components/sidebar/SidebarSystemStatus'
@@ -56,7 +55,6 @@ export function WorkspaceToolbar({
             paddingBottom: '2px',
           }}
         >
-          <ReportExportButton />
           {PANEL_META.map(item => {
             const Icon = item.icon
             const active = activePanel === item.key
