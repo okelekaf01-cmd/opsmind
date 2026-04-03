@@ -2304,6 +2304,7 @@ class OpsMindCore:
                         "table_plan": result.get("table_plan"),
                         "preprocessing_issues": result.get("preprocessing_issues"),
                         "db_query_export": result.get("db_query_export"),
+                        "file_path": file_path,
                     }
                 )
                 self.context_manager.auto_title_from_first_message(session_id)

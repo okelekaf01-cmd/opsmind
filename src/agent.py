@@ -415,7 +415,7 @@ class OpsMindAgent:
         agent_trace: List[Dict[str, Any]] = []
         tools_used: List[str] = []
         raw_history = (session_messages or [])[-10:]
-        self._analysis_memory_snapshot = self._extract_recent_analysis_memory(raw_history)
+        self._analysis_memory_snapshot = self._extract_recent_analysis_memory(raw_history, file_path)
 
         def _fallback(reason: str) -> Dict[str, Any]:
             logger.warning(f"[Agent] 直接路径回退 ReAct: {reason}")
@@ -563,7 +563,7 @@ class OpsMindAgent:
         session_metadata = dict(session_metadata or {})
         system_prompt = self._build_system_prompt(file_path, session_metadata)
         raw_history = (session_messages or [])[-10:]
-        self._analysis_memory_snapshot = self._extract_recent_analysis_memory(raw_history)
+        self._analysis_memory_snapshot = self._extract_recent_analysis_memory(raw_history, file_path)
         analysis_memory_message = self._build_analysis_memory_message(self._analysis_memory_snapshot)
         # 只保留 role/content 字段，去除数据库附加字段（id, session_id, metadata 等）
         history = [
@@ -1128,13 +1128,27 @@ class OpsMindAgent:
         return merged
 
     @staticmethod
-    def _extract_recent_analysis_memory(raw_history: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-        """提取最近一次分析记忆，并为图表/表格生成可复用的稳定 memory refs。"""
+    def _extract_recent_analysis_memory(
+        raw_history: List[Dict[str, Any]],
+        current_file_path: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """提取最近一次分析记忆，并为图表/表格生成可复用的稳定 memory refs。
+
+        若 current_file_path 与历史消息中记录的 file_path 不同，跳过该消息，
+        避免跨文件串流（切换文件时引用上一份文件的图表）。
+        """
         for message in reversed(raw_history):
             if message.get("role") != "assistant":
                 continue
 
             metadata = message.get("metadata") or {}
+
+            # 文件隔离：若当前有文件，只复用同一文件的分析记忆
+            if current_file_path:
+                msg_file = metadata.get("file_path")
+                if msg_file and msg_file != current_file_path:
+                    continue
+
             chart_plan = metadata.get("chart_plan") or {}
             table_plan = metadata.get("table_plan") or {}
             charts = normalize_chart_items(metadata.get("charts"))

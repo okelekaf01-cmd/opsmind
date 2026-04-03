@@ -51,6 +51,13 @@ data/exports/
 data/uploads/
 data/chroma_db/
 data/opsmind.db
+data/testdata/
+
+# 测试报告
+tests/lighthouse/reports/
+
+# 文档草稿（开发期间的临时文档）
+docs/
 
 # Claude Code 本地配置
 .claude/
