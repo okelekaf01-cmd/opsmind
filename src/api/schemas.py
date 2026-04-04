@@ -51,7 +51,7 @@ class UpdateProfileRequest(BaseModel):
 
 class WorkbenchSettings(BaseModel):
     theme: Literal["dark", "light"] = "dark"
-    default_home: Literal["chat", "data-sources", "knowledge", "settings"] = "chat"
+    default_home: Literal["chat", "knowledge", "settings"] = "chat"
     default_report_format: Literal["md", "pdf"] = "md"
     context_auto_compress_enabled: bool = True
     context_auto_compress_threshold: int = Field(default=24, ge=8, le=200)
@@ -61,7 +61,7 @@ class WorkbenchSettings(BaseModel):
 
 class WorkbenchSettingsUpdate(BaseModel):
     theme: Optional[Literal["dark", "light"]] = None
-    default_home: Optional[Literal["chat", "data-sources", "knowledge", "settings"]] = None
+    default_home: Optional[Literal["chat", "knowledge", "settings"]] = None
     default_report_format: Optional[Literal["md", "pdf"]] = None
     context_auto_compress_enabled: Optional[bool] = None
     context_auto_compress_threshold: Optional[int] = Field(default=None, ge=8, le=200)
@@ -279,55 +279,6 @@ class TableItem(BaseModel):
 class ChatRequest(BaseModel):
     session_id: str
     query: str
-
-
-class DBConnectionCreate(BaseModel):
-    name: str
-    db_type: Literal["mysql", "sqlite"]
-    host: str
-    port: Optional[int] = None
-    database: Optional[str] = None
-    username: Optional[str] = None
-    password: Optional[str] = None
-
-
-class DBConnectionInfo(BaseModel):
-    name: str
-    db_type: str
-    host: str
-    port: Optional[int] = None
-    database: Optional[str] = None
-    username: Optional[str] = None
-
-
-class DBTestResponse(BaseModel):
-    success: bool
-    latency_ms: Optional[int] = None
-    error: Optional[str] = None
-
-
-# ── 报告导出 ────────────────────────────────────────────────────────────────
-
-class ReportTableData(BaseModel):
-    columns: List[str]
-    rows: List[Dict[str, Any]]
-
-
-class ReportSectionInfo(BaseModel):
-    heading: str
-    content: str
-    charts: List[str] = Field(default_factory=list)
-    tables: List[ReportTableData] = Field(default_factory=list)
-
-
-class ReportPreviewResponse(BaseModel):
-    title: str
-    generated_at: str
-    session_id: str
-    user_display_name: str
-    summary: str
-    sections: List[ReportSectionInfo]
-    data_sources: List[str]
 
 
 # ── 文件清除 ────────────────────────────────────────────────────────────────

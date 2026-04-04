@@ -1205,17 +1205,20 @@ class OpsMindCore:
         *,
         has_file: bool,
     ) -> Tuple[IntentType, Dict[str, Any]]:
-        “””
-        对低置信度 CHAT 结果做保守降级。
+        """
+        Apply a conservative fallback for low-confidence CHAT routes.
 
-        当模型把”有文件的数据分析请求”低置信识别成 CHAT 时，优先转回 DATA，
-        避免纯聊天分支吞掉本该进入分析链路的请求。
-        “””
-        confidence = route_info.get(“confidence”)
+        When a file-backed data analysis request is misclassified as CHAT with
+        low confidence, prefer routing it back to DATA to avoid skipping the
+        analysis path.
+        """
+        confidence = route_info.get("confidence")
         try:
             confidence = float(confidence)
         except (TypeError, ValueError):
             return intent, route_info
+
+        normalized = query.lower()
 
         if intent != IntentType.CHAT or confidence >= 0.65 or not has_file:
             return intent, route_info

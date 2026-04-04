@@ -61,7 +61,7 @@ export function ChatPanel({ streaming, onRetry }: ChatPanelProps) {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
     previousLastMessageIdRef.current = latestMessageId
     previousStreamingVisibleRef.current = Boolean(streaming)
-  }, [messages, streaming, streaming?.content, streaming?.preprocessingIssues, streaming?.dbQueryExport, streaming?.blocks, streaming?.charts.length, streaming?.tables.length])
+  }, [messages, streaming, streaming?.content, streaming?.preprocessingIssues, streaming?.blocks, streaming?.charts.length, streaming?.tables.length])
 
   useEffect(() => {
     shouldAutoScrollRef.current = true
