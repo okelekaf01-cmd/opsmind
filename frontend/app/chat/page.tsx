@@ -265,11 +265,11 @@ export default function ChatPage() {
           finalize(sid)
         },
 
-        onError() {
+        onError(errMsg) {
           commitStreaming(prev => prev ? {
             ...prev,
             error: true,
-            errorMessage: '连接中断，内容可能不完整',
+            errorMessage: errMsg,
           } : prev)
           dispatch({ type: 'SET_STREAMING', isStreaming: false })
         },
