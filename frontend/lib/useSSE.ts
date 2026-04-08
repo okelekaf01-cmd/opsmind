@@ -106,10 +106,12 @@ export function useSSE() {
 
         if (err instanceof Error && err.message === 'HTTP 409') {
           opts.onError('当前会话仍在处理中，请稍后再试')
-          throw err
+          throw err   // 停止重试
         }
 
-        opts.onError('连接中断，内容可能不完整')
+        // 其他错误（网络抖动等）：通知用户后停止，让用户手动重试
+        opts.onError('连接已断开，请重新发送消息')
+        opts.onDone()   // 重置前端 loading 状态，让用户能重新发送
         throw err
       },
     })

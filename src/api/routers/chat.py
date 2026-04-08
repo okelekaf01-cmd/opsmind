@@ -22,11 +22,12 @@ import asyncio
 import json
 import os
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from src.api.dependencies import get_current_user
@@ -41,7 +42,8 @@ router = APIRouter()
 TOKEN_CHUNK_SIZE = 20  # 每个 token 事件携带的字符数（模拟打字效果）
 CHARTS_DIR = Path("./data/exports/charts")
 _ACTIVE_CHAT_SESSION_LOCK = threading.Lock()
-_ACTIVE_CHAT_SESSIONS: set[str] = set()
+_ACTIVE_CHAT_SESSIONS: dict[str, float] = {}   # session_id → start timestamp
+_SESSION_TIMEOUT = 300  # 5 分钟后自动释放孤立 session
 
 # Plotly HTML 包装模板（用字符串拼接避免 .format() 解析 JSON 里的花括号）
 _PLOTLY_PRE = """\
@@ -67,6 +69,7 @@ Plotly.newPlot("fig",fig.data,fig.layout,{responsive:true});
 </html>"""
 @router.post("/chat/stream")
 async def stream_chat(
+    request: Request,
     body: ChatRequest,
     core: OpsMindCore = Depends(get_opsmind_core),
     current_user=Depends(get_current_user),
@@ -79,12 +82,13 @@ async def stream_chat(
         )
 
     with _ACTIVE_CHAT_SESSION_LOCK:
-        if session_id in _ACTIVE_CHAT_SESSIONS:
+        start_ts = _ACTIVE_CHAT_SESSIONS.get(session_id, 0)
+        if start_ts > 0 and time.time() - start_ts < _SESSION_TIMEOUT:
             return JSONResponse(
                 status_code=409,
                 content={"detail": "当前会话仍在处理中，请稍后再试"},
             )
-        _ACTIVE_CHAT_SESSIONS.add(session_id)
+        _ACTIVE_CHAT_SESSIONS[session_id] = time.time()
 
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
@@ -130,7 +134,7 @@ async def stream_chat(
             )
         finally:
             with _ACTIVE_CHAT_SESSION_LOCK:
-                _ACTIVE_CHAT_SESSIONS.discard(session_id)
+                _ACTIVE_CHAT_SESSIONS.pop(session_id, None)
             loop.call_soon_threadsafe(queue.put_nowait, None)
 
     asyncio.create_task(run_query())
@@ -149,6 +153,11 @@ async def stream_chat(
             try:
                 item = await asyncio.wait_for(queue.get(), timeout=_HEARTBEAT_INTERVAL)
             except asyncio.TimeoutError:
+                # 客户端断开时提前释放 session 锁，允许重连
+                if await request.is_disconnected():
+                    with _ACTIVE_CHAT_SESSION_LOCK:
+                        _ACTIVE_CHAT_SESSIONS.pop(session_id, None)
+                    return
                 yield ": heartbeat\n\n"
                 continue
             if item is None:

@@ -2030,6 +2030,16 @@ class OpsMindAgent:
                 chart_refs=chart_refs,
                 table_refs=table_refs,
             )
+        else:
+            # stdout 里没有 [[chart_ref:xxx]] 标记时，parse_response_blocks 只返回
+            # paragraph 块，chart/table refs 会被丢弃。将未出现的 refs 追加到末尾。
+            matched = {b["ref"] for b in response_blocks if b.get("type") in {"chart_ref", "table_ref"}}
+            for ref in chart_refs:
+                if ref not in matched:
+                    response_blocks.append({"type": "chart_ref", "ref": ref})
+            for ref in table_refs:
+                if ref not in matched:
+                    response_blocks.append({"type": "table_ref", "ref": ref})
 
         # 累积写入 _last_analysis_result：chart_items / table_items 追加，不覆盖前轮产出
         prev = self._last_analysis_result or {}
