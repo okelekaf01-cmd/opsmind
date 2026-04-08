@@ -158,7 +158,7 @@ async def stream_chat(
                     with _ACTIVE_CHAT_SESSION_LOCK:
                         _ACTIVE_CHAT_SESSIONS.pop(session_id, None)
                     return
-                yield ": heartbeat\n\n"
+                yield "event: keepalive\ndata: {}\n\n"
                 continue
             if item is None:
                 break

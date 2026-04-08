@@ -1,10 +1,10 @@
 /**
  * SSE helper built on top of @microsoft/fetch-event-source.
  *
- * We keep the client-side policy intentionally simple:
  * - POST body is supported
- * - no automatic reconnect
- * - abort stays silent
+ * - Liveness timer: if no frame arrives within 45s (backend sends keepalive
+ *   every 15s), the connection is considered dead → abort + notify caller
+ * - No automatic reconnect: caller decides whether to retry
  */
 
 import {
@@ -21,6 +21,8 @@ import type {
 } from '@/types'
 import { resolveApiUrl } from '@/lib/api'
 import { getToken } from '@/lib/auth'
+
+const LIVENESS_TIMEOUT_MS = 45_000   // 45s — backend keepalive interval is 15s
 
 export type SSEMessage =
   | { event: 'status'; data: { message: string } }
@@ -68,6 +70,34 @@ export function useSSE() {
     signal:       AbortSignal,
     deepThinking: boolean = false,
   ): void => {
+    // Liveness timer: reset on every frame, fire if silent for 45s
+    let livenessTimer: ReturnType<typeof setTimeout> | null = null
+
+    const resetLiveness = () => {
+      if (livenessTimer !== null) clearTimeout(livenessTimer)
+      livenessTimer = setTimeout(() => {
+        // No frame received for 45s — connection is dead
+        opts.onError('连接已断开，请重新发送消息')
+        opts.onDone()
+        abortController.abort()
+      }, LIVENESS_TIMEOUT_MS)
+    }
+
+    const clearLiveness = () => {
+      if (livenessTimer !== null) {
+        clearTimeout(livenessTimer)
+        livenessTimer = null
+      }
+    }
+
+    // Internal abort controller so the liveness timer can abort independently
+    // of the caller's signal
+    const abortController = new AbortController()
+    signal.addEventListener('abort', () => {
+      clearLiveness()
+      abortController.abort()
+    })
+
     fetchEventSource(resolveApiUrl('/api/chat/stream'), {
       method: 'POST',
       headers: {
@@ -75,17 +105,23 @@ export function useSSE() {
         ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
       },
       body: JSON.stringify({ session_id: sessionId, query, deep_thinking: deepThinking }),
-      signal,
+      signal: abortController.signal,
 
       async onopen(res) {
         if (!res.ok) {
           throw new Error(`HTTP ${res.status}`)
         }
+        resetLiveness()   // start timer once connection is open
       },
 
       onmessage(ev: EventSourceMessage) {
+        resetLiveness()   // any frame (including keepalive) resets the timer
+
         const eventType = ev.event as SSEMessage['event']
         if (!eventType) return
+
+        // keepalive is a server-side heartbeat — reset timer but don't forward
+        if (eventType === ('keepalive' as SSEMessage['event'])) return
 
         let parsed: unknown
         try {
@@ -97,11 +133,14 @@ export function useSSE() {
         opts.onMessage({ event: eventType, data: parsed } as SSEMessage)
 
         if (eventType === 'done') {
+          clearLiveness()
           opts.onDone()
         }
       },
 
       onerror(err) {
+        clearLiveness()
+
         if ((err as Error)?.name === 'AbortError') return
 
         if (err instanceof Error && err.message === 'HTTP 409') {
