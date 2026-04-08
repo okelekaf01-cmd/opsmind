@@ -58,7 +58,7 @@ interface RequestOptions extends RequestInit {
 }
 
 export const API_BASE =
-  process.env.NEXT_PUBLIC_API_BASE?.replace(/\/$/, '') || 'http://127.0.0.1:8000'
+  process.env.NEXT_PUBLIC_API_BASE?.replace(/\/$/, '') || ''
 
 export function resolveApiUrl(path: string): string {
   return `${API_BASE}${path.startsWith('/') ? path : `/${path}`}`
