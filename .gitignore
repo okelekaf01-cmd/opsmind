@@ -59,6 +59,9 @@ docs/
 resume_project_description.md
 PROJECT_STRUCTURE.md
 
+# Sandbox 日志
+sandbox/*.log
+
 # Claude Code 本地配置
 .claude/
 
