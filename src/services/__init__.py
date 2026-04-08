@@ -24,6 +24,13 @@ _EXPORTS: Dict[str, Tuple[str, str]] = {
     "create_recommender": (".chart_recommender", "create_recommender"),
     "ChartRecommendation": (".chart_recommender", "ChartRecommendation"),
     "TableRecommendation": (".chart_recommender", "TableRecommendation"),
+    "SandboxRunner": (".sandbox_runner", "SandboxRunner"),
+    "SandboxSettings": (".sandbox_types", "SandboxSettings"),
+    "SandboxExecutionRequest": (".sandbox_types", "SandboxExecutionRequest"),
+    "SandboxExecutionResult": (".sandbox_types", "SandboxExecutionResult"),
+    "MockSandboxProvider": (".sandbox_provider_mock", "MockSandboxProvider"),
+    "LocalDockerSandboxProvider": (".sandbox_provider_local_docker", "LocalDockerSandboxProvider"),
+    "VolcengineSandboxProvider": (".sandbox_provider_volcengine", "VolcengineSandboxProvider"),
 }
 
 __all__ = list(_EXPORTS)

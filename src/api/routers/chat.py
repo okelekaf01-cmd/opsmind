@@ -21,12 +21,13 @@ SSE 事件规范：
 import asyncio
 import json
 import os
+import threading
 from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
 from fastapi import APIRouter, Depends
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from src.api.dependencies import get_current_user
 from src.api.deps import get_opsmind_core
@@ -39,6 +40,8 @@ router = APIRouter()
 
 TOKEN_CHUNK_SIZE = 20  # 每个 token 事件携带的字符数（模拟打字效果）
 CHARTS_DIR = Path("./data/exports/charts")
+_ACTIVE_CHAT_SESSION_LOCK = threading.Lock()
+_ACTIVE_CHAT_SESSIONS: set[str] = set()
 
 # Plotly HTML 包装模板（用字符串拼接避免 .format() 解析 JSON 里的花括号）
 _PLOTLY_PRE = """\
@@ -68,6 +71,21 @@ async def stream_chat(
     core: OpsMindCore = Depends(get_opsmind_core),
     current_user=Depends(get_current_user),
 ):
+    session_id = (body.session_id or "").strip()
+    if not session_id:
+        return JSONResponse(
+            status_code=400,
+            content={"detail": "session_id 不能为空"},
+        )
+
+    with _ACTIVE_CHAT_SESSION_LOCK:
+        if session_id in _ACTIVE_CHAT_SESSIONS:
+            return JSONResponse(
+                status_code=409,
+                content={"detail": "当前会话仍在处理中，请稍后再试"},
+            )
+        _ACTIVE_CHAT_SESSIONS.add(session_id)
+
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
 
@@ -84,9 +102,10 @@ async def stream_chat(
                 asyncio.to_thread(
                     core.process_query,
                     body.query,
-                    body.session_id,
+                    session_id,
                     status_callback,
                     current_user["id"],
+                    body.deep_thinking,
                 ),
                 timeout=API_REQUEST_TIMEOUT_SECONDS,
             )
@@ -110,6 +129,8 @@ async def stream_chat(
                 {"event": "error", "data": {"message": str(e)}},
             )
         finally:
+            with _ACTIVE_CHAT_SESSION_LOCK:
+                _ACTIVE_CHAT_SESSIONS.discard(session_id)
             loop.call_soon_threadsafe(queue.put_nowait, None)
 
     asyncio.create_task(run_query())

@@ -14,14 +14,18 @@ import {
 } from 'lucide-react'
 import { AppShell } from '@/components/layout/AppShell'
 import {
+  adminResetUserPassword,
   changePassword,
+  getAdminUsers,
   getAdminSettings,
   getCurrentUser,
   getWorkbenchSettings,
   logout,
+  updateAdminUser,
   updateAdminSettings,
   updateProfile,
   updateWorkbenchSettings,
+  type AdminManagedUser,
 } from '@/lib/api'
 import { clearToken } from '@/lib/auth'
 import type { AdminSettings, WorkbenchSettings } from '@/types'
@@ -29,7 +33,7 @@ import type { AdminSettings, WorkbenchSettings } from '@/types'
 type Scope = 'my' | 'workbench' | 'admin'
 type MySection = 'profile' | 'security'
 type WorkbenchSection = 'experience' | 'memory'
-type AdminSection = 'platform' | 'governance'
+type AdminSection = 'platform' | 'governance' | 'users'
 
 function applyTheme(theme: 'dark' | 'light') {
   if (typeof window === 'undefined') return
@@ -51,6 +55,7 @@ export default function SettingsPage() {
 
   const [displayName, setDisplayName] = useState('')
   const [email, setEmail] = useState('')
+  const [currentUserId, setCurrentUserId] = useState('')
   const [isAdmin, setIsAdmin] = useState(false)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -60,17 +65,27 @@ export default function SettingsPage() {
   const [newPassword, setNewPassword] = useState('')
   const [workbench, setWorkbench] = useState<WorkbenchSettings | null>(null)
   const [adminSettings, setAdminSettings] = useState<AdminSettings | null>(null)
+  const [adminUsers, setAdminUsers] = useState<AdminManagedUser[]>([])
+  const [adminUsersLoading, setAdminUsersLoading] = useState(false)
+  const [adminUsersError, setAdminUsersError] = useState<string | null>(null)
+  const [adminUsersMessage, setAdminUsersMessage] = useState<string | null>(null)
+  const [adminUserDrafts, setAdminUserDrafts] = useState<Record<string, string>>({})
+  const [adminPasswordDrafts, setAdminPasswordDrafts] = useState<
+    Record<string, { password: string; confirm: string }>
+  >({})
+  const [adminSavingUserId, setAdminSavingUserId] = useState<string | null>(null)
+  const [adminResettingUserId, setAdminResettingUserId] = useState<string | null>(null)
 
   const scopeMeta = useMemo(() => {
     const items: Array<{ key: Scope; label: string; desc: string; icon: typeof UserRound }> = [
-      { key: 'my' as const, label: '我的设置', desc: '个人资料、登录安全与通知偏好', icon: UserRound },
-      { key: 'workbench' as const, label: '工作台设置', desc: '默认首页、主题和上下文记忆行为', icon: LayoutGrid },
+      { key: 'my' as const, label: 'My settings', desc: 'Profile, login security, and notification preferences.', icon: UserRound },
+      { key: 'workbench' as const, label: 'Workbench', desc: 'Default home, theme, and context memory behavior.', icon: LayoutGrid },
     ]
     if (isAdmin) {
       items.push({
         key: 'admin' as const,
-        label: '管理设置',
-        desc: '系统默认值、图表路径和治理策略',
+        label: 'Admin settings',
+        desc: 'Platform defaults, governance, and user management.',
         icon: SlidersHorizontal,
       })
     }
@@ -86,6 +101,7 @@ export default function SettingsPage() {
           getCurrentUser(),
           getWorkbenchSettings(),
         ])
+        setCurrentUserId(user.id)
         setDisplayName(user.display_name)
         setEmail(user.email)
         setIsAdmin(user.is_admin)
@@ -95,11 +111,26 @@ export default function SettingsPage() {
         if (user.is_admin) {
           const nextAdminSettings = await getAdminSettings()
           setAdminSettings(nextAdminSettings)
+          try {
+            const nextAdminUsers = await getAdminUsers()
+            setAdminUsers(nextAdminUsers)
+            setAdminUserDrafts(
+              Object.fromEntries(
+                nextAdminUsers.map(account => [account.id, account.display_name]),
+              ),
+            )
+            setAdminPasswordDrafts({})
+            setAdminUsersError(null)
+          } catch (adminUsersErr) {
+            setAdminUsersError(
+              adminUsersErr instanceof Error ? adminUsersErr.message : 'Failed to load users',
+            )
+          }
         } else {
           setAdminSettings(null)
         }
       } catch (err) {
-        setError(err instanceof Error ? err.message : '加载设置失败')
+        setError(err instanceof Error ? err.message : 'Failed to load settings')
       } finally {
         setLoading(false)
       }
@@ -114,9 +145,9 @@ export default function SettingsPage() {
     try {
       const user = await updateProfile(displayName)
       setDisplayName(user.display_name)
-      setMessage('个人资料已保存')
+      setMessage('Profile saved')
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存失败')
+      setError(err instanceof Error ? err.message : 'Failed to save profile')
     } finally {
       setSaving(false)
     }
@@ -130,9 +161,9 @@ export default function SettingsPage() {
       await changePassword(oldPassword, newPassword)
       setOldPassword('')
       setNewPassword('')
-      setMessage('密码已更新')
+      setMessage('Password updated')
     } catch (err) {
-      setError(err instanceof Error ? err.message : '修改密码失败')
+      setError(err instanceof Error ? err.message : 'Failed to change password')
     } finally {
       setSaving(false)
     }
@@ -147,9 +178,9 @@ export default function SettingsPage() {
       const next = await updateWorkbenchSettings(workbench)
       setWorkbench(next)
       persistWorkbenchLocalPreferences(next)
-      setMessage('工作台设置已保存')
+      setMessage('Workbench settings saved')
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存工作台设置失败')
+      setError(err instanceof Error ? err.message : 'Failed to save workbench settings')
     } finally {
       setSaving(false)
     }
@@ -163,11 +194,96 @@ export default function SettingsPage() {
     try {
       const next = await updateAdminSettings(adminSettings)
       setAdminSettings(next)
-      setMessage('管理设置已保存')
+      setMessage('Admin settings saved')
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存管理设置失败')
+      setError(err instanceof Error ? err.message : 'Failed to save admin settings')
     } finally {
       setSaving(false)
+    }
+  }
+
+  const loadAdminUsers = async (options?: { silent?: boolean }) => {
+    if (!isAdmin) return
+    const silent = options?.silent ?? false
+    if (!silent) {
+      setAdminUsersLoading(true)
+    }
+    setAdminUsersError(null)
+    setAdminUsersMessage(null)
+    try {
+      const nextUsers = await getAdminUsers()
+      setAdminUsers(nextUsers)
+      setAdminUserDrafts(
+        Object.fromEntries(nextUsers.map(account => [account.id, account.display_name])),
+      )
+      setAdminPasswordDrafts({})
+      if (!silent) {
+        setAdminUsersMessage('User list refreshed')
+      }
+    } catch (err) {
+      setAdminUsersError(err instanceof Error ? err.message : 'Failed to load users')
+    } finally {
+      setAdminUsersLoading(false)
+    }
+  }
+
+  const updateAdminUserDisplayName = async (user: AdminManagedUser) => {
+    const nextDisplayName = (adminUserDrafts[user.id] ?? user.display_name).trim()
+    setAdminSavingUserId(user.id)
+    setAdminUsersError(null)
+    setAdminUsersMessage(null)
+    try {
+      const updated = await updateAdminUser(user.id, { display_name: nextDisplayName })
+      setAdminUsers(prev => prev.map(item => (item.id === updated.id ? updated : item)))
+      setAdminUserDrafts(prev => ({ ...prev, [updated.id]: updated.display_name }))
+      setAdminUsersMessage(`Updated display name for ${updated.email}`)
+    } catch (err) {
+      setAdminUsersError(err instanceof Error ? err.message : 'Failed to update user')
+    } finally {
+      setAdminSavingUserId(null)
+    }
+  }
+
+  const toggleAdminUserActive = async (user: AdminManagedUser) => {
+    if (user.id === currentUserId) {
+      setAdminUsersError('You cannot disable the current account here')
+      return
+    }
+    setAdminSavingUserId(user.id)
+    setAdminUsersError(null)
+    setAdminUsersMessage(null)
+    try {
+      const updated = await updateAdminUser(user.id, { is_active: !user.is_active })
+      setAdminUsers(prev => prev.map(item => (item.id === updated.id ? updated : item)))
+      setAdminUsersMessage(`${updated.email} is now ${updated.is_active ? 'enabled' : 'disabled'}`)
+    } catch (err) {
+      setAdminUsersError(err instanceof Error ? err.message : 'Failed to update user status')
+    } finally {
+      setAdminSavingUserId(null)
+    }
+  }
+
+  const resetAdminUserPassword = async (user: AdminManagedUser) => {
+    const draft = adminPasswordDrafts[user.id] ?? { password: '', confirm: '' }
+    if (!draft.password.trim()) {
+      setAdminUsersError('Please enter a new password')
+      return
+    }
+    if (draft.password !== draft.confirm) {
+      setAdminUsersError('The two password entries do not match')
+      return
+    }
+    setAdminResettingUserId(user.id)
+    setAdminUsersError(null)
+    setAdminUsersMessage(null)
+    try {
+      await adminResetUserPassword(user.id, draft.password)
+      setAdminPasswordDrafts(prev => ({ ...prev, [user.id]: { password: '', confirm: '' } }))
+      setAdminUsersMessage(`Password reset for ${user.email}`)
+    } catch (err) {
+      setAdminUsersError(err instanceof Error ? err.message : 'Failed to reset password')
+    } finally {
+      setAdminResettingUserId(null)
     }
   }
 
@@ -188,8 +304,8 @@ export default function SettingsPage() {
         value={mySection}
         onChange={value => setMySection(value as MySection)}
         items={[
-          { key: 'profile', label: '个人资料', icon: UserRound },
-          { key: 'security', label: '密码与登录', icon: ShieldCheck },
+          { key: 'profile', label: 'Profile', icon: UserRound },
+          { key: 'security', label: 'Security', icon: ShieldCheck },
         ]}
       />
 
@@ -197,44 +313,44 @@ export default function SettingsPage() {
         <section style={cardStyle}>
           <SectionHeader
             icon={<UserRound size={16} />}
-            title="个人资料"
-            description="修改你在 OpsMind 中显示给他人的名字，邮箱保持只读。"
+            title="Profile"
+            description="Update the display name shown to other users. Email stays read-only."
           />
           <label style={stackFieldStyle}>
-            <span style={labelStyle}>邮箱</span>
+            <span style={labelStyle}>Email</span>
             <input value={email} readOnly style={{ ...fieldStyle, opacity: 0.72 }} />
           </label>
           <label style={stackFieldStyle}>
-            <span style={labelStyle}>显示名</span>
+            <span style={labelStyle}>Display name</span>
             <input value={displayName} onChange={event => setDisplayName(event.target.value)} style={fieldStyle} />
           </label>
-          <div style={metaTextStyle}>当前身份：{isAdmin ? '管理员' : '普通用户'}</div>
+          <div style={metaTextStyle}>{isAdmin ? 'Admin account' : 'Regular account'}</div>
           <button onClick={handleProfileSave} disabled={saving} style={primaryButtonStyle}>
-            {saving ? '保存中...' : '保存个人资料'}
+            {saving ? 'Saving...' : 'Save profile'}
           </button>
         </section>
       ) : (
         <section style={cardStyle}>
           <SectionHeader
             icon={<ShieldCheck size={16} />}
-            title="密码与登录"
-            description="修改登录密码，并在需要时退出当前账号。"
+            title="Security"
+            description="Change the login password and sign out from this account when needed."
           />
           <label style={stackFieldStyle}>
-            <span style={labelStyle}>旧密码</span>
+            <span style={labelStyle}>Current password</span>
             <input type="password" value={oldPassword} onChange={event => setOldPassword(event.target.value)} style={fieldStyle} />
           </label>
           <label style={stackFieldStyle}>
-            <span style={labelStyle}>新密码</span>
+            <span style={labelStyle}>New password</span>
             <input type="password" value={newPassword} onChange={event => setNewPassword(event.target.value)} style={fieldStyle} />
           </label>
           <button onClick={handlePasswordSave} disabled={saving || !oldPassword || !newPassword} style={primaryButtonStyle}>
-            {saving ? '提交中...' : '更新密码'}
+            {saving ? 'Saving...' : 'Update password'}
           </button>
           <div style={dividerStyle} />
           <button onClick={handleLogout} style={dangerButtonStyle}>
             <LogOut size={16} />
-            退出登录
+            Sign out
           </button>
         </section>
       )}
@@ -242,7 +358,7 @@ export default function SettingsPage() {
   )
 
   const renderWorkbenchSettings = () => {
-    if (!workbench) return <div style={mutedBoxStyle}>加载工作台设置中...</div>
+    if (!workbench) return <div style={mutedBoxStyle}>Loading workbench settings...</div>
 
     return (
       <>
@@ -250,8 +366,8 @@ export default function SettingsPage() {
           value={workbenchSection}
           onChange={value => setWorkbenchSection(value as WorkbenchSection)}
           items={[
-            { key: 'experience', label: '体验与默认值', icon: Palette },
-            { key: 'memory', label: '记忆与压缩', icon: Blocks },
+            { key: 'experience', label: 'Experience', icon: Palette },
+            { key: 'memory', label: 'Memory', icon: Blocks },
           ]}
         />
 
@@ -259,31 +375,31 @@ export default function SettingsPage() {
           <section style={cardStyle}>
             <SectionHeader
               icon={<Palette size={16} />}
-              title="体验与默认值"
-              description="这些设置会影响你进入工作台后的默认体验。"
+              title="Experience"
+              description="These settings affect the default feel when users enter the workbench."
             />
-            <InlineField label="主题">
+            <InlineField label="Theme">
               <select
                 value={workbench.theme}
                 onChange={event => setWorkbench(prev => prev ? { ...prev, theme: event.target.value as WorkbenchSettings['theme'] } : prev)}
                 style={fieldStyle}
               >
-                <option value="dark">暗色</option>
-                <option value="light">浅色</option>
+                <option value="dark">Dark</option>
+                <option value="light">Light</option>
               </select>
             </InlineField>
-            <InlineField label="默认首页">
+            <InlineField label="Default home">
               <select
                 value={workbench.default_home}
                 onChange={event => setWorkbench(prev => prev ? { ...prev, default_home: event.target.value as WorkbenchSettings['default_home'] } : prev)}
                 style={fieldStyle}
               >
-                <option value="chat">聊天工作台</option>
-                <option value="knowledge">知识库</option>
-                <option value="settings">设置</option>
+                <option value="chat">Chat</option>
+                <option value="knowledge">Knowledge</option>
+                <option value="settings">Settings</option>
               </select>
             </InlineField>
-            <InlineField label="默认报告格式">
+            <InlineField label="Default report format">
               <select
                 value={workbench.default_report_format}
                 onChange={event => setWorkbench(prev => prev ? { ...prev, default_report_format: event.target.value as WorkbenchSettings['default_report_format'] } : prev)}
@@ -293,29 +409,29 @@ export default function SettingsPage() {
                 <option value="pdf">PDF</option>
               </select>
             </InlineField>
-            <InlineField label="通知">
+            <InlineField label="Notifications">
               <div style={hintBoxStyle}>
-                当前版本默认使用页面内反馈，邮件与站内通知将在后续迭代接入。
+                Current behavior is page-level feedback. Email and in-app notifications can be added later.
               </div>
             </InlineField>
             <button onClick={handleWorkbenchSave} disabled={saving} style={primaryButtonStyle}>
-              {saving ? '保存中...' : '保存工作台设置'}
+              {saving ? 'Saving...' : 'Save workbench settings'}
             </button>
           </section>
         ) : (
           <section style={cardStyle}>
             <SectionHeader
               icon={<Blocks size={16} />}
-              title="记忆与压缩"
-              description="控制自动上下文压缩什么时候触发，以及摘要保留多少最近消息。"
+              title="Memory"
+              description="Control when automatic context compression kicks in and how many messages are retained."
             />
             <ToggleRow
-              label="启用自动上下文压缩"
-              description="当会话变长时自动生成摘要，减少后续模型上下文长度。"
+              label="Enable automatic context compression"
+              description="When enabled, the system generates summaries for long conversations."
               checked={workbench.context_auto_compress_enabled}
               onChange={checked => setWorkbench(prev => prev ? { ...prev, context_auto_compress_enabled: checked } : prev)}
             />
-            <InlineField label="自动压缩阈值">
+            <InlineField label="Compression threshold">
               <input
                 type="number"
                 min={8}
@@ -325,7 +441,7 @@ export default function SettingsPage() {
                 style={fieldStyle}
               />
             </InlineField>
-            <InlineField label="摘要刷新间隔">
+            <InlineField label="Summary refresh interval">
               <input
                 type="number"
                 min={1}
@@ -335,7 +451,7 @@ export default function SettingsPage() {
                 style={fieldStyle}
               />
             </InlineField>
-            <InlineField label="摘要模式下保留最近消息数">
+            <InlineField label="Recent messages kept">
               <input
                 type="number"
                 min={1}
@@ -346,17 +462,169 @@ export default function SettingsPage() {
               />
             </InlineField>
             <button onClick={handleWorkbenchSave} disabled={saving} style={primaryButtonStyle}>
-              {saving ? '保存中...' : '保存记忆策略'}
+              {saving ? 'Saving...' : 'Save memory settings'}
             </button>
           </section>
         )}
       </>
     )
   }
+  const renderAdminUsers = () => {
+    if (adminUsersLoading && adminUsers.length === 0) {
+      return <div style={mutedBoxStyle}>Loading users...</div>
+    }
+
+    return (
+      <section style={cardStyle}>
+        <SectionHeader
+          icon={<UserRound size={16} />}
+          title="User Management"
+          description="View users, edit display names, enable or disable accounts, and reset passwords."
+        />
+
+        <div style={adminPanelMetaStyle}>
+          <div style={{ color: 'var(--text-muted)', fontSize: '13px' }}>
+            {adminUsers.length} users
+          </div>
+          <button onClick={() => void loadAdminUsers()} disabled={adminUsersLoading} style={secondaryButtonStyle}>
+            {adminUsersLoading ? 'Refreshing...' : 'Refresh list'}
+          </button>
+        </div>
+
+        {adminUsersError && <div style={errorStyle}>{adminUsersError}</div>}
+        {adminUsersMessage && <div style={successStyle}>{adminUsersMessage}</div>}
+
+        <div style={adminUsersListStyle}>
+          {adminUsers.map(user => {
+            const displayNameDraft = adminUserDrafts[user.id] ?? user.display_name
+            const passwordDraft = adminPasswordDrafts[user.id] ?? { password: '', confirm: '' }
+            const isSelf = user.id === currentUserId
+            const isBusy = adminSavingUserId === user.id || adminResettingUserId === user.id
+            const hasDisplayNameChange = displayNameDraft.trim() !== user.display_name
+            const passwordMismatch = Boolean(passwordDraft.password) && passwordDraft.password !== passwordDraft.confirm
+
+            return (
+              <article key={user.id} style={adminUserCardStyle}>
+                <div style={adminUserCardTopStyle}>
+                  <div style={{ display: 'grid', gap: '6px' }}>
+                    <div style={adminUserTitleStyle}>{displayNameDraft || user.display_name || user.email}</div>
+                    <div style={adminUserMetaStyle}>
+                      {user.email}
+                      <span style={adminUserMetaDotStyle}>·</span>
+                      {user.auth_provider || 'local'}
+                      <span style={adminUserMetaDotStyle}>·</span>
+                      {user.last_login_at ? `Last login ${user.last_login_at}` : 'Never logged in'}
+                    </div>
+                  </div>
+
+                  <div style={adminUserBadgeRowStyle}>
+                    <span style={userBadgeStyle(user.is_active ? 'active' : 'inactive')}>
+                      {user.is_active ? 'Active' : 'Disabled'}
+                    </span>
+                    {user.is_admin && <span style={userBadgeStyle('admin')}>Admin</span>}
+                    {isSelf && <span style={userBadgeStyle('self')}>Current user</span>}
+                  </div>
+                </div>
+
+                <div style={adminUserFormGridStyle}>
+                  <label style={stackFieldStyle}>
+                    <span style={labelStyle}>Display name</span>
+                    <input
+                      value={displayNameDraft}
+                      onChange={event =>
+                        setAdminUserDrafts(prev => ({
+                          ...prev,
+                          [user.id]: event.target.value,
+                        }))
+                      }
+                      style={fieldStyle}
+                    />
+                  </label>
+
+                  <div style={adminUserActionRowStyle}>
+                    <button
+                      onClick={() => void updateAdminUserDisplayName(user)}
+                      disabled={isBusy || !hasDisplayNameChange}
+                      style={primaryButtonStyle}
+                    >
+                      {adminSavingUserId === user.id ? 'Saving...' : 'Save name'}
+                    </button>
+                    <button
+                      onClick={() => void toggleAdminUserActive(user)}
+                      disabled={isBusy || isSelf}
+                      style={secondaryButtonStyle}
+                    >
+                      {user.is_active ? 'Disable user' : 'Enable user'}
+                    </button>
+                  </div>
+
+                  <label style={stackFieldStyle}>
+                    <span style={labelStyle}>Reset password</span>
+                    <input
+                      type="password"
+                      value={passwordDraft.password}
+                      onChange={event =>
+                        setAdminPasswordDrafts(prev => ({
+                          ...prev,
+                          [user.id]: {
+                            password: event.target.value,
+                            confirm: prev[user.id]?.confirm ?? '',
+                          },
+                        }))
+                      }
+                      style={fieldStyle}
+                      placeholder="Enter a new password"
+                    />
+                  </label>
+                  <label style={stackFieldStyle}>
+                    <span style={labelStyle}>Confirm password</span>
+                    <input
+                      type="password"
+                      value={passwordDraft.confirm}
+                      onChange={event =>
+                        setAdminPasswordDrafts(prev => ({
+                          ...prev,
+                          [user.id]: {
+                            password: prev[user.id]?.password ?? '',
+                            confirm: event.target.value,
+                          },
+                        }))
+                      }
+                      style={fieldStyle}
+                      placeholder="Re-enter the new password"
+                    />
+                  </label>
+
+                  <div style={adminUserActionRowStyle}>
+                    <button
+                      onClick={() => void resetAdminUserPassword(user)}
+                      disabled={isBusy || !passwordDraft.password || !passwordDraft.confirm || passwordMismatch}
+                      style={primaryButtonStyle}
+                    >
+                      {adminResettingUserId === user.id ? 'Resetting...' : 'Reset password'}
+                    </button>
+                    <div style={adminUserHintStyle}>
+                      {isSelf
+                        ? 'Use your personal settings page for your own password when possible.'
+                        : 'Share the new password with the user after resetting it.'}
+                    </div>
+                  </div>
+                </div>
+              </article>
+            )
+          })}
+
+          {adminUsers.length === 0 && !adminUsersLoading && (
+            <div style={mutedBoxStyle}>No managed users found.</div>
+          )}
+        </div>
+      </section>
+    )
+  }
 
   const renderAdminSettings = () => {
-    if (!isAdmin) return <div style={mutedBoxStyle}>当前账号没有管理权限。</div>
-    if (!adminSettings) return <div style={mutedBoxStyle}>加载管理设置中...</div>
+    if (!isAdmin) return <div style={mutedBoxStyle}>Current account does not have admin access.</div>
+    if (!adminSettings) return <div style={mutedBoxStyle}>Loading admin settings...</div>
 
     return (
       <>
@@ -364,26 +632,29 @@ export default function SettingsPage() {
           value={adminSection}
           onChange={value => setAdminSection(value as AdminSection)}
           items={[
-            { key: 'platform', label: '平台默认值', icon: Gauge },
-            { key: 'governance', label: '治理策略', icon: BellRing },
+            { key: 'platform', label: 'Platform Defaults', icon: Gauge },
+            { key: 'governance', label: 'Governance', icon: BellRing },
+            { key: 'users', label: 'Users', icon: UserRound },
           ]}
         />
 
-        {adminSection === 'platform' ? (
+        {adminSection === 'users' ? (
+          renderAdminUsers()
+        ) : adminSection === 'platform' ? (
           <section style={cardStyle}>
             <SectionHeader
               icon={<Gauge size={16} />}
-              title="平台默认值"
-              description="这些配置会影响整个平台运行时的默认行为。"
+              title="Platform Defaults"
+              description="These settings affect system-wide default behavior."
             />
-            <InlineField label="图表导出路径">
+            <InlineField label="Charts output path">
               <input
                 value={adminSettings.charts_path}
                 onChange={event => setAdminSettings(prev => prev ? { ...prev, charts_path: event.target.value } : prev)}
                 style={fieldStyle}
               />
             </InlineField>
-            <InlineField label="系统默认报告格式">
+            <InlineField label="Default report format">
               <select
                 value={adminSettings.report_default_format}
                 onChange={event => setAdminSettings(prev => prev ? { ...prev, report_default_format: event.target.value as AdminSettings['report_default_format'] } : prev)}
@@ -394,23 +665,23 @@ export default function SettingsPage() {
               </select>
             </InlineField>
             <button onClick={handleAdminSave} disabled={saving} style={primaryButtonStyle}>
-              {saving ? '保存中...' : '保存平台设置'}
+              {saving ? 'Saving...' : 'Save platform defaults'}
             </button>
           </section>
         ) : (
           <section style={cardStyle}>
             <SectionHeader
               icon={<BellRing size={16} />}
-              title="治理策略"
-              description="统一控制全局默认的上下文压缩行为，普通用户可在工作台设置中做个人覆盖。"
+              title="Governance"
+              description="Control global context-compression defaults for all users."
             />
             <ToggleRow
-              label="全局启用自动上下文压缩"
-              description="关闭后，新用户默认不会自动生成上下文摘要。"
+              label="Enable automatic context compression"
+              description="When enabled, the system automatically summarizes long conversations."
               checked={adminSettings.context_auto_compress_enabled}
               onChange={checked => setAdminSettings(prev => prev ? { ...prev, context_auto_compress_enabled: checked } : prev)}
             />
-            <InlineField label="默认自动压缩阈值">
+            <InlineField label="Compression threshold">
               <input
                 type="number"
                 min={8}
@@ -420,7 +691,7 @@ export default function SettingsPage() {
                 style={fieldStyle}
               />
             </InlineField>
-            <InlineField label="默认摘要刷新间隔">
+            <InlineField label="Summary refresh interval">
               <input
                 type="number"
                 min={1}
@@ -430,7 +701,7 @@ export default function SettingsPage() {
                 style={fieldStyle}
               />
             </InlineField>
-            <InlineField label="默认摘要模式最近消息数">
+            <InlineField label="Recent messages kept in summary mode">
               <input
                 type="number"
                 min={1}
@@ -441,7 +712,7 @@ export default function SettingsPage() {
               />
             </InlineField>
             <button onClick={handleAdminSave} disabled={saving} style={primaryButtonStyle}>
-              {saving ? '保存中...' : '保存治理策略'}
+              {saving ? 'Saving...' : 'Save governance settings'}
             </button>
           </section>
         )}
@@ -458,10 +729,10 @@ export default function SettingsPage() {
               SETTINGS
             </div>
             <h1 style={{ margin: 0, color: 'var(--text-bright)', fontSize: '34px', letterSpacing: '-0.04em' }}>
-              设置
+              Settings
             </h1>
             <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: '14px', lineHeight: 1.7 }}>
-              按“我的设置 / 工作台设置 / 管理设置”分层管理默认规则。数据源、知识库与报告导出仍在各自页面完成日常操作。
+              Manage personal, workbench, and admin defaults from one place. Data sources, knowledge, and report exports stay in their own pages.
             </p>
           </header>
 
@@ -498,7 +769,7 @@ export default function SettingsPage() {
 
             <div style={{ display: 'grid', gap: '18px' }}>
               {loading ? (
-                <div style={mutedBoxStyle}>正在加载设置...</div>
+                <div style={mutedBoxStyle}>Loading settings...</div>
               ) : scope === 'my' ? (
                 renderMySettings()
               ) : scope === 'workbench' ? (
@@ -634,6 +905,44 @@ function ToggleRow({
       </div>
     </button>
   )
+}
+
+function userBadgeStyle(kind: 'active' | 'inactive' | 'admin' | 'self'): CSSProperties {
+  const palette: Record<'active' | 'inactive' | 'admin' | 'self', { background: string; color: string; border: string }> = {
+    active: {
+      background: 'rgba(34,197,94,0.12)',
+      color: 'var(--success)',
+      border: '1px solid rgba(34,197,94,0.24)',
+    },
+    inactive: {
+      background: 'rgba(148,163,184,0.12)',
+      color: 'var(--text-muted)',
+      border: '1px solid rgba(148,163,184,0.2)',
+    },
+    admin: {
+      background: 'rgba(99,102,241,0.12)',
+      color: 'color-mix(in srgb, var(--brand) 72%, white)',
+      border: '1px solid rgba(99,102,241,0.24)',
+    },
+    self: {
+      background: 'rgba(251,191,36,0.12)',
+      color: 'color-mix(in srgb, #f59e0b 72%, white)',
+      border: '1px solid rgba(251,191,36,0.24)',
+    },
+  }
+  const current = palette[kind]
+  return {
+    display: 'inline-flex',
+    alignItems: 'center',
+    borderRadius: '999px',
+    padding: '6px 10px',
+    fontSize: '12px',
+    fontWeight: 700,
+    letterSpacing: '0.01em',
+    background: current.background,
+    color: current.color,
+    border: current.border,
+  }
 }
 
 const sidebarCardStyle: CSSProperties = {
@@ -793,6 +1102,92 @@ const toggleRowStyle: CSSProperties = {
   textAlign: 'left',
 }
 
+const secondaryButtonStyle: CSSProperties = {
+  border: '1px solid var(--layer-border)',
+  borderRadius: '14px',
+  background: 'rgba(255,255,255,0.03)',
+  color: 'var(--text)',
+  padding: '12px 16px',
+  fontWeight: 700,
+  cursor: 'pointer',
+}
+
+const adminPanelMetaStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '12px',
+  flexWrap: 'wrap',
+}
+
+const adminUsersListStyle: CSSProperties = {
+  display: 'grid',
+  gap: '14px',
+}
+
+const adminUserCardStyle: CSSProperties = {
+  borderRadius: '20px',
+  border: '1px solid var(--layer-border)',
+  background: 'rgba(255,255,255,0.03)',
+  padding: '16px',
+  display: 'grid',
+  gap: '14px',
+}
+
+const adminUserCardTopStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'flex-start',
+  justifyContent: 'space-between',
+  gap: '12px',
+  flexWrap: 'wrap',
+}
+
+const adminUserTitleStyle: CSSProperties = {
+  color: 'var(--text-bright)',
+  fontWeight: 700,
+  fontSize: '15px',
+}
+
+const adminUserMetaStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+  color: 'var(--text-muted)',
+  fontSize: '12px',
+  flexWrap: 'wrap',
+}
+
+const adminUserMetaDotStyle: CSSProperties = {
+  color: 'var(--text-muted)',
+}
+
+const adminUserBadgeRowStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: '8px',
+  flexWrap: 'wrap',
+}
+
+const adminUserFormGridStyle: CSSProperties = {
+  display: 'grid',
+  gap: '12px',
+}
+
+const adminUserActionRowStyle: CSSProperties = {
+  display: 'flex',
+  alignItems: 'flex-start',
+  justifyContent: 'space-between',
+  gap: '12px',
+  flexWrap: 'wrap',
+}
+
+const adminUserHintStyle: CSSProperties = {
+  color: 'var(--text-muted)',
+  fontSize: '12px',
+  lineHeight: 1.6,
+  maxWidth: '360px',
+}
+
 const errorStyle: CSSProperties = {
   borderRadius: '16px',
   border: '1px solid rgba(248,113,113,0.28)',
@@ -810,3 +1205,5 @@ const successStyle: CSSProperties = {
   padding: '12px 14px',
   fontSize: '13px',
 }
+
+

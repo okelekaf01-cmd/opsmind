@@ -25,9 +25,19 @@ class UserInfo(BaseModel):
     last_login_at: Optional[str] = None
 
 
+class UserListResponse(BaseModel):
+    users: List[UserInfo]
+
+
 class LoginRequest(BaseModel):
-    email: str
-    password: str
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class RegisterRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=8, max_length=128)
+    display_name: Optional[str] = Field(default=None, min_length=1, max_length=80)
 
 
 class LoginResponse(BaseModel):
@@ -40,6 +50,10 @@ class LogoutResponse(BaseModel):
     success: bool
 
 
+class SuccessResponse(BaseModel):
+    success: bool
+
+
 class ChangePasswordRequest(BaseModel):
     old_password: str
     new_password: str = Field(min_length=8)
@@ -47,6 +61,15 @@ class ChangePasswordRequest(BaseModel):
 
 class UpdateProfileRequest(BaseModel):
     display_name: str = Field(min_length=1, max_length=80)
+
+
+class AdminUserUpdateRequest(BaseModel):
+    display_name: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    is_active: Optional[bool] = None
+
+
+class AdminResetPasswordRequest(BaseModel):
+    new_password: str = Field(min_length=8, max_length=128)
 
 
 class WorkbenchSettings(BaseModel):
@@ -279,6 +302,7 @@ class TableItem(BaseModel):
 class ChatRequest(BaseModel):
     session_id: str
     query: str
+    deep_thinking: bool = False
 
 
 # ── 文件清除 ────────────────────────────────────────────────────────────────

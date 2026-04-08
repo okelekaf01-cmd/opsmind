@@ -10,6 +10,7 @@ import { ChartViewer }     from '@/components/visualization/ChartViewer'
 import { TableViewer }     from '@/components/visualization/TableViewer'
 import { MarkdownContent } from '@/components/chat/MarkdownContent'
 import { extractResponseBlocks } from '@/lib/responseBlocks'
+import { resolveApiUrl } from '@/lib/api'
 
 interface MessageBubbleProps {
   message: Message
@@ -117,8 +118,8 @@ export function MessageBubble({ message }: MessageBubbleProps) {
               {charts.map(c => c.type === 'png' ? (
                 <a
                   key={c.filename}
-                  href={c.url}
-                  download={c.filename}
+                  href={resolveApiUrl(c.download_url ?? c.url)}
+                  download={c.download_filename ?? c.filename}
                   style={{
                     display:        'inline-flex',
                     alignItems:     'center',
@@ -136,7 +137,7 @@ export function MessageBubble({ message }: MessageBubbleProps) {
                   ↓ 下载静态图（{c.chart_type ?? 'PNG'}）
                 </a>
               ) : (
-                <ChartViewer key={c.filename} filename={c.filename} />
+                <ChartViewer key={c.filename} chart={c} />
               ))}
             </div>
           )}

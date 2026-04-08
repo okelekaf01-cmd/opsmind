@@ -76,6 +76,8 @@ function toChartItem(raw: unknown): ChartItem | null {
     type: inferChartType(filename, url),
     chart_type: asString(raw.chart_type),
     ref: asString(raw.ref),
+    download_url: asString(raw.download_url),
+    download_filename: asString(raw.download_filename),
   }
 }
 
@@ -91,6 +93,8 @@ function toTableItem(raw: unknown): TableItem | null {
     url,
     table_type: asString(raw.table_type),
     ref: asString(raw.ref),
+    download_url: asString(raw.download_url),
+    download_filename: asString(raw.download_filename),
   }
 }
 

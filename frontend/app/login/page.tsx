@@ -1,158 +1,518 @@
 'use client'
 
-import { useEffect, useState, type CSSProperties } from 'react'
+import { useEffect, useMemo, useState, type CSSProperties, type FormEvent } from 'react'
 import { useRouter } from 'next/navigation'
-import { Eye, EyeOff } from 'lucide-react'
-import { login } from '@/lib/api'
-import { isAuthenticated, setToken } from '@/lib/auth'
+import { Eye, EyeOff, Mail, Sparkles, UserPlus } from 'lucide-react'
+import { getCurrentUser, getWorkbenchSettings, login, register } from '@/lib/api'
+import { clearToken, getWorkbenchHomePath, isAuthenticated, sanitizeNextPath, setToken } from '@/lib/auth'
+
+type AuthMode = 'login' | 'register'
+
+function resolvePostAuthPath(nextPath: string | null, defaultHome?: string | null): string {
+  return sanitizeNextPath(nextPath) || getWorkbenchHomePath(defaultHome)
+}
+
+function readNextPath(): string | null {
+  if (typeof window === 'undefined') return null
+  return new URLSearchParams(window.location.search).get('next')
+}
 
 export default function LoginPage() {
   const router = useRouter()
+
+  const [mode, setMode] = useState<AuthMode>('login')
+  const [displayName, setDisplayName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [bootstrapping, setBootstrapping] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    if (isAuthenticated()) {
-      router.replace('/chat')
+    const nextPath = readNextPath()
+    if (!isAuthenticated()) {
+      setBootstrapping(false)
+      return
+    }
+
+    let cancelled = false
+    Promise.all([getCurrentUser(), getWorkbenchSettings()])
+      .then(([, settings]) => {
+        if (!cancelled) {
+          router.replace(resolvePostAuthPath(nextPath, settings.default_home))
+        }
+      })
+      .catch(() => {
+        clearToken()
+        if (!cancelled) {
+          setBootstrapping(false)
+        }
+      })
+
+    return () => {
+      cancelled = true
     }
   }, [router])
 
-  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
+  const heading = useMemo(
+    () => ({
+      login: {
+        eyebrow: 'Welcome back',
+        title: 'Sign in to OpsMind',
+        description: 'Use your email and password to access the workspace, knowledge base, and analytics tools.',
+        action: 'Sign in',
+        switchText: 'Need an account? Create one',
+      },
+      register: {
+        eyebrow: 'Create account',
+        title: 'Start with an OpsMind account',
+        description: 'Register with email and password, then go straight into the workspace.',
+        action: 'Create account',
+        switchText: 'Already have an account? Sign in',
+      },
+    }[mode]),
+    [mode],
+  )
+
+  const passwordsMismatch =
+    mode === 'register' &&
+    confirmPassword.length > 0 &&
+    password !== confirmPassword
+
+  const canSubmit =
+    !!email.trim() &&
+    !!password &&
+    (mode === 'login' || !passwordsMismatch)
+
+  const switchMode = (nextMode: AuthMode) => {
+    setMode(nextMode)
+    setError(null)
+    setPassword('')
+    setConfirmPassword('')
+    setShowPassword(false)
+    setShowConfirmPassword(false)
+  }
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     setLoading(true)
     setError(null)
+
     try {
-      const result = await login(email, password)
-      setToken(result.access_token)
-      router.replace('/')
-    } catch {
-      setError('邮箱或密码错误')
+      if (mode === 'register' && password !== confirmPassword) {
+        throw new Error('The two passwords do not match')
+      }
+
+      const response =
+        mode === 'login'
+          ? await login(email.trim(), password)
+          : await register(email.trim(), password, displayName.trim() || undefined)
+
+      setToken(response.access_token)
+
+      const nextPath = readNextPath()
+      let destination = resolvePostAuthPath(nextPath, null)
+      try {
+        const settings = await getWorkbenchSettings()
+        destination = resolvePostAuthPath(nextPath, settings.default_home)
+      } catch {
+        // Fall back to the default authenticated route if settings are temporarily unavailable.
+      }
+
+      router.replace(destination)
+    } catch (err) {
+      setError(err instanceof Error ? normalizeErrorMessage(err.message) : 'Request failed. Please try again.')
     } finally {
       setLoading(false)
     }
   }
 
-  return (
-    <div
-      style={{
-        minHeight: '100%',
-        display: 'grid',
-        placeItems: 'center',
-        padding: '32px 20px',
-        background:
-          'radial-gradient(circle at top, rgba(164,112,53,0.18), transparent 26%), linear-gradient(180deg, #181410 0%, #0e0b09 100%)',
-      }}
-    >
-      <form
-        onSubmit={handleSubmit}
+  if (bootstrapping) {
+    return (
+      <div
         style={{
-          width: '100%',
-          maxWidth: '420px',
-          borderRadius: '28px',
-          border: '1px solid rgba(255,255,255,0.08)',
-          background: 'rgba(20,16,12,0.92)',
-          boxShadow: '0 24px 80px rgba(0,0,0,0.28)',
-          padding: '32px 28px',
-          color: 'white',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '18px',
+          minHeight: '100%',
+          display: 'grid',
+          placeItems: 'center',
+          background:
+            'radial-gradient(circle at top, rgba(164, 112, 53, 0.16), transparent 28%), linear-gradient(180deg, #181410 0%, #0e0b09 100%)',
+          color: 'rgba(255,255,255,0.72)',
+          fontSize: '14px',
         }}
       >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-          <div style={{ fontSize: '13px', letterSpacing: '0.16em', color: 'rgba(255,255,255,0.54)' }}>
-            OPSMIND
+        Checking session...
+      </div>
+    )
+  }
+
+  return (
+    <div className="login-shell">
+      <div className="login-glow login-glow-a" />
+      <div className="login-glow login-glow-b" />
+
+      <form className="login-card" onSubmit={handleSubmit}>
+        <div className="login-brand">
+          <div className="login-brand-mark">
+            <Sparkles size={18} />
           </div>
-          <h1 style={{ margin: 0, fontSize: '32px', lineHeight: 1.08, letterSpacing: '-0.04em' }}>
-            登录智能工作台
-          </h1>
-          <p style={{ margin: 0, color: 'rgba(255,255,255,0.68)', fontSize: '14px', lineHeight: 1.7 }}>
-            使用邮箱与密码进入聊天工作台、数据源、知识库和设置模块。
-          </p>
+          <div>
+            <div className="login-eyebrow">{heading.eyebrow}</div>
+            <h1 className="login-title">{heading.title}</h1>
+            <p className="login-description">{heading.description}</p>
+          </div>
         </div>
 
-        <label style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-          <span style={{ fontSize: '13px', color: 'rgba(255,255,255,0.72)' }}>邮箱</span>
-          <input
-            type="email"
-            value={email}
-            onChange={event => setEmail(event.target.value)}
-            placeholder="admin@opsmind.local"
-            style={inputStyle}
-            required
-          />
+        <div className="auth-tabs" role="tablist" aria-label="Authentication mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'login'}
+            className={mode === 'login' ? 'auth-tab active' : 'auth-tab'}
+            onClick={() => switchMode('login')}
+          >
+            Sign in
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'register'}
+            className={mode === 'register' ? 'auth-tab active' : 'auth-tab'}
+            onClick={() => switchMode('register')}
+          >
+            Register
+          </button>
+        </div>
+
+        {mode === 'register' && (
+          <label className="field">
+            <span className="field-label">Display name</span>
+            <input
+              value={displayName}
+              onChange={event => setDisplayName(event.target.value)}
+              placeholder="For example: Alice"
+              style={inputStyle}
+              autoComplete="nickname"
+            />
+          </label>
+        )}
+
+        <label className="field">
+          <span className="field-label">Email</span>
+          <div className="input-shell">
+            <Mail size={16} className="input-icon" />
+            <input
+              type="email"
+              value={email}
+              onChange={event => setEmail(event.target.value)}
+              placeholder="you@example.com"
+              style={{ ...inputStyle, paddingLeft: '38px' }}
+              autoComplete="email"
+              required
+            />
+          </div>
         </label>
 
-        <label style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-          <span style={{ fontSize: '13px', color: 'rgba(255,255,255,0.72)' }}>密码</span>
-          <div style={{ position: 'relative' }}>
+        <label className="field">
+          <span className="field-label">Password</span>
+          <div className="input-shell">
             <input
               type={showPassword ? 'text' : 'password'}
               value={password}
               onChange={event => setPassword(event.target.value)}
-              placeholder="输入登录密码"
+              placeholder="Enter your password"
               style={{ ...inputStyle, paddingRight: '44px' }}
+              autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+              minLength={8}
               required
             />
             <button
               type="button"
               onClick={() => setShowPassword(value => !value)}
-              style={{
-                position: 'absolute',
-                top: '50%',
-                right: '12px',
-                transform: 'translateY(-50%)',
-                border: 'none',
-                background: 'transparent',
-                color: 'rgba(255,255,255,0.58)',
-                cursor: 'pointer',
-                padding: 0,
-                display: 'grid',
-                placeItems: 'center',
-              }}
+              className="icon-button"
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
             >
               {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
             </button>
           </div>
         </label>
 
-        {error && (
-          <div
-            style={{
-              borderRadius: '16px',
-              border: '1px solid rgba(248,113,113,0.35)',
-              background: 'rgba(248,113,113,0.08)',
-              padding: '12px 14px',
-              color: '#fca5a5',
-              fontSize: '13px',
-            }}
-          >
-            {error}
-          </div>
+        {mode === 'register' && (
+          <label className="field">
+            <span className="field-label">Confirm password</span>
+            <div className="input-shell">
+              <input
+                type={showConfirmPassword ? 'text' : 'password'}
+                value={confirmPassword}
+                onChange={event => setConfirmPassword(event.target.value)}
+                placeholder="Enter the password again"
+                style={{ ...inputStyle, paddingRight: '44px' }}
+                autoComplete="new-password"
+                minLength={8}
+                required
+              />
+              <button
+                type="button"
+                onClick={() => setShowConfirmPassword(value => !value)}
+                className="icon-button"
+                aria-label={showConfirmPassword ? 'Hide confirmation password' : 'Show confirmation password'}
+              >
+                {showConfirmPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+              </button>
+            </div>
+          </label>
         )}
 
+        {passwordsMismatch && (
+          <div className="error-box">The two passwords do not match.</div>
+        )}
+        {error && <div className="error-box">{error}</div>}
+
+        <button type="submit" disabled={loading || !canSubmit} className="submit-button">
+          {loading ? 'Working...' : heading.action}
+        </button>
+
         <button
-          type="submit"
-          disabled={loading}
-          style={{
-            border: 'none',
-            borderRadius: '16px',
-            padding: '14px 16px',
-            background: 'linear-gradient(135deg, #d8a05c 0%, #a86a2d 100%)',
-            color: '#1f150d',
-            fontWeight: 700,
-            fontSize: '15px',
-            cursor: loading ? 'wait' : 'pointer',
-          }}
+          type="button"
+          onClick={() => switchMode(mode === 'login' ? 'register' : 'login')}
+          className="mode-switch"
         >
-          {loading ? '登录中...' : '登录'}
+          <UserPlus size={16} />
+          {heading.switchText}
         </button>
       </form>
+
+      <style jsx>{`
+        .login-shell {
+          position: relative;
+          min-height: 100%;
+          display: grid;
+          place-items: center;
+          padding: 32px 20px;
+          overflow: hidden;
+          background:
+            radial-gradient(circle at top, rgba(164, 112, 53, 0.16), transparent 28%),
+            radial-gradient(circle at bottom right, rgba(255, 255, 255, 0.05), transparent 24%),
+            linear-gradient(180deg, #181410 0%, #0e0b09 100%);
+        }
+
+        .login-glow {
+          position: absolute;
+          border-radius: 999px;
+          filter: blur(32px);
+          opacity: 0.8;
+          pointer-events: none;
+        }
+
+        .login-glow-a {
+          width: 220px;
+          height: 220px;
+          top: -40px;
+          left: -70px;
+          background: rgba(216, 160, 92, 0.16);
+        }
+
+        .login-glow-b {
+          width: 280px;
+          height: 280px;
+          bottom: -120px;
+          right: -90px;
+          background: rgba(255, 255, 255, 0.05);
+        }
+
+        .login-card {
+          position: relative;
+          z-index: 1;
+          width: 100%;
+          max-width: 460px;
+          border-radius: 28px;
+          border: 1px solid rgba(255, 255, 255, 0.08);
+          background: rgba(20, 16, 12, 0.92);
+          box-shadow: 0 24px 80px rgba(0, 0, 0, 0.28);
+          padding: 32px 28px;
+          color: white;
+          display: flex;
+          flex-direction: column;
+          gap: 16px;
+          animation: loginRise 0.45s ease both;
+        }
+
+        .login-brand {
+          display: flex;
+          gap: 14px;
+          align-items: flex-start;
+        }
+
+        .login-brand-mark {
+          width: 42px;
+          height: 42px;
+          border-radius: 16px;
+          display: grid;
+          place-items: center;
+          background: linear-gradient(135deg, rgba(216, 160, 92, 0.22), rgba(168, 106, 45, 0.18));
+          color: #f7cc8f;
+          flex-shrink: 0;
+        }
+
+        .login-eyebrow {
+          font-size: 13px;
+          letter-spacing: 0.16em;
+          color: rgba(255, 255, 255, 0.54);
+          text-transform: uppercase;
+        }
+
+        .login-title {
+          margin: 6px 0 0;
+          font-size: 32px;
+          line-height: 1.08;
+          letter-spacing: -0.04em;
+        }
+
+        .login-description {
+          margin: 10px 0 0;
+          color: rgba(255, 255, 255, 0.68);
+          font-size: 14px;
+          line-height: 1.7;
+        }
+
+        .auth-tabs {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 10px;
+          padding: 4px;
+          border-radius: 18px;
+          background: rgba(255, 255, 255, 0.04);
+          border: 1px solid rgba(255, 255, 255, 0.06);
+        }
+
+        .auth-tab {
+          border: none;
+          border-radius: 14px;
+          background: transparent;
+          color: rgba(255, 255, 255, 0.7);
+          padding: 12px 14px;
+          font-weight: 700;
+          cursor: pointer;
+        }
+
+        .auth-tab.active {
+          background: linear-gradient(135deg, #d8a05c 0%, #a86a2d 100%);
+          color: #1f150d;
+        }
+
+        .field {
+          display: grid;
+          gap: 8px;
+        }
+
+        .field-label {
+          font-size: 13px;
+          color: rgba(255, 255, 255, 0.72);
+        }
+
+        .input-shell {
+          position: relative;
+        }
+
+        .input-icon {
+          position: absolute;
+          top: 50%;
+          left: 12px;
+          transform: translateY(-50%);
+          color: rgba(255, 255, 255, 0.45);
+          pointer-events: none;
+        }
+
+        .icon-button {
+          position: absolute;
+          top: 50%;
+          right: 10px;
+          transform: translateY(-50%);
+          border: none;
+          background: transparent;
+          color: rgba(255, 255, 255, 0.58);
+          cursor: pointer;
+          padding: 4px;
+          display: grid;
+          place-items: center;
+        }
+
+        .error-box {
+          border-radius: 16px;
+          border: 1px solid rgba(248, 113, 113, 0.35);
+          background: rgba(248, 113, 113, 0.08);
+          padding: 12px 14px;
+          color: #fca5a5;
+          font-size: 13px;
+        }
+
+        .submit-button {
+          border: none;
+          border-radius: 16px;
+          padding: 14px 16px;
+          background: linear-gradient(135deg, #d8a05c 0%, #a86a2d 100%);
+          color: #1f150d;
+          font-weight: 800;
+          font-size: 15px;
+          cursor: pointer;
+        }
+
+        .submit-button:disabled {
+          cursor: not-allowed;
+          opacity: 0.75;
+        }
+
+        .mode-switch {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 8px;
+          border: 1px solid rgba(255, 255, 255, 0.08);
+          border-radius: 16px;
+          background: rgba(255, 255, 255, 0.03);
+          color: rgba(255, 255, 255, 0.82);
+          padding: 12px 16px;
+          font-weight: 700;
+          cursor: pointer;
+        }
+
+        @keyframes loginRise {
+          from {
+            opacity: 0;
+            transform: translateY(12px) scale(0.985);
+          }
+          to {
+            opacity: 1;
+            transform: translateY(0) scale(1);
+          }
+        }
+
+        @media (max-width: 640px) {
+          .login-card {
+            padding: 26px 18px;
+            border-radius: 24px;
+          }
+
+          .login-title {
+            font-size: 28px;
+          }
+
+          .auth-tabs {
+            gap: 8px;
+          }
+        }
+      `}</style>
     </div>
   )
+}
+
+function normalizeErrorMessage(message: string): string {
+  const trimmed = message.trim()
+  const match = trimmed.match(/^\[\d+\]\s*(.*)$/)
+  if (match?.[1]) return match[1].trim() || trimmed
+  return trimmed
 }
 
 const inputStyle: CSSProperties = {

@@ -21,7 +21,8 @@ from enum import Enum
 
 
 class ModelRole(str, Enum):
-    PLAN        = "plan"        # Agent 循环：规划 / 决策 / 工具选择
+    PLAN        = "plan"        # Agent 循环：规划 / 决策 / 工具选择（深度模式，thinking 模型）
+    FAST_PLAN   = "fast_plan"   # Agent 循环：快速模式编排（chat 模型，无 run_code）
     STRUCT_JSON = "struct_json" # 结构化 JSON 输出（图表类型/列映射/配置）
     INSIGHT     = "insight"     # 深度分析：洞察文本 / 数据解读
     SYNTHESIS   = "synthesis"   # 最终答案合成 / 摘要
@@ -31,6 +32,7 @@ class ModelRole(str, Enum):
 # ── 默认模型 ──────────────────────────────────────────────────────────────────
 _DEFAULTS: dict[ModelRole, str] = {
     ModelRole.PLAN:        "deepseek-reasoner",
+    ModelRole.FAST_PLAN:   "deepseek-chat",
     ModelRole.STRUCT_JSON: "deepseek-chat",
     ModelRole.INSIGHT:     "deepseek-reasoner",
     ModelRole.SYNTHESIS:   "deepseek-chat",
@@ -40,6 +42,7 @@ _DEFAULTS: dict[ModelRole, str] = {
 # ── 对应环境变量 ──────────────────────────────────────────────────────────────
 _ENV_KEYS: dict[ModelRole, str] = {
     ModelRole.PLAN:        "AGENT_PLAN_MODEL",
+    ModelRole.FAST_PLAN:   "FAST_PLAN_MODEL",
     ModelRole.STRUCT_JSON: "STRUCT_JSON_MODEL",
     ModelRole.INSIGHT:     "INSIGHT_MODEL",
     ModelRole.SYNTHESIS:   "SYNTHESIS_MODEL",
@@ -51,6 +54,7 @@ _ENV_KEYS: dict[ModelRole, str] = {
 # - deepseek-reasoner 产生 <think> 块，需要更长超时
 _TIMEOUTS: dict[ModelRole, int] = {
     ModelRole.PLAN:        90,   # 推理模型规划
+    ModelRole.FAST_PLAN:   30,   # chat 模型快速编排
     ModelRole.STRUCT_JSON: 30,   # chat 模型快速 JSON
     ModelRole.INSIGHT:     120,  # 推理模型深度分析（最耗时）
     ModelRole.SYNTHESIS:   45,   # chat 模型合成答案

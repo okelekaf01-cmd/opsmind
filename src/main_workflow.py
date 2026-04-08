@@ -21,7 +21,13 @@ if project_root not in sys.path:
 from src.router import get_intent, route_query, classify_query, IntentResult, Domain, LogicPattern
 from src.services.context_manager import ContextManager, SessionContext, get_context_manager
 from src.agent import OpsMindAgent
-from src.utils.auth import create_access_token, hash_password, verify_password
+from src.utils.auth import (
+    create_access_token,
+    hash_password,
+    normalize_email,
+    validate_password_strength,
+    verify_password,
+)
 from src.utils.chat_assets import (
     build_asset_timestamp,
     build_response_blocks_from_markdown,
@@ -29,6 +35,7 @@ from src.utils.chat_assets import (
     normalize_response_blocks,
     build_table_items,
     build_tool_items,
+    resolve_charts_dir,
 )
 
 if TYPE_CHECKING:
@@ -124,14 +131,18 @@ class OpsMindCore:
         if self.context_manager.db.count_users() > 0:
             return
 
-        admin_email = (os.getenv("ADMIN_EMAIL") or "admin@opsmind.local").strip().lower()
+        admin_email = normalize_email(os.getenv("ADMIN_EMAIL") or "admin@opsmind.local")
         admin_password = os.getenv("ADMIN_PASSWORD")
+        app_env = (os.getenv("APP_ENV") or "development").strip().lower()
+        if not admin_password and app_env in {"production", "prod"}:
+            raise RuntimeError("生产环境未配置 ADMIN_PASSWORD，无法初始化默认管理员")
         if not admin_password:
             admin_password = "admin123456"
             logger.warning(
                 "未检测到 ADMIN_PASSWORD，开发环境将使用默认管理员密码 admin123456，请尽快在 .env 中覆盖。"
             )
 
+        validate_password_strength(admin_password)
         self.context_manager.db.ensure_default_admin(
             email=admin_email,
             password_hash=hash_password(admin_password),
@@ -151,6 +162,30 @@ class OpsMindCore:
             "auth_provider": user.get("auth_provider", "local"),
             "created_at": user["created_at"],
             "last_login_at": user.get("last_login_at"),
+        }
+
+    def _normalize_display_name(
+        self,
+        display_name: Optional[str],
+        *,
+        fallback_email: Optional[str] = None,
+    ) -> str:
+        normalized = str(display_name or "").strip()
+        if not normalized and fallback_email:
+            normalized = fallback_email.split("@")[0]
+        if not normalized:
+            raise ValueError("显示名不能为空")
+        if len(normalized) > 80:
+            raise ValueError("显示名不能超过 80 个字符")
+        return normalized
+
+    def _issue_auth_payload(self, user: Dict[str, Any]) -> Dict[str, Any]:
+        self.context_manager.db.mark_user_login(user["id"])
+        refreshed = self.context_manager.db.get_user(user["id"]) or user
+        return {
+            "access_token": create_access_token(user["id"]),
+            "token_type": "bearer",
+            "user": self._sanitize_user(refreshed),
         }
 
     def _load_persisted_admin_settings(self) -> None:
@@ -207,8 +242,118 @@ class OpsMindCore:
     def get_user_info(self, user_id: str) -> Optional[Dict[str, Any]]:
         return self._sanitize_user(self.get_user(user_id))
 
+    def _require_user_record(self, user_id: str) -> Dict[str, Any]:
+        user = self.get_user(user_id)
+        if user is None:
+            raise ValueError("用户不存在")
+        return user
+
+    def list_users(self, admin_user_id: str) -> List[Dict[str, Any]]:
+        admin_user = self._require_user_record(admin_user_id)
+        if not bool(admin_user.get("is_admin")):
+            raise PermissionError("当前操作需要管理员权限")
+        return [
+            self._sanitize_user(user)
+            for user in self.context_manager.db.list_users()
+        ]
+
+    def admin_update_user(
+        self,
+        admin_user_id: str,
+        target_user_id: str,
+        *,
+        display_name: Optional[str] = None,
+        is_active: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        admin_user = self._require_user_record(admin_user_id)
+        if not bool(admin_user.get("is_admin")):
+            raise PermissionError("当前操作需要管理员权限")
+
+        target_user = self._require_user_record(target_user_id)
+        updates: Dict[str, Any] = {}
+
+        if display_name is not None:
+            updates["display_name"] = self._normalize_display_name(
+                display_name,
+                fallback_email=target_user.get("email"),
+            )
+
+        if is_active is not None:
+            next_is_active = bool(is_active)
+            if target_user_id == admin_user_id and not next_is_active:
+                raise ValueError("不能停用当前管理员账号")
+            if bool(target_user.get("is_admin")) and not next_is_active:
+                active_admin_count = sum(
+                    1
+                    for user in self.context_manager.db.list_users()
+                    if bool(user.get("is_admin")) and bool(user.get("is_active"))
+                )
+                if active_admin_count <= 1:
+                    raise ValueError("至少需要保留一个启用中的管理员账号")
+            updates["is_active"] = next_is_active
+
+        if not updates:
+            return dict(self.get_user_info(target_user_id) or {})
+
+        success = self.context_manager.db.update_user(target_user_id, **updates)
+        if not success:
+            raise ValueError("用户不存在")
+        return dict(self.get_user_info(target_user_id) or {})
+
+    def admin_reset_user_password(
+        self,
+        admin_user_id: str,
+        target_user_id: str,
+        new_password: str,
+    ) -> bool:
+        admin_user = self._require_user_record(admin_user_id)
+        if not bool(admin_user.get("is_admin")):
+            raise PermissionError("当前操作需要管理员权限")
+
+        target_user = self._require_user_record(target_user_id)
+        if str(target_user.get("auth_provider") or "local") != "local":
+            raise ValueError("只能重置本地认证用户的密码")
+
+        success = self.context_manager.db.update_user(
+            target_user_id,
+            password_hash=hash_password(validate_password_strength(new_password)),
+        )
+        if not success:
+            raise ValueError("用户不存在")
+        return True
+
+    def register_user(
+        self,
+        email: str,
+        password: str,
+        display_name: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        normalized_email = normalize_email(email)
+        normalized_password = validate_password_strength(password)
+        normalized_display_name = self._normalize_display_name(
+            display_name,
+            fallback_email=normalized_email,
+        )
+
+        if self.context_manager.db.get_user_by_email(normalized_email) is not None:
+            raise ValueError("邮箱已被注册")
+
+        user = self.context_manager.db.create_user(
+            email=normalized_email,
+            password_hash=hash_password(normalized_password),
+            display_name=normalized_display_name,
+            is_active=True,
+            is_admin=False,
+        )
+        return self._issue_auth_payload(user)
+
     def login(self, email: str, password: str) -> Dict[str, Any]:
-        user = self.context_manager.db.get_user_by_email(email)
+        try:
+            normalized_email = normalize_email(email)
+        except ValueError as exc:
+            raise PermissionError("邮箱或密码错误") from exc
+
+        user = self.context_manager.db.get_user_by_email(normalized_email)
         if (
             user is None
             or not bool(user.get("is_active"))
@@ -216,13 +361,7 @@ class OpsMindCore:
         ):
             raise PermissionError("邮箱或密码错误")
 
-        self.context_manager.db.mark_user_login(user["id"])
-        refreshed = self.context_manager.db.get_user(user["id"]) or user
-        return {
-            "access_token": create_access_token(user["id"]),
-            "token_type": "bearer",
-            "user": self._sanitize_user(refreshed),
-        }
+        return self._issue_auth_payload(user)
 
     def change_password(self, user_id: str, old_password: str, new_password: str) -> bool:
         user = self.get_user(user_id)
@@ -232,11 +371,11 @@ class OpsMindCore:
             raise PermissionError("旧密码验证失败")
         return self.context_manager.db.update_user(
             user_id,
-            password_hash=hash_password(new_password),
+            password_hash=hash_password(validate_password_strength(new_password)),
         )
 
     def update_profile(self, user_id: str, display_name: str) -> Dict[str, Any]:
-        normalized = str(display_name or "").strip()
+        normalized = self._normalize_display_name(display_name)
         if not normalized:
             raise ValueError("显示名不能为空")
         success = self.context_manager.db.update_user(user_id, display_name=normalized)
@@ -513,13 +652,14 @@ class OpsMindCore:
         Args:
             charts_path: 图表保存路径
         """
-        Path(charts_path).mkdir(parents=True, exist_ok=True)
-        self.charts_path = charts_path
+        resolved_path = str(resolve_charts_dir(charts_path))
+        Path(resolved_path).mkdir(parents=True, exist_ok=True)
+        self.charts_path = resolved_path
         if self.data_engine is not None:
-            self.data_engine.charts_path = charts_path
+            self.data_engine.charts_path = resolved_path
         if self.agent is not None:
-            self.agent.charts_path = charts_path
-        logger.info(f"图表保存路径已设置: {charts_path}")
+            self.agent.charts_path = resolved_path
+        logger.info(f"图表保存路径已设置: {resolved_path}")
     
     def clear_uploaded_file(self, session_id: str = None, user_id: Optional[str] = None) -> None:
         """
@@ -1873,6 +2013,7 @@ class OpsMindCore:
         session_id: str = None,
         status_callback=None,
         user_id: Optional[str] = None,
+        deep_thinking: bool = False,
     ) -> Dict[str, Any]:
         """
         处理用户查询的主流程。
@@ -2073,6 +2214,8 @@ class OpsMindCore:
                     run_kwargs["session_id"] = session_id
                 if "session_metadata" in signature.parameters:
                     run_kwargs["session_metadata"] = session_metadata
+                if "deep_thinking" in signature.parameters:
+                    run_kwargs["deep_thinking"] = deep_thinking
                 result = agent.run(**run_kwargs)
 
             # 补充会话/时间信息

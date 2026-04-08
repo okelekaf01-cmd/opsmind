@@ -1,5 +1,5 @@
 """
-认证工具：密码哈希与轻量 JWT。
+认证工具：密码哈希、输入校验与轻量 JWT。
 """
 
 from __future__ import annotations
@@ -10,43 +10,43 @@ import hmac
 import json
 import logging
 import os
+import re
 import time
 from datetime import timedelta
-from pathlib import Path
 from typing import Any, Dict, Optional
 
 import bcrypt
 
 JWT_ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_DAYS = 7
+PASSWORD_MIN_LENGTH = 8
+EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+PASSWORD_LETTER_PATTERN = re.compile(r"[A-Za-z]")
+PASSWORD_DIGIT_PATTERN = re.compile(r"\d")
+
 logger = logging.getLogger(__name__)
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-ENV_FILE = PROJECT_ROOT / ".env"
 
 
 class TokenValidationError(Exception):
     """JWT 校验失败。"""
 
 
-def _persist_secret_key(secret: str) -> None:
-    ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
-    if ENV_FILE.exists():
-        content = ENV_FILE.read_text(encoding="utf-8")
-        if "SECRET_KEY=" in content:
-            return
-        prefix = "" if content.endswith("\n") or not content else "\n"
-        ENV_FILE.write_text(f"{content}{prefix}SECRET_KEY={secret}\n", encoding="utf-8")
-    else:
-        ENV_FILE.write_text(f"SECRET_KEY={secret}\n", encoding="utf-8")
+def _is_production_env() -> bool:
+    env = (os.getenv("APP_ENV") or "development").strip().lower()
+    return env in {"production", "prod"}
 
 
 def _secret_key() -> str:
     secret = (os.getenv("SECRET_KEY") or "").strip()
-    if not secret:
-        secret = base64.urlsafe_b64encode(os.urandom(32)).decode("utf-8").rstrip("=")
-        _persist_secret_key(secret)
-        os.environ["SECRET_KEY"] = secret
-        logger.warning("未检测到 SECRET_KEY，已自动生成并写入 .env，请妥善备份。")
+    if secret:
+        return secret
+
+    if _is_production_env():
+        raise RuntimeError("SECRET_KEY 未配置，生产环境无法启用本地认证")
+
+    secret = base64.urlsafe_b64encode(os.urandom(32)).decode("utf-8").rstrip("=")
+    os.environ["SECRET_KEY"] = secret
+    logger.warning("未检测到 SECRET_KEY，当前使用进程内临时密钥，仅适用于开发环境")
     return secret
 
 
@@ -57,6 +57,30 @@ def _b64url_encode(data: bytes) -> str:
 def _b64url_decode(data: str) -> bytes:
     padding = "=" * (-len(data) % 4)
     return base64.urlsafe_b64decode((data + padding).encode("utf-8"))
+
+
+def normalize_email(email: str) -> str:
+    normalized = str(email or "").strip().lower()
+    if not normalized:
+        raise ValueError("邮箱不能为空")
+    if len(normalized) > 254 or not EMAIL_PATTERN.fullmatch(normalized):
+        raise ValueError("邮箱格式不正确")
+    return normalized
+
+
+def validate_password_strength(password: str) -> str:
+    value = str(password or "")
+    if len(value) < PASSWORD_MIN_LENGTH:
+        raise ValueError(f"密码至少需要 {PASSWORD_MIN_LENGTH} 位")
+    if len(value) > 128:
+        raise ValueError("密码长度不能超过 128 位")
+    if value != value.strip():
+        raise ValueError("密码不能以空格开头或结尾")
+    if not PASSWORD_LETTER_PATTERN.search(value):
+        raise ValueError("密码必须包含字母")
+    if not PASSWORD_DIGIT_PATTERN.search(value):
+        raise ValueError("密码必须包含数字")
+    return value
 
 
 def hash_password(plain: str) -> str:
@@ -78,7 +102,9 @@ def verify_password(plain: str, hashed: str) -> bool:
 
 def create_access_token(user_id: str, expires_delta: Optional[timedelta] = None) -> str:
     now_ts = int(time.time())
-    expire_ts = int((now_ts + int((expires_delta or timedelta(days=ACCESS_TOKEN_EXPIRE_DAYS)).total_seconds())))
+    expire_ts = int(
+        now_ts + int((expires_delta or timedelta(days=ACCESS_TOKEN_EXPIRE_DAYS)).total_seconds())
+    )
     payload = {
         "sub": str(user_id),
         "iat": now_ts,

@@ -54,6 +54,26 @@ function appendAgentTrace(traces: AgentTraceEntry[], nextTrace: AgentTraceEntry)
   return [...traces, normalized]
 }
 
+function appendUniqueItems<T extends { filename: string; url: string; ref?: string }>(
+  existingItems: T[],
+  incomingItems: T[],
+): T[] {
+  const merged: T[] = []
+  const seen = new Set<string>()
+
+  for (const item of [...existingItems, ...incomingItems]) {
+    const keyParts = [item.ref, item.filename, item.url].filter(Boolean)
+    const key = keyParts.length > 0
+      ? keyParts.join('::')
+      : JSON.stringify(item)
+    if (seen.has(key)) continue
+    seen.add(key)
+    merged.push(item)
+  }
+
+  return merged
+}
+
 function hasPreprocessingIssues(issues?: PreprocessingIssues): boolean {
   if (!issues) return false
   return (
@@ -90,6 +110,7 @@ export default function ChatPage() {
   const [streaming,     setStreaming]     = useState<SessionStreamingState | null>(null)
   const [currentQuery,  setCurrentQuery]  = useState('')
   const [activePanel,   setActivePanel]   = useState<WorkspacePanel>(null)
+  const [deepThinking,  setDeepThinking]  = useState(false)
   const abortRef = useRef<AbortController | null>(null)
 
   // 镜像 streaming 状态，供 finalize 在 updater 外部同步读取
@@ -113,11 +134,10 @@ export default function ChatPage() {
   // ── 发送消息 ─────────────────────────────────────────────────
   const handleSend = useCallback((query: string) => {
     const sid = state.activeSessionId
-    // streaming 为 null 或处于 error 态时允许发送（error 态发送按钮可见但旧代码会静默拦截）
+    // 用 ref 而非 state 做判断：commitStreaming 会同步更新 ref，
+    // 防止 React 批量更新期间两次调用都通过 streaming===null 的检查
     if (!sid) return
-    if (streaming !== null && !streaming.error) return
-    // 清除上一次的 error 态，避免 StreamingMessage 遗留
-    if (streaming?.error) commitStreaming(null)
+    if (streamingRef.current !== null) return
 
     setCurrentQuery(query)
     streamingSessionRef.current = sid
@@ -210,11 +230,21 @@ export default function ChatPage() {
                 }
               }
 
-              case 'charts':
-                return { ...prev, charts: msg.data.files as ChartItem[] }
+              case 'charts': {
+                const newCharts = (msg.data.files as ChartItem[]) ?? []
+                return {
+                  ...prev,
+                  charts: appendUniqueItems(prev.charts, newCharts),
+                }
+              }
 
-              case 'tables':
-                return { ...prev, tables: msg.data.files as TableItem[] }
+              case 'tables': {
+                const newTables = (msg.data.files as TableItem[]) ?? []
+                return {
+                  ...prev,
+                  tables: appendUniqueItems(prev.tables, newTables),
+                }
+              }
 
               default:
                 break
@@ -245,9 +275,10 @@ export default function ChatPage() {
         },
       },
       ac.signal,
+      deepThinking,
     )
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.activeSessionId, streaming, dispatch, send])
+  }, [state.activeSessionId, deepThinking, dispatch, send])
 
   // ── 流式完成 → 写入 context ──────────────────────────────────
   const finalize = useCallback((sid: string) => {
@@ -311,6 +342,7 @@ export default function ChatPage() {
   // ── 停止生成 ─────────────────────────────────────────────────
   const handleStop = useCallback(() => {
     abortRef.current?.abort()
+    abortRef.current = null
     commitStreaming(prev => prev ? {
       ...prev,
       error: true,
@@ -321,6 +353,8 @@ export default function ChatPage() {
 
   // ── 重新发送 ─────────────────────────────────────────────────
   const handleRetry = useCallback(() => {
+    abortRef.current?.abort()
+    abortRef.current = null
     commitStreaming(null)
     dispatch({ type: 'SET_STREAMING', isStreaming: false })
     if (currentQuery) {
@@ -346,12 +380,14 @@ export default function ChatPage() {
     !streaming.error &&
     streaming.sessionId !== state.activeSessionId
   const inputDisabled =
-    !state.activeSessionId || hasBackgroundStreaming
+    !state.activeSessionId || hasBackgroundStreaming || Boolean(visibleStreaming?.error)
   const inputDisabledReason =
     !state.activeSessionId
       ? '请先选择或新建一个对话'
       : hasBackgroundStreaming
       ? '另一个对话正在生成，请切回该对话等待完成'
+      : visibleStreaming?.error
+      ? '当前会话处于错误态，请先重试或停止后再发送'
       : undefined
 
   return (
@@ -374,6 +410,8 @@ export default function ChatPage() {
         isStreaming={isStreamingForActiveSession}
         disabled={inputDisabled}
         disabledReason={inputDisabledReason}
+        deepThinking={deepThinking}
+        onDeepThinkingChange={setDeepThinking}
         onSend={handleSend}
         onStop={handleStop}
         onOpenKnowledgeBase={handleOpenKnowledgeBase}

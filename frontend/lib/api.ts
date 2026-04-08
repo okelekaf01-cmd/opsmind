@@ -41,6 +41,17 @@ export interface DeleteKnowledgeDocumentResponse {
   removed_chunks: number
 }
 
+export interface AdminManagedUser {
+  id: string
+  email: string
+  display_name: string
+  is_active: boolean
+  is_admin: boolean
+  auth_provider: string
+  created_at: string
+  last_login_at?: string | null
+}
+
 interface RequestOptions extends RequestInit {
   skipAuth?: boolean
   responseType?: 'json' | 'blob' | 'text'
@@ -116,6 +127,22 @@ export async function login(email: string, password: string): Promise<LoginRespo
   })
 }
 
+export async function register(
+  email: string,
+  password: string,
+  displayName?: string,
+): Promise<LoginResponse> {
+  return request('/api/auth/register', {
+    method: 'POST',
+    body: JSON.stringify({
+      email,
+      password,
+      display_name: displayName,
+    }),
+    skipAuth: true,
+  })
+}
+
 export async function logout(): Promise<void> {
   await request('/api/auth/logout', {
     method: 'POST',
@@ -138,6 +165,33 @@ export async function changePassword(oldPassword: string, newPassword: string): 
     method: 'POST',
     body: JSON.stringify({
       old_password: oldPassword,
+      new_password: newPassword,
+    }),
+  })
+}
+
+export async function getAdminUsers(): Promise<AdminManagedUser[]> {
+  const data = await request<{ users: AdminManagedUser[] }>('/api/auth/admin/users')
+  return data.users
+}
+
+export async function updateAdminUser(
+  userId: string,
+  payload: {
+    display_name?: string
+    is_active?: boolean
+  },
+): Promise<AdminManagedUser> {
+  return request(`/api/auth/admin/users/${encodeURIComponent(userId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function adminResetUserPassword(userId: string, newPassword: string): Promise<void> {
+  await request(`/api/auth/admin/users/${encodeURIComponent(userId)}/reset-password`, {
+    method: 'POST',
+    body: JSON.stringify({
       new_password: newPassword,
     }),
   })

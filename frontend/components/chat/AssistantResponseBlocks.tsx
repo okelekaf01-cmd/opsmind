@@ -9,6 +9,7 @@ import {
   resolveChartRefBlock,
   resolveTableRefBlock,
 } from '@/lib/responseBlocks'
+import { resolveApiUrl } from '@/lib/api'
 import type {
   AssistantResponseBlock,
   ChartItem,
@@ -42,8 +43,8 @@ function renderChartItem(item: ChartItem) {
   if (item.type === 'png') {
     return (
       <a
-        href={item.url}
-        download={item.filename}
+        href={resolveApiUrl(item.download_url ?? item.url)}
+        download={item.download_filename ?? item.filename}
         style={{
           display: 'inline-flex',
           alignItems: 'center',
@@ -63,7 +64,7 @@ function renderChartItem(item: ChartItem) {
     )
   }
 
-  return <ChartViewer filename={item.filename} />
+  return <ChartViewer chart={item} />
 }
 
 export function AssistantResponseBlocks({

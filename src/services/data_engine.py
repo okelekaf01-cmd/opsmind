@@ -2897,12 +2897,14 @@ class DataAnalysisEngine:
     # ── create_table_*() 独立渲染方法（与 TABLE_RENDER_SPEC 字段名一一对应）────
 
     def create_table_basic_stats(self, df: pd.DataFrame,
-                                  value_cols: List[str]) -> pd.DataFrame:
+                                  value_cols: List[str],
+                                  title: Optional[str] = None) -> pd.DataFrame:
         return df[value_cols].describe()
 
     def create_table_crosstab(self, df: pd.DataFrame,
                                row_col: str, col_col: str,
-                               value_col: Optional[str] = None) -> pd.DataFrame:
+                               value_col: Optional[str] = None,
+                               title: Optional[str] = None) -> pd.DataFrame:
         if value_col:
             return pd.crosstab(df[row_col], df[col_col],
                                values=df[value_col], aggfunc='sum')
@@ -2911,35 +2913,41 @@ class DataAnalysisEngine:
     def create_table_pivot(self, df: pd.DataFrame,
                             index_col: str, value_cols: List[str],
                             columns_col: Optional[str] = None,
-                            agg_func: str = "mean") -> pd.DataFrame:
+                            agg_func: str = "mean",
+                            title: Optional[str] = None) -> pd.DataFrame:
         return df.pivot_table(index=index_col, columns=columns_col,
                               values=value_cols, aggfunc=agg_func)
 
     def create_table_groupby(self, df: pd.DataFrame,
                               group_col: str, value_cols: List[str],
-                              agg_funcs: Optional[List[str]] = None) -> pd.DataFrame:
+                              agg_funcs: Optional[List[str]] = None,
+                              title: Optional[str] = None) -> pd.DataFrame:
         funcs = agg_funcs or ["sum", "mean", "count"]
         return df.groupby(group_col)[value_cols].agg(funcs)
 
     def create_table_sorted(self, df: pd.DataFrame,
                              sort_col: str,
                              ascending: bool = False,
-                             top_n: int = 20) -> pd.DataFrame:
+                             top_n: int = 20,
+                             title: Optional[str] = None) -> pd.DataFrame:
         return df.sort_values(by=sort_col, ascending=ascending).head(top_n)
 
     def create_table_correlation(self, df: pd.DataFrame,
                                   value_cols: List[str],
-                                  method: str = "pearson") -> pd.DataFrame:
+                                  method: str = "pearson",
+                                  title: Optional[str] = None) -> pd.DataFrame:
         return df[value_cols].corr(method=method)
 
     def create_table_comparison(self, df: pd.DataFrame,
-                                 value_cols: List[str]) -> pd.DataFrame:
+                                 value_cols: List[str],
+                                 title: Optional[str] = None) -> pd.DataFrame:
         return df[value_cols].agg(["mean", "median", "std", "min", "max"])
 
     def create_table_trend(self, df: pd.DataFrame,
                             value_cols: List[str],
                             time_col: Optional[str] = None,
-                            top_n: int = 20) -> pd.DataFrame:
+                            top_n: int = 20,
+                            title: Optional[str] = None) -> pd.DataFrame:
         result = df.sort_values(by=time_col) if time_col else df
         cols = ([time_col] if time_col else []) + value_cols
         return result[cols].head(top_n)
@@ -3259,16 +3267,121 @@ class DataAnalysisEngine:
         
         return suggestions
 
+    def _determine_types_joint(
+        self,
+        query: str,
+        df: pd.DataFrame,
+        domain: Optional[str] = None,
+        logic: Optional[str] = None,
+        business_context: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        合并 _determine_chart_types + _determine_table_types 为一次 LLM call。
+        返回 {"chart_types": [...], "binned_columns": [...], "table_types": [...]}
+        """
+        numeric_cols     = df.select_dtypes(include=["number"]).columns.tolist()
+        categorical_cols = df.select_dtypes(include=["object", "category"]).columns.tolist()
+
+        from src.router import DOMAIN_CONTEXT, LOGIC_CONTEXT
+        domain_hint = f"\n【业务领域背景】\n{DOMAIN_CONTEXT[domain]}" if domain and domain in DOMAIN_CONTEXT else ""
+        logic_hint  = f"\n【分析逻辑导向】\n{LOGIC_CONTEXT[logic]}"  if logic  and logic  in LOGIC_CONTEXT  else ""
+        business_hint = self._build_business_context_block(business_context, heading="业务规则与口径上下文")
+
+        chart_menu = {
+            "histogram": "直方图", "boxplot": "箱线图", "heatmap": "热力图",
+            "line": "折线图", "bar": "条形图", "scatter": "散点图",
+            "pie": "饼图", "stacked_bar": "堆叠条形图", "grouped_bar": "分组条形图",
+            "violin": "小提琴图", "kde": "核密度图", "area": "面积图",
+            "stacked_area": "堆叠面积图", "radar": "雷达图", "pairplot": "配对图",
+            "population_pyramid": "人口金字塔图", "percent_stacked_bar": "百分比堆叠柱状图",
+            "kpi_card": "KPI指标卡", "bullet": "子弹图", "gauge": "仪表盘",
+            "waterfall": "瀑布图", "treemap": "矩形树图", "waffle": "华夫饼图",
+            "sunburst": "旭日图", "sankey": "桑基图", "funnel": "漏斗图",
+            "hexbin": "蜂巢图", "choropleth": "地理地图", "bubble": "气泡图",
+            "correlation_heatmap": "相关性热力矩阵", "polar_bar": "极坐标柱状图",
+            "mirror_bar": "镜像条形图", "candlestick": "蜡烛图", "step": "阶梯图",
+            "pareto": "帕累托图", "control_chart": "控制图", "qqplot": "Q-Q图",
+            "gantt": "甘特图",
+        }
+        table_menu = {
+            "basic_stats": "基础统计表", "crosstab": "交叉表", "pivot": "透视表",
+            "groupby": "分组汇总表", "sorted": "排序表", "correlation": "相关性表",
+            "comparison": "对比表", "trend": "趋势表",
+        }
+
+        prompt = f"""你是数据可视化与分析专家。根据用户问题和数据特征，一次性判断需要哪些图表和表格。{domain_hint}{logic_hint}{business_hint}
+
+【用户问题】
+{query}
+
+【数据特征】
+- 数值列: {', '.join(numeric_cols) if numeric_cols else '无'}
+- 分类列: {', '.join(categorical_cols) if categorical_cols else '无'}
+- 数据行数: {len(df)}
+
+【可选图表类型】
+{json.dumps(chart_menu, ensure_ascii=False)}
+
+【可选表格类型】
+{json.dumps(table_menu, ensure_ascii=False)}
+
+选图表规则：
+1. 用户明确指定的图表类型必须选；2. 综合/全面分析选4-6个，一般分析选2-4个，指定类型时只选指定的；3. candlestick仅含OHLC四列时选；gantt仅含任务名+日期时选
+
+选表格规则：
+1. 默认生成1-2个辅助表格；2. 最多3个；3. 用户说"不需要表格"时返回空列表
+
+请以JSON格式返回（只返回JSON）：
+{{
+  "chart_types": ["bar", "pie"],
+  "binned_columns": [],
+  "table_types": ["groupby", "basic_stats"],
+  "reason": "..."
+}}"""
+
+        try:
+            resp = self.client.chat.completions.create(
+                model=get_model(ModelRole.STRUCT_JSON),
+                messages=[
+                    {"role": "system", "content": "你是数据可视化与分析专家，输出严格JSON。"},
+                    {"role": "user",   "content": prompt},
+                ],
+                temperature=0.3,
+                timeout=get_timeout(ModelRole.STRUCT_JSON),
+                max_tokens=400,
+            )
+            result = json.loads(extract_json_text(resp.choices[0].message.content or ""))
+            chart_types  = result.get("chart_types", [])
+            table_types  = result.get("table_types", [])
+            binned_cols  = result.get("binned_columns", [])
+            logger.info(f"[plan_analysis] 联合类型判断: charts={chart_types}, tables={table_types}")
+            return {"chart_types": chart_types, "binned_columns": binned_cols, "table_types": table_types}
+        except Exception as e:
+            logger.warning(f"[plan_analysis] 联合类型判断失败，降级默认: {e}")
+            default_charts = ["histogram"] if numeric_cols else []
+            if len(numeric_cols) >= 2:
+                default_charts.append("scatter")
+            if categorical_cols:
+                default_charts.append("bar")
+            return {"chart_types": default_charts, "binned_columns": [], "table_types": ["basic_stats"]}
+
     def plan_analysis(self, file_path: str, query: str,
                       domain: Optional[str] = None,
                       logic: Optional[str] = None,
                       business_context: Optional[str] = None,
+                      forced_chart_types: Optional[List[str]] = None,
+                      forced_table_types: Optional[List[str]] = None,
                       progress_callback: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
         """
         分析规划阶段（Plan A 第一步）
 
-        加载数据、预处理，然后通过 LLM 确定图表/表格类型和列映射配置。
+        加载数据、预处理，然后确定图表/表格类型和列映射配置。
         不渲染任何图表或表格，只输出「分析计划」。
+
+        三档路由：
+        - forced_chart_types + forced_table_types 均提供 → Tier 2：跳过类型判断，只做列映射
+        - 仅部分提供 → 未提供的那半边做联合判断（单次 LLM call）
+        - 都不提供 → Tier 3：联合类型判断（1次）+ 列映射（1次）= 共 2次 LLM call
 
         返回的 chart_plan / table_plan 可直接传给 execute_analysis()。
         若部分图表列映射失败，skip_charts 中会列出原因，
@@ -3328,26 +3441,39 @@ class DataAnalysisEngine:
                     "cleaning_report": cleaning_report,
                 }
 
-            self._emit_progress_note(progress_callback, "判断适合的图表类型。", phase="plan_analysis")
-            # 2. 确定图表类型（LLM call 1）
-            chart_result = self._determine_chart_types(
-                query,
-                df,
-                domain=domain,
-                logic=logic,
-                business_context=business_context,
-            )
-            chart_types = chart_result.get("chart_types", [])
-            binned_columns = chart_result.get("binned_columns", [])
+            # ── 2. 确定图表/表格类型（路由分档）────────────────────────────────
+            need_chart_detect = forced_chart_types is None
+            need_table_detect = forced_table_types is None
 
-            # 关键词兜底：饼图/占比
-            pie_keywords = ['饼图', '饼状图', '占比', '结构', '比例', '分布情况', 'pie']
-            if any(kw in query.lower() or kw in query for kw in pie_keywords):
-                if "pie" not in chart_types and "binned_pie" not in chart_types:
-                    chart_types.append("pie")
+            if need_chart_detect or need_table_detect:
+                # Tier 3（都没指定）或部分指定：一次联合 LLM call 决定缺失的那半边
+                self._emit_progress_note(progress_callback, "联合判断适合的图表与表格类型。", phase="plan_analysis")
+                joint = self._determine_types_joint(
+                    query, df,
+                    domain=domain, logic=logic, business_context=business_context,
+                )
+                chart_types    = forced_chart_types if not need_chart_detect else joint.get("chart_types", [])
+                table_types    = forced_table_types if not need_table_detect else joint.get("table_types", [])
+                binned_columns = joint.get("binned_columns", [])
+                tier = "Tier3" if (need_chart_detect and need_table_detect) else "Tier2-partial"
+            else:
+                # Tier 2：用户完全指定，直接跳过类型判断
+                chart_types    = list(forced_chart_types)
+                table_types    = list(forced_table_types)
+                binned_columns = []
+                tier = "Tier2"
+
+            logger.info(f"[plan_analysis] {tier}: charts={chart_types}, tables={table_types}")
+
+            # 关键词兜底：饼图/占比（仅在非强制模式下补充）
+            if need_chart_detect:
+                pie_keywords = ['饼图', '饼状图', '占比', '结构', '比例', '分布情况', 'pie']
+                if any(kw in query.lower() or kw in query for kw in pie_keywords):
+                    if "pie" not in chart_types and "binned_pie" not in chart_types:
+                        chart_types.append("pie")
 
             self._emit_progress_note(progress_callback, "生成图表字段映射。", phase="plan_analysis")
-            # 3. 生成图表列映射配置（LLM call 2，含重试）
+            # 3. 生成图表列映射配置（LLM call，含重试）
             chart_config_result = self._generate_chart_config(
                 query,
                 df,
@@ -3359,12 +3485,8 @@ class DataAnalysisEngine:
             )
             column_mappings = chart_config_result.get("column_mappings", {})
 
-            self._emit_progress_note(progress_callback, "判断适合的分析表格类型。", phase="plan_analysis")
-            # 4. 确定表格类型（LLM call 3）
-            table_types = self._determine_table_types(query, df)
-
             self._emit_progress_note(progress_callback, "生成表格字段映射。", phase="plan_analysis")
-            # 5. 生成表格列映射配置（LLM call 4）
+            # 4. 生成表格列映射配置（LLM call）
             table_config_result = self._generate_table_config(query, df, table_types)
             table_column_mappings = table_config_result.get("column_mappings", {})
 

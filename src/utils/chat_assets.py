@@ -15,7 +15,54 @@ from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
-CHARTS_DIR = Path("./data/exports/charts")
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_CHARTS_DIR = PROJECT_ROOT / "data" / "exports" / "charts"
+
+
+def resolve_charts_dir(charts_path: Optional[str] = None) -> Path:
+    raw = str(charts_path or os.environ.get("CHARTS_PATH") or DEFAULT_CHARTS_DIR).strip()
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        path = PROJECT_ROOT / path
+    return path.resolve()
+
+
+def build_chart_asset_url(filename: str) -> str:
+    safe_name = os.path.basename(str(filename or ""))
+    return f"/api/charts/{safe_name}"
+
+
+def build_asset_download_url(filename: str) -> str:
+    safe_name = os.path.basename(str(filename or ""))
+    return f"/api/downloads/{safe_name}"
+
+
+CHARTS_DIR = resolve_charts_dir()
+
+_TABLE_HTML_PRE = """\
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#0f1117;color:#e2e8f0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-size:13px;padding:12px}
+.wrap{overflow-x:auto}
+table.tbl{border-collapse:collapse;white-space:nowrap;min-width:100%}
+table.tbl thead th{background:#1a1d2e;color:#94a3b8;font-weight:600;padding:8px 12px;border-bottom:1px solid #2d3348;text-align:left;position:sticky;top:0;z-index:1}
+table.tbl tbody td{padding:7px 12px;border-bottom:1px solid #1a1d2e;color:#e2e8f0}
+table.tbl tbody tr:last-child td{border-bottom:none}
+table.tbl tbody tr:hover td{background:rgba(255,255,255,0.03)}
+</style>
+</head>
+<body>
+<div class="wrap">
+"""
+
+_TABLE_HTML_POST = """\
+</div>
+</body>
+</html>"""
 
 _PLOTLY_PRE = """\
 <!DOCTYPE html>
@@ -56,7 +103,8 @@ def build_asset_timestamp(timestamp: Optional[str] = None) -> str:
 def build_chart_items(result: Dict[str, Any], ts: str) -> List[Dict[str, Any]]:
     """构建 ChartItem 列表，必要时为 Plotly 图落盘 HTML。"""
     items: List[Dict[str, Any]] = []
-    CHARTS_DIR.mkdir(parents=True, exist_ok=True)
+    charts_dir = resolve_charts_dir(result.get("charts_path"))
+    charts_dir.mkdir(parents=True, exist_ok=True)
 
     for fname in result.get("chart_files", []):
         fname = os.path.basename(fname)
@@ -65,7 +113,9 @@ def build_chart_items(result: Dict[str, Any], ts: str) -> List[Dict[str, Any]]:
         chart_type = parts[3] if len(parts) >= 4 else "unknown"
         items.append({
             "filename": fname,
-            "url": f"/api/charts/{fname}",
+            "url": build_chart_asset_url(fname),
+            "download_url": build_asset_download_url(fname),
+            "download_filename": fname,
             "type": "png",
             "chart_type": chart_type,
             "ref": chart_type,
@@ -73,14 +123,16 @@ def build_chart_items(result: Dict[str, Any], ts: str) -> List[Dict[str, Any]]:
 
     for chart_type, fig_json in result.get("interactive_charts", {}).items():
         html_fname = f"chart_{ts}_{chart_type}.html"
-        html_path = CHARTS_DIR / html_fname
+        html_path = charts_dir / html_fname
         try:
             html_path.write_text(_PLOTLY_PRE + fig_json + _PLOTLY_POST, encoding="utf-8")
         except Exception:
             continue
         items.append({
             "filename": html_fname,
-            "url": f"/api/charts/{html_fname}",
+            "url": build_chart_asset_url(html_fname),
+            "download_url": build_asset_download_url(html_fname),
+            "download_filename": html_fname,
             "type": "html",
             "chart_type": chart_type,
             "ref": chart_type,
@@ -95,7 +147,18 @@ def normalize_chart_items(raw_items: Any) -> List[Dict[str, Any]]:
         return []
 
     if isinstance(raw_items, list) and raw_items and isinstance(raw_items[0], dict):
-        return raw_items
+        items: List[Dict[str, Any]] = []
+        for raw in raw_items:
+            item = dict(raw)
+            filename = os.path.basename(str(item.get("filename") or ""))
+            if filename:
+                item["filename"] = filename
+                item.setdefault("url", build_chart_asset_url(filename))
+                item.setdefault("type", "html" if filename.endswith(".html") else "png")
+                item.setdefault("download_url", build_asset_download_url(filename))
+                item.setdefault("download_filename", filename)
+            items.append(item)
+        return items
 
     items: List[Dict[str, Any]] = []
     for raw in raw_items if isinstance(raw_items, list) else []:
@@ -108,7 +171,9 @@ def normalize_chart_items(raw_items: Any) -> List[Dict[str, Any]]:
         chart_type = parts[3] if len(parts) >= 4 else stem
         items.append({
             "filename": fname,
-            "url": f"/api/charts/{fname}",
+            "url": build_chart_asset_url(fname),
+            "download_url": build_asset_download_url(fname),
+            "download_filename": fname,
             "type": inferred_type,
             "chart_type": chart_type,
             "ref": chart_type,
@@ -122,7 +187,8 @@ def build_table_items(result: Dict[str, Any], ts: str) -> List[Dict[str, Any]]:
     if not xlsx_fnames:
         return []
 
-    CHARTS_DIR.mkdir(parents=True, exist_ok=True)
+    charts_dir = resolve_charts_dir(result.get("charts_path"))
+    charts_dir.mkdir(parents=True, exist_ok=True)
 
     type_lookup: Dict[str, str] = {}
     config_path = result.get("table_config_file")
@@ -151,13 +217,13 @@ def build_table_items(result: Dict[str, Any], ts: str) -> List[Dict[str, Any]]:
         suffix = parts[3] if len(parts) >= 4 else ""
         table_type = type_lookup.get(suffix, suffix) or "unknown"
 
-        xlsx_path = CHARTS_DIR / xlsx_fname
+        xlsx_path = charts_dir / xlsx_fname
         html_fname = f"table_{ts}_{idx}.html"
-        html_path = CHARTS_DIR / html_fname
+        html_path = charts_dir / html_fname
         try:
             df = pd.read_excel(str(xlsx_path))
             html_path.write_text(
-                df.to_html(border=0, classes="tbl", justify="left"),
+                _TABLE_HTML_PRE + df.to_html(border=0, classes="tbl", justify="left") + _TABLE_HTML_POST,
                 encoding="utf-8",
             )
         except Exception:
@@ -165,7 +231,9 @@ def build_table_items(result: Dict[str, Any], ts: str) -> List[Dict[str, Any]]:
 
         items.append({
             "filename": html_fname,
-            "url": f"/api/charts/{html_fname}",
+            "url": build_chart_asset_url(html_fname),
+            "download_url": build_asset_download_url(xlsx_fname),
+            "download_filename": xlsx_fname,
             "table_type": table_type,
             "ref": table_type,
         })
@@ -179,7 +247,19 @@ def normalize_table_items(raw_items: Any) -> List[Dict[str, Any]]:
         return []
 
     if isinstance(raw_items, list) and raw_items and isinstance(raw_items[0], dict):
-        return raw_items
+        items: List[Dict[str, Any]] = []
+        for raw in raw_items:
+            item = dict(raw)
+            filename = os.path.basename(str(item.get("filename") or ""))
+            if filename:
+                item["filename"] = filename
+                item.setdefault("url", build_chart_asset_url(filename))
+            download_filename = os.path.basename(str(item.get("download_filename") or ""))
+            if download_filename:
+                item["download_filename"] = download_filename
+                item.setdefault("download_url", build_asset_download_url(download_filename))
+            items.append(item)
+        return items
 
     items: List[Dict[str, Any]] = []
     for idx, raw in enumerate(raw_items if isinstance(raw_items, list) else []):
@@ -189,7 +269,7 @@ def normalize_table_items(raw_items: Any) -> List[Dict[str, Any]]:
         if fname.endswith(".html"):
             items.append({
                 "filename": fname,
-                "url": f"/api/charts/{fname}",
+                "url": build_chart_asset_url(fname),
                 "table_type": "unknown",
                 "ref": "unknown",
             })
@@ -204,7 +284,7 @@ def normalize_table_items(raw_items: Any) -> List[Dict[str, Any]]:
         try:
             df = pd.read_excel(str(xlsx_path))
             html_path.write_text(
-                df.to_html(border=0, classes="tbl", justify="left"),
+                _TABLE_HTML_PRE + df.to_html(border=0, classes="tbl", justify="left") + _TABLE_HTML_POST,
                 encoding="utf-8",
             )
         except Exception:
@@ -212,7 +292,9 @@ def normalize_table_items(raw_items: Any) -> List[Dict[str, Any]]:
 
         items.append({
             "filename": html_fname,
-            "url": f"/api/charts/{html_fname}",
+            "url": build_chart_asset_url(html_fname),
+            "download_url": build_asset_download_url(fname),
+            "download_filename": fname,
             "table_type": "unknown",
             "ref": "unknown",
         })

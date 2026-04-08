@@ -25,7 +25,7 @@ const steps: StepCard[] = [
   },
   {
     title: '3. 工具调用',
-    subtitle: 'SQLite / Python',
+    subtitle: '表格 / Python',
     icon: <Database className="h-5 w-5 text-white/55" strokeWidth={1.6} />,
   },
   {
@@ -44,7 +44,7 @@ export default function LandingPage() {
   }, [])
 
   const enterProduct = () => {
-    router.push(authed ? '/chat' : '/login')
+    router.push(authed ? '/' : '/login')
   }
 
   return (
@@ -65,7 +65,7 @@ export default function LandingPage() {
           </h1>
 
           <p className="mx-auto mt-6 max-w-3xl text-xl leading-8 text-zinc-400">
-            无需懂 SQL，上传表格或连接数据库，只需大白话提问。OpsMind 自主规划分析路径，秒级生成交互式图表。专为敏捷团队与非技术人员打造。
+            无需懂 SQL，上传表格即可开始分析，只需大白话提问。OpsMind 自主规划分析路径，快速生成交互式图表与分析结论。专为敏捷团队与非技术人员打造。
           </p>
 
           <div className="mt-8 flex flex-wrap items-center justify-center gap-3">

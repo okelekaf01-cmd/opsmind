@@ -1,13 +1,10 @@
 /**
- * lib/useSSE.ts — SSE 流订阅 hook
+ * SSE helper built on top of @microsoft/fetch-event-source.
  *
- * 使用 @microsoft/fetch-event-source 替代原生 EventSource，
- * 原因：POST body 支持 + 更好的错误处理 + Windows 兼容性。
- *
- * SSE 事件顺序（固定）：
- *   status → intent → token×N → charts（可选）→ tables（可选）→ done
- *
- * 断线策略：onerror 时 throw 阻止自动重连，前端显示错误态。
+ * We keep the client-side policy intentionally simple:
+ * - POST body is supported
+ * - no automatic reconnect
+ * - abort stays silent
  */
 
 import {
@@ -25,49 +22,63 @@ import type {
 import { resolveApiUrl } from '@/lib/api'
 import { getToken } from '@/lib/auth'
 
-// ── 事件类型 ──────────────────────────────────────────────────
-
 export type SSEMessage =
-  | { event: 'status';  data: { message: string } }
-  | { event: 'tool';    data: ToolCall }
+  | { event: 'status'; data: { message: string } }
+  | { event: 'tool'; data: ToolCall }
   | { event: 'agent_trace'; data: AgentTraceEntry }
-  | { event: 'intent';  data: { primary: string; logic?: string; domain?: string } }
-  | { event: 'token';   data: { content: string } }
-  | { event: 'blocks'; data: AssistantResponseBlock[] | { blocks?: AssistantResponseBlock[]; responseBlocks?: AssistantResponseBlock[]; response_blocks?: AssistantResponseBlock[] } }
-  | { event: 'response_blocks'; data: AssistantResponseBlock[] | { blocks?: AssistantResponseBlock[]; responseBlocks?: AssistantResponseBlock[]; response_blocks?: AssistantResponseBlock[] } }
-  | { event: 'charts';  data: { files: ChartItem[] } }
-  | { event: 'tables';  data: { files: TableItem[] } }
+  | { event: 'intent'; data: { primary: string; logic?: string; domain?: string } }
+  | { event: 'token'; data: { content: string } }
+  | {
+      event: 'blocks'
+      data:
+        | AssistantResponseBlock[]
+        | {
+            blocks?: AssistantResponseBlock[]
+            responseBlocks?: AssistantResponseBlock[]
+            response_blocks?: AssistantResponseBlock[]
+          }
+    }
+  | {
+      event: 'response_blocks'
+      data:
+        | AssistantResponseBlock[]
+        | {
+            blocks?: AssistantResponseBlock[]
+            responseBlocks?: AssistantResponseBlock[]
+            response_blocks?: AssistantResponseBlock[]
+          }
+    }
+  | { event: 'charts'; data: { files: ChartItem[] } }
+  | { event: 'tables'; data: { files: TableItem[] } }
   | { event: 'preprocessing_issues'; data: PreprocessingIssues }
-  | { event: 'done';    data: { session_id: string } }
-  | { event: 'error';   data: { message: string } }
+  | { event: 'done'; data: { session_id: string } }
+  | { event: 'error'; data: { message: string } }
 
 interface UseSSEOptions {
   onMessage: (msg: SSEMessage) => void
-  onDone:    () => void
-  onError:   (err: string) => void
+  onDone: () => void
+  onError: (err: string) => void
 }
-
-// ── Hook ──────────────────────────────────────────────────────
 
 export function useSSE() {
   const send = (
-    sessionId: string,
-    query:     string,
-    opts:      UseSSEOptions,
-    signal:    AbortSignal,
+    sessionId:    string,
+    query:        string,
+    opts:         UseSSEOptions,
+    signal:       AbortSignal,
+    deepThinking: boolean = false,
   ): void => {
     fetchEventSource(resolveApiUrl('/api/chat/stream'), {
-      method:  'POST',
+      method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
       },
-      body:    JSON.stringify({ session_id: sessionId, query }),
+      body: JSON.stringify({ session_id: sessionId, query, deep_thinking: deepThinking }),
       signal,
 
       async onopen(res) {
         if (!res.ok) {
-          opts.onError(`连接失败 (HTTP ${res.status})`)
           throw new Error(`HTTP ${res.status}`)
         }
       },
@@ -83,9 +94,7 @@ export function useSSE() {
           return
         }
 
-        // 构造强类型消息后交给调用方
-        const msg = { event: eventType, data: parsed } as SSEMessage
-        opts.onMessage(msg)
+        opts.onMessage({ event: eventType, data: parsed } as SSEMessage)
 
         if (eventType === 'done') {
           opts.onDone()
@@ -94,8 +103,14 @@ export function useSSE() {
 
       onerror(err) {
         if ((err as Error)?.name === 'AbortError') return
+
+        if (err instanceof Error && err.message === 'HTTP 409') {
+          opts.onError('当前会话仍在处理中，请稍后再试')
+          throw err
+        }
+
         opts.onError('连接中断，内容可能不完整')
-        throw err   // 阻止自动重连
+        throw err
       },
     })
   }

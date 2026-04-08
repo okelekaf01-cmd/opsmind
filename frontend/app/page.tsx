@@ -2,8 +2,8 @@
 
 import { useEffect } from 'react'
 import { useRouter } from 'next/navigation'
-import { getWorkbenchSettings } from '@/lib/api'
-import { isAuthenticated } from '@/lib/auth'
+import { getCurrentUser, getWorkbenchSettings } from '@/lib/api'
+import { clearToken, getWorkbenchHomePath, isAuthenticated } from '@/lib/auth'
 
 export default function Home() {
   const router = useRouter()
@@ -15,16 +15,16 @@ export default function Home() {
     }
 
     let cancelled = false
-    getWorkbenchSettings()
-      .then(settings => {
-        if (!cancelled) {
-          window.localStorage.setItem('opsmind-theme', settings.theme)
-          window.localStorage.setItem('opsmind-default-report-format', settings.default_report_format)
-          document.documentElement.classList.toggle('light', settings.theme === 'light')
-          router.replace('/landing')
-        }
+    Promise.all([getCurrentUser(), getWorkbenchSettings()])
+      .then(([, settings]) => {
+        if (cancelled) return
+        window.localStorage.setItem('opsmind-theme', settings.theme)
+        window.localStorage.setItem('opsmind-default-report-format', settings.default_report_format)
+        document.documentElement.classList.toggle('light', settings.theme === 'light')
+        router.replace(getWorkbenchHomePath(settings.default_home))
       })
       .catch(() => {
+        clearToken()
         if (!cancelled) {
           router.replace('/landing')
         }

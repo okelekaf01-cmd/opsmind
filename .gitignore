@@ -39,25 +39,25 @@ env/
 *.swo
 *~
 .DS_Store
+.trae/
 
 # 日志
 logs/
 *.log
 
-# 数据文件（保留目录结构）
-data/raw/
-data/processed/
-data/exports/
-data/uploads/
-data/chroma_db/
-data/opsmind.db
-data/testdata/
+# 运行时数据（保留目录结构，忽略实际文件）
+data/**
+!data/**/
+!data/**/.gitkeep
 
-# 测试报告
-tests/lighthouse/reports/
+# 测试文件
+tests/
+test_pyramid.py
 
-# 文档草稿（开发期间的临时文档）
+# 文档与博客（开发过程文件）
 docs/
+resume_project_description.md
+PROJECT_STRUCTURE.md
 
 # Claude Code 本地配置
 .claude/
@@ -69,3 +69,7 @@ docs/
 
 # OS
 Thumbs.db
+
+# 前端构建产物
+frontend/.next/
+frontend/node_modules/

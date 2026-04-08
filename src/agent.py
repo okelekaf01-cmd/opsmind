@@ -9,7 +9,11 @@ import sys
 import json
 import inspect
 import logging
+import re
+import shutil
+import tempfile
 import threading
+from pathlib import Path
 from time import monotonic
 from typing import Dict, List, Optional, Any, Callable, Union, Tuple
 from datetime import datetime
@@ -28,12 +32,17 @@ from src.utils.llm_timeouts import (
 )
 from src.utils.model_config import ModelRole, get_model, get_timeout
 from src.utils.chat_assets import (
+    build_asset_download_url,
+    build_chart_asset_url,
     build_response_blocks_from_markdown,
     normalize_chart_items,
     normalize_response_blocks,
     normalize_table_items,
     parse_response_blocks,
+    resolve_charts_dir,
 )
+from src.services.sandbox_runner import SandboxRunner
+from src.services.sandbox_types import SandboxExecutionRequest, SandboxSettings
 
 load_dotenv()
 
@@ -168,7 +177,48 @@ TOOLS: List[Dict] = [
             }
         }
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_code",
+            "description": (
+                "在安全隔离沙箱中执行 Python 数据分析代码。"
+                "沙箱已预加载：df（当前数据文件的 DataFrame）、OUTPUT_DIR（图表输出目录）。"
+                "优先使用 declare_chart(df, chart_type, title='', **config) 和 "
+                "declare_table(df, table_type='sorted', title='', **config) 声明图表和表格。"
+                "仅当主路径无法覆盖时，才使用 save_plotly(fig, filename, chart_type, title) 作为逃生通道。"
+                "严禁直接调用 fig.write_html()。"
+                "分析结论用 print() 输出（支持内联图表标记 [[chart_ref:bar]]）。"
+                "若执行失败，返回值包含 stderr 和 available_columns，可据此修正代码后重试。"
+                "调用前请先通过 get_data_info 确认列名，避免 KeyError。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "code": {
+                        "type": "string",
+                        "description": (
+                            "完整 Python 分析代码。"
+                            "不需要读取文件（df 已就绪）；"
+                            "优先使用 declare_chart()/declare_table() 输出结果；"
+                            "必要时使用 save_plotly() 输出自定义 Plotly 图表；"
+                            "不要直接调用 fig.write_html()；"
+                            "print() 输出的文字将作为分析结论返回给用户。"
+                        )
+                    },
+                    "description": {
+                        "type": "string",
+                        "description": "本次分析意图，一句话（用于进度展示）"
+                    }
+                },
+                "required": ["code"]
+            }
+        }
+    },
 ]
+
+# 快速模式工具列表：去掉 run_code（沙箱），只保留标准分析三件套 + 知识库
+TOOLS_FAST: List[Dict] = [t for t in TOOLS if t["function"]["name"] != "run_code"]
 
 # ─────────────────────────────────────────────────────────────────────────────
 # OpsMindAgent
@@ -213,6 +263,9 @@ class OpsMindAgent:
         # 存储最近一次 analyze_data 完整结果，供 run() 合并到返回值
         self._last_analysis_result: Optional[Dict] = None
         self._analysis_memory_snapshot: Optional[Dict[str, Any]] = None
+        # Shadow 模式：记录沙箱并行执行结果，不影响用户侧返回值
+        self._last_sandbox_shadow_result: Optional[Dict[str, Any]] = None
+        self._last_sandbox_shadow_result: Optional[Dict[str, Any]] = None
 
         logger.info("OpsMindAgent 初始化完成")
 
@@ -247,6 +300,206 @@ class OpsMindAgent:
             self.client = OpenAI(api_key=api_key, base_url=api_base)
         return self.client
 
+    @staticmethod
+    def _extract_code_from_reasoning(msg) -> str:
+        """
+        R1 推理模型专用：当 run_code function arguments 为空时，
+        从 reasoning_content（<think> 块）或 message content 中提取最后一个 Python 代码块。
+
+        参考 Claude Code 的 input_json_delta 流式累积思路：
+        Claude 通过 stream 逐 chunk 填充 tool arguments；
+        R1 无法做到这一点，但其推理内容里有完整代码，本方法将其捞出注入。
+        """
+        candidates: List[str] = []
+
+        # 1. R1 专属字段：reasoning_content（DeepSeek API 返回，pydantic model_extra 存储）
+        reasoning = ""
+        if hasattr(msg, "model_extra") and isinstance(msg.model_extra, dict):
+            reasoning = msg.model_extra.get("reasoning_content", "") or ""
+        if not reasoning and hasattr(msg, "reasoning_content"):
+            reasoning = getattr(msg, "reasoning_content", "") or ""
+        if reasoning:
+            candidates.append(reasoning)
+
+        # 2. message content 本身（R1 有时也在正文输出代码）
+        if msg.content:
+            candidates.append(msg.content)
+
+        for text in candidates:
+            code = OpsMindAgent._extract_last_python_block(text)
+            if code.strip():
+                return code.strip()
+        return ""
+
+    @staticmethod
+    def _extract_last_python_block(text: str) -> str:
+        """从文本中找到最后一个 ```python ... ``` 块并返回其内容。"""
+        if not text:
+            return ""
+        matches = re.findall(r"```(?:python)?\s*\n(.*?)```", text, re.DOTALL)
+        return matches[-1].strip() if matches else ""
+
+    @staticmethod
+    def _extract_python_code(raw: str) -> str:
+        text = str(raw or "").strip()
+        if not text:
+            return ""
+
+        text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE).strip()
+        if text.startswith("```"):
+            chunks = text.split("```")
+            candidate = chunks[1] if len(chunks) > 1 else text.strip("`")
+            if candidate.lstrip().startswith("python"):
+                candidate = candidate.lstrip()[6:]
+            text = candidate.strip()
+        return text.strip()
+
+    @staticmethod
+    def _format_data_info_for_prompt(data_info: Dict[str, Any]) -> str:
+        lines: List[str] = []
+        for column in data_info.get("column_info", []) or []:
+            lines.append(
+                "- {name} | dtype={dtype} | missing={missing}% | unique={unique}{high_card}".format(
+                    name=column.get("name", ""),
+                    dtype=column.get("dtype", ""),
+                    missing=column.get("missing_pct", 0),
+                    unique=column.get("unique_count", 0),
+                    high_card=" | high_cardinality=true" if column.get("high_cardinality") else "",
+                )
+            )
+        sample = data_info.get("sample", []) or []
+        sample_text = json.dumps(sample[:3], ensure_ascii=False, default=str) if sample else "[]"
+        return (
+            f"行数: {data_info.get('rows', 0)}\n"
+            f"列数: {data_info.get('columns', 0)}\n"
+            f"列信息:\n" + ("\n".join(lines) if lines else "- 无") + "\n"
+            f"样本行: {sample_text}"
+        )
+
+    def _generate_analysis_code(self, query: str, data_info: Dict[str, Any]) -> str:
+        prompt = (
+            "你是一名高级数据分析师。请基于给定数据结构输出可直接执行的 Python 分析代码。\n\n"
+            "执行环境约束：\n"
+            "- 只输出 Python 代码，不输出解释，不输出 Markdown 代码块标记\n"
+            "- 运行时已提供 df（DataFrame）和 OUTPUT_DIR（输出目录）\n"
+            "- 不要重新读取文件\n"
+            "- 如需图表，请保存到 OUTPUT_DIR\n"
+            "- 至少用 print() 输出关键结论和关键数字\n"
+            "- 代码必须完整可执行，不要留 TODO\n\n"
+            "数据概要：\n"
+            f"{self._format_data_info_for_prompt(data_info)}\n\n"
+            f"用户需求：\n{query}\n"
+        )
+        response = self._get_client().chat.completions.create(
+            model=get_model(ModelRole.PLAN),
+            messages=[
+                {
+                    "role": "system",
+                    "content": "你只输出可执行 Python 代码，不输出任何解释文字。",
+                },
+                {"role": "user", "content": prompt},
+            ],
+            temperature=0.1,
+            max_tokens=1800,
+            timeout=get_timeout(ModelRole.PLAN),
+        )
+        content = response.choices[0].message.content or ""
+        code = self._extract_python_code(content)
+        if not code:
+            raise ValueError("分析代码生成结果为空")
+        return code
+
+    def _build_sandbox_snapshot(
+        self,
+        file_path: str,
+        query: str,
+    ) -> Tuple[Path, Path, Dict[str, Any]]:
+        data_engine = self._get_data_engine()
+        prepared_df = None
+        preprocess_report: Dict[str, Any] = {}
+        cleaning_report: Dict[str, Any] = {}
+
+        if hasattr(data_engine, "_resolve_analysis_artifact"):
+            artifact = data_engine._resolve_analysis_artifact(file_path, query)
+            prepared_df = artifact.get("df")
+            preprocess_report = artifact.get("preprocess_report", {}) or {}
+            cleaning_report = artifact.get("cleaning_report", {}) or {}
+
+        if prepared_df is None:
+            prepared_df = data_engine.load_data(file_path)
+
+        snapshot_dir = Path(tempfile.mkdtemp(prefix="opsmind_sandbox_shadow_"))
+        snapshot_path = snapshot_dir / "prepared_snapshot.csv"
+        prepared_df.to_csv(snapshot_path, index=False, encoding="utf-8-sig")
+
+        snapshot_meta = {
+            "snapshot_rows": int(len(prepared_df)),
+            "snapshot_columns": int(len(prepared_df.columns)),
+            "preprocess_report": preprocess_report,
+            "cleaning_report": cleaning_report,
+        }
+        return snapshot_path, snapshot_dir, snapshot_meta
+
+    def _maybe_run_sandbox_shadow(
+        self,
+        *,
+        query: str,
+        file_path: Optional[str],
+        session_id: Optional[str],
+        data_info: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        settings = SandboxSettings.from_env()
+        if not settings.enabled or settings.mode != "shadow":
+            return None
+
+        report: Dict[str, Any] = {
+            "mode": settings.mode,
+            "provider": settings.provider,
+            "status": "skipped",
+            "success": False,
+        }
+        if not file_path or not os.path.exists(file_path):
+            report.update({
+                "error_type": "missing_file",
+                "error_message": "shadow sandbox requires an uploaded data file",
+            })
+            return report
+
+        snapshot_dir: Optional[Path] = None
+        try:
+            code = self._generate_analysis_code(query, data_info)
+            snapshot_path, snapshot_dir, snapshot_meta = self._build_sandbox_snapshot(file_path, query)
+            request = SandboxExecutionRequest(
+                query=query,
+                code=code,
+                snapshot_path=str(snapshot_path),
+                session_id=session_id,
+                timeout_seconds=settings.timeout_seconds,
+                metadata=dict(snapshot_meta),
+            )
+            result = SandboxRunner(settings=settings).run(request)
+            report.update(result.to_dict())
+            report["mode"] = settings.mode
+            report["code_chars"] = len(code)
+            report["snapshot_rows"] = snapshot_meta.get("snapshot_rows")
+            report["snapshot_columns"] = snapshot_meta.get("snapshot_columns")
+            if len(report.get("stdout", "")) > 1000:
+                report["stdout"] = report["stdout"][:1000] + "…（shadow stdout 已截断）"
+            if len(report.get("stderr", "")) > 1000:
+                report["stderr"] = report["stderr"][:1000] + "…（shadow stderr 已截断）"
+            return report
+        except Exception as exc:
+            logger.error("[Agent] sandbox shadow execution failed", exc_info=True)
+            report.update({
+                "status": "error",
+                "error_type": "shadow_exception",
+                "error_message": str(exc),
+            })
+            return report
+        finally:
+            if snapshot_dir is not None:
+                shutil.rmtree(snapshot_dir, ignore_errors=True)
+
     # ─────────────────────────────────────────────────────────────────────────
     # 公开入口
     # ─────────────────────────────────────────────────────────────────────────
@@ -257,33 +510,31 @@ class OpsMindAgent:
             session_id: Optional[str] = None,
             session_metadata: Optional[Dict[str, Any]] = None,
             session_messages: Optional[List[Dict]] = None,
-            progress_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None) -> Dict[str, Any]:
+            progress_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+            deep_thinking: bool = False) -> Dict[str, Any]:
         """
         入口分发器：根据请求类型选择最优执行路径。
 
         - direct_analysis：有文件 + 纯数据查询 → 直接执行三步（无 ReAct 开销）
         - react：混合/模糊/DB/知识库 → 完整 ReAct 循环兜底
+        - deep_thinking=True：强制走 react，LLM 自主选工具（可用 run_code）
 
         Returns:
             与原 pipeline 兼容的结果字典
         """
         self._last_analysis_result = None
         self._analysis_memory_snapshot = None
+        self._last_sandbox_shadow_result = None
         started_at = monotonic()
 
-        strategy = self._classify_execution_strategy(query, file_path)
-        logger.info(f"[Agent] 执行策略: {strategy}")
+        plan_role = ModelRole.PLAN if deep_thinking else ModelRole.FAST_PLAN
+        logger.info(f"[Agent] 执行模式: {'深度思考' if deep_thinking else '快速'}，plan_role={plan_role}")
 
-        if strategy == "direct_analysis":
-            return self._run_direct_analysis(
-                query, file_path, session_id,
-                session_metadata, session_messages,
-                progress_callback, started_at,
-            )
         return self._run_react_loop(
             query, file_path, session_id,
             session_metadata, session_messages,
             progress_callback, started_at,
+            plan_role=plan_role,
         )
 
     # ─────────────────────────────────────────────────────────────────────────
@@ -382,38 +633,79 @@ class OpsMindAgent:
         if not data_info.get("success"):
             return _fallback(f"get_data_info 失败: {data_info.get('error')}")
 
-        # ── 步骤 2：制定分析计划 ─────────────────────────────────────────────
-        self._record_trace(agent_trace, progress_callback,
-                           "直接分析模式：制定图表和表格分析计划", phase="direct_analysis")
-        self._emit_progress(progress_callback, "status", {"message": "正在制定分析计划..."})
-        self._emit_progress(progress_callback, "tool", {"name": "plan_analysis", "status": "running"})
+        # ── Tier 1 检测：用户完全指定图表类型 + 列名可在 query 中直接验证 ──────
+        # 条件：检测到图表类型 AND query 中出现了已知列名 → 直接构建 plan，跳过 plan_analysis
+        available_cols = data_info.get("columns", [])
+        forced = self._extract_forced_types(query)
+        forced_charts = forced.get("chart_types") or []
+        forced_tables = forced.get("table_types") or []
+        cols_mentioned = [c for c in available_cols if c in query]
 
-        plan_str = self._handle_plan_analysis(
-            file_path, query,
-            progress_callback=progress_callback,
-            agent_trace=agent_trace,
-        )
-        try:
-            plan = json.loads(plan_str)
-        except json.JSONDecodeError:
-            return _fallback("plan_analysis 返回非 JSON")
+        tier1_eligible = bool(forced_charts and cols_mentioned)
+        if tier1_eligible:
+            logger.info(
+                f"[Agent] Tier1: 用户指定 charts={forced_charts}, 列名命中={cols_mentioned}，跳过 plan_analysis"
+            )
+            self._record_trace(agent_trace, progress_callback,
+                               "Tier1: 用户已指定图表类型和列名，直接执行", phase="direct_analysis")
+            self._emit_progress(progress_callback, "status", {"message": "检测到指定图表，直接执行..."})
+            # 构建最小 chart_plan / table_plan，列映射留空（execute_analysis 会调 _generate_chart_config）
+            tier1_plan = json.dumps({
+                "success": True,
+                "data_shape": data_info.get("data_shape", ""),
+                "columns": available_cols,
+                "ok_charts": forced_charts,
+                "skip_charts": {},
+                "ok_tables": forced_tables,
+                "chart_plan": {
+                    "chart_types": forced_charts,
+                    "binned_columns": [],
+                    "column_mappings": {},   # execute_analysis 内部会重新生成
+                    "config_file": None,
+                },
+                "table_plan": {
+                    "table_types": forced_tables,
+                    "column_mappings": {},
+                    "config_file": None,
+                },
+            }, ensure_ascii=False)
+            plan = json.loads(tier1_plan)
+            plan_ok = True
+            tool_calls_log.append({"name": "plan_analysis", "args": {"file_path": file_path, "query": query, "tier": "Tier1"}, "status": "success"})
+            tools_used.append("plan_analysis")
+            self._emit_progress(progress_callback, "tool", {"name": "plan_analysis", "status": "done"})
+        else:
+            # ── 步骤 2：制定分析计划（Tier 2/3）──────────────────────────────
+            self._record_trace(agent_trace, progress_callback,
+                               "直接分析模式：制定图表和表格分析计划", phase="direct_analysis")
+            self._emit_progress(progress_callback, "status", {"message": "正在制定分析计划..."})
+            self._emit_progress(progress_callback, "tool", {"name": "plan_analysis", "status": "running"})
 
-        plan_ok = plan.get("success", False)
-        tool_calls_log.append({"name": "plan_analysis",
-                                "args": {"file_path": file_path, "query": query},
-                                "status": "success" if plan_ok else "error"})
-        tools_used.append("plan_analysis")
-        self._emit_progress(progress_callback, "tool",
-                             {"name": "plan_analysis",
-                              "status": "done" if plan_ok else "error",
-                              **({} if plan_ok else {"errorMsg": plan.get("error", "规划失败")})})
+            plan_str = self._handle_plan_analysis(
+                file_path, query,
+                progress_callback=progress_callback,
+                agent_trace=agent_trace,
+            )
+            try:
+                plan = json.loads(plan_str)
+            except json.JSONDecodeError:
+                return _fallback("plan_analysis 返回非 JSON")
 
-        if not plan_ok:
-            return _fallback(f"plan_analysis 失败: {plan.get('error')}")
+            plan_ok = plan.get("success", False)
+            tool_calls_log.append({"name": "plan_analysis",
+                                    "args": {"file_path": file_path, "query": query},
+                                    "status": "success" if plan_ok else "error"})
+            tools_used.append("plan_analysis")
+            self._emit_progress(progress_callback, "tool",
+                                 {"name": "plan_analysis",
+                                  "status": "done" if plan_ok else "error",
+                                  **({} if plan_ok else {"errorMsg": plan.get("error", "规划失败")})})
 
-        if not plan.get("ok_charts") and not plan.get("ok_tables"):
-            # 没有可渲染内容，交给 ReAct 让模型自行决策
-            return _fallback("无可渲染图表/表格，交由 ReAct 处理")
+            if not plan_ok:
+                return _fallback(f"plan_analysis 失败: {plan.get('error')}")
+
+            if not plan.get("ok_charts") and not plan.get("ok_tables"):
+                return _fallback("无可渲染图表/表格，交由 ReAct 处理")
 
         # ── 步骤 3：执行分析渲染 ─────────────────────────────────────────────
         self._record_trace(agent_trace, progress_callback,
@@ -466,6 +758,12 @@ class OpsMindAgent:
 
         self._record_trace(agent_trace, progress_callback,
                            "直接分析模式：分析完成", phase="direct_analysis")
+        self._last_sandbox_shadow_result = self._maybe_run_sandbox_shadow(
+            query=query,
+            file_path=file_path,
+            session_id=session_id,
+            data_info=data_info,
+        )
         self._emit_final_answer_events(final_text, tools_used, progress_callback)
         return self._build_result(final_text, tools_used, tool_calls_log,
                                    agent_trace=agent_trace, response_streamed=True)
@@ -483,10 +781,14 @@ class OpsMindAgent:
         session_messages: Optional[List[Dict]],
         progress_callback: Optional[Callable[[str, Dict[str, Any]], None]],
         started_at: float,
+        plan_role: ModelRole = ModelRole.PLAN,
     ) -> Dict[str, Any]:
         """
         完整 ReAct 工具调用循环。处理复杂/混合/延续性请求。
-        对简单请求而言是备用路径（_run_direct_analysis 失败时的兜底）。
+
+        plan_role: 控制外层编排 LLM 的模型角色
+          - ModelRole.PLAN      → deepseek-reasoner（深度模式，可用 run_code）
+          - ModelRole.FAST_PLAN → deepseek-chat（快速模式，无 run_code）
         """
         tool_calls_log: List[Dict] = []
         agent_trace: List[Dict[str, Any]] = []
@@ -496,7 +798,7 @@ class OpsMindAgent:
 
         # ── 构建初始 messages ────────────────────────────────────────────────
         session_metadata = dict(session_metadata or {})
-        system_prompt = self._build_system_prompt(file_path, session_metadata)
+        system_prompt = self._build_system_prompt(file_path, session_metadata, plan_role=plan_role)
         raw_history = (session_messages or [])[-10:]
         self._analysis_memory_snapshot = self._extract_recent_analysis_memory(raw_history, file_path)
         analysis_memory_message = self._build_analysis_memory_message(self._analysis_memory_snapshot)
@@ -537,13 +839,14 @@ class OpsMindAgent:
             )
 
             llm_messages = self._prepare_messages_for_llm(messages)
+            _tools = TOOLS_FAST if plan_role == ModelRole.FAST_PLAN else TOOLS
             response = self._get_client().chat.completions.create(
-                model=get_model(ModelRole.PLAN),
+                model=get_model(plan_role),
                 messages=llm_messages,
-                tools=TOOLS,
+                tools=_tools,
                 tool_choice="auto",
-                max_tokens=2000,
-                timeout=min(get_timeout(ModelRole.PLAN), remaining_budget),
+                max_tokens=8000,
+                timeout=min(get_timeout(plan_role), remaining_budget),
             )
 
             msg = response.choices[0].message
@@ -592,12 +895,23 @@ class OpsMindAgent:
 
             # ── 执行所有工具调用 ─────────────────────────────────────────────
             failed_tool_reflections: List[str] = []
+            terminal_analysis_succeeded = False
             for tc in msg.tool_calls:
                 tool_name = tc.function.name
                 try:
                     args = json.loads(tc.function.arguments)
                 except json.JSONDecodeError:
                     args = {}
+
+                # R1 fallback：run_code arguments 为空时，从推理内容中提取代码
+                # （R1 reasoning_content 里有完整代码，但无法正确序列化进 function arguments）
+                if tool_name == "run_code" and not args.get("code", "").strip():
+                    extracted = self._extract_code_from_reasoning(msg)
+                    if extracted:
+                        logger.info(
+                            "[Agent] R1 fallback: 从推理内容提取 run_code 代码 (%d chars)", len(extracted)
+                        )
+                        args["code"] = extracted
 
                 logger.info(f"[Agent] 调用工具: {tool_name}, 参数: {args}")
                 self._record_trace(
@@ -696,6 +1010,8 @@ class OpsMindAgent:
                         f"工具 `{tool_name}` 执行完成，已拿到结果。",
                         phase="tool_result",
                     )
+                if (not _is_error) and self._is_terminal_analysis_tool_success(tool_name, _rd):
+                    terminal_analysis_succeeded = True
                 self._emit_progress(progress_callback, "tool", tool_event)
 
                 # 追加 tool result 消息
@@ -704,6 +1020,39 @@ class OpsMindAgent:
                     "tool_call_id": tc.id,
                     "content": tool_result
                 })
+
+            if terminal_analysis_succeeded:
+                """
+                self._record_trace(
+                    agent_trace,
+                    progress_callback,
+                    "宸叉嬁鍒板畬鏁村垎鏋愮粨鏋滐紝鍋滄缁х画璋冪敤宸ュ叿骞舵暣鐞嗘渶缁堝洖绛斻€?,
+                    phase="finalize",
+                )
+                """
+                self._record_trace(
+                    agent_trace,
+                    progress_callback,
+                    "分析结果已就绪，开始整理最终回答。",
+                    phase="finalize",
+                )
+                final_text = self._build_completed_analysis_answer(
+                    query,
+                    started_at,
+                    failed_tool_reflections=failed_tool_reflections,
+                )
+                self._emit_final_answer_events(
+                    final_text,
+                    tools_used,
+                    progress_callback,
+                )
+                return self._build_result(
+                    final_text,
+                    tools_used,
+                    tool_calls_log,
+                    agent_trace=agent_trace,
+                    response_streamed=True,
+                )
 
             if failed_tool_reflections:
                 reflection_text = "\n".join(f"- {item}" for item in failed_tool_reflections)
@@ -876,6 +1225,21 @@ class OpsMindAgent:
                     table_plan=args.get("table_plan", {}),
                     domain=args.get("domain"),
                     logic=args.get("logic"),
+                    progress_callback=progress_callback,
+                    agent_trace=agent_trace,
+                )
+
+            elif name == "run_code":
+                fp = args.get("file_path") or file_path
+                if not fp:
+                    return json.dumps({"error": "未提供文件路径，请先上传数据文件"}, ensure_ascii=False)
+                if not args.get("code", "").strip():
+                    return json.dumps({"error": "code 参数不能为空"}, ensure_ascii=False)
+                return self._handle_run_code(
+                    code=args["code"],
+                    file_path=fp,
+                    description=args.get("description", ""),
+                    session_id=session_id,
                     progress_callback=progress_callback,
                     agent_trace=agent_trace,
                 )
@@ -1168,6 +1532,101 @@ class OpsMindAgent:
             ),
         }
 
+    def _is_terminal_analysis_tool_success(
+        self,
+        tool_name: str,
+        tool_result: Dict[str, Any],
+    ) -> bool:
+        """Return True when we already have a complete analysis result worth finalizing."""
+        if tool_result.get("error") or tool_result.get("success") is False:
+            return False
+
+        analysis_result = self._last_analysis_result or {}
+        if tool_name == "execute_analysis":
+            return analysis_result.get("status") == "success"
+        if tool_name == "run_code":
+            if analysis_result.get("sandbox") is True:
+                return True
+            return bool(analysis_result.get("response"))
+        return False
+
+    def _build_completed_analysis_answer(
+        self,
+        query: str,
+        started_at: float,
+        failed_tool_reflections: Optional[List[str]] = None,
+    ) -> str:
+        """Summarize a successful analysis result without reopening tool use."""
+        analysis_result = self._last_analysis_result or {}
+        base_text = str(analysis_result.get("response") or "").strip()
+
+        chart_items = analysis_result.get("chart_items")
+        if isinstance(chart_items, list):
+            chart_count = len(chart_items)
+        else:
+            chart_count = len(analysis_result.get("interactive_charts", {}) or {})
+
+        table_items = analysis_result.get("table_items")
+        if isinstance(table_items, list):
+            table_count = len(table_items)
+        else:
+            table_count = len(analysis_result.get("table_types", []) or [])
+
+        failed_lines: List[str] = []
+        if isinstance(failed_tool_reflections, list):
+            failed_lines = [line.strip() for line in failed_tool_reflections if str(line).strip()]
+
+        fallback_parts: List[str] = []
+        if base_text:
+            fallback_parts.append(base_text)
+        if chart_count or table_count:
+            fallback_parts.append(
+                f"已生成 {chart_count} 个图表，{table_count} 个表格。"
+            )
+        if failed_lines:
+            fallback_parts.append("执行过程中还出现了这些附加失败项：\n" + "\n".join(f"- {line}" for line in failed_lines))
+        fallback_text = "\n\n".join(fallback_parts) if fallback_parts else "分析已完成，请查看生成的图表和表格。"
+
+        remaining_budget = self._remaining_agent_budget(started_at)
+        if remaining_budget <= MIN_AGENT_FINALIZATION_TIMEOUT_SECONDS:
+            return fallback_text
+
+        prompt = (
+            f"用户问题：\n{query}\n\n"
+            "以下是已经成功完成的数据分析结果，请整理成最终中文答复。"
+            "不要调用任何工具，不要假设额外事实，只能基于现有结果总结。\n\n"
+            f"分析原始输出：\n{base_text[:6000] or '（原始输出为空）'}\n\n"
+            f"已生成图表数：{chart_count}\n"
+            f"已生成表格数：{table_count}\n"
+        )
+        if failed_lines:
+            prompt += "\n执行过程中附加失败项：\n" + "\n".join(f"- {line}" for line in failed_lines) + "\n"
+        prompt += (
+            "\n要求：\n"
+            "1. 直接给出关键发现，不要展示推理过程。\n"
+            "2. 如有图表或表格，简要提示已生成即可。\n"
+            "3. 如有失败项或证据缺口，要明确说明，但不要因此重复发起分析。"
+        )
+
+        try:
+            response = self._get_client().chat.completions.create(
+                model=get_model(ModelRole.SYNTHESIS),
+                messages=[
+                    {
+                        "role": "system",
+                        "content": "你负责整理已经完成的数据分析结果。禁止调用工具，禁止建议重复执行同一分析。",
+                    },
+                    {"role": "user", "content": prompt},
+                ],
+                temperature=0.2,
+                max_tokens=1600,
+                timeout=min(get_timeout(ModelRole.SYNTHESIS), remaining_budget),
+            )
+            return response.choices[0].message.content or fallback_text
+        except Exception:
+            logger.warning("[Agent] synthesis after completed analysis failed", exc_info=True)
+            return fallback_text
+
     def _tool_status_message(self, tool_name: str) -> str:
         """将工具名转换成更友好的执行状态文案。"""
         return {
@@ -1175,6 +1634,7 @@ class OpsMindAgent:
             "get_data_info": "正在读取数据结构...",
             "plan_analysis": "正在规划分析步骤...",
             "execute_analysis": "正在生成图表、表格与洞察...",
+            "run_code": "正在沙箱中执行分析代码...",
         }.get(tool_name, f"正在执行 {tool_name} ...")
 
     def _emit_final_answer_events(
@@ -1330,8 +1790,21 @@ class OpsMindAgent:
             )
 
         try:
+            # 意图提取：从 query 中识别用户明确指定的图表/表格类型
+            forced = self._extract_forced_types(query)
+            forced_charts = forced.get("chart_types")   # None = 未指定
+            forced_tables = forced.get("table_types")   # None = 未指定
+            if forced_charts or forced_tables:
+                logger.info(
+                    f"[Agent] 检测到用户指定: charts={forced_charts}, tables={forced_tables}"
+                )
+
             plan_sig = inspect.signature(self._get_data_engine().plan_analysis)
             kwargs: Dict[str, Any] = {"domain": domain, "logic": logic}
+            if "forced_chart_types" in plan_sig.parameters:
+                kwargs["forced_chart_types"] = forced_charts
+            if "forced_table_types" in plan_sig.parameters:
+                kwargs["forced_table_types"] = forced_tables
             if "progress_callback" in plan_sig.parameters:
                 kwargs["progress_callback"] = lambda payload: self._record_trace(
                     agent_trace,
@@ -1410,7 +1883,10 @@ class OpsMindAgent:
             logger.error(f"[Agent] execute_analysis 异常: {e}", exc_info=True)
             return json.dumps({"success": False, "error": str(e)}, ensure_ascii=False)
 
-        # 保存完整结果供 run() 合并返回
+        # 累积保存结果：chart_items / table_items 追加，不覆盖前轮产出
+        prev = self._last_analysis_result or {}
+        result["chart_items"] = (prev.get("chart_items") or []) + (result.get("chart_items") or [])
+        result["table_items"] = (prev.get("table_items") or []) + (result.get("table_items") or [])
         self._last_analysis_result = result
 
         succeeded = result.get("status") == "success"
@@ -1447,17 +1923,280 @@ class OpsMindAgent:
 
         return json.dumps(payload, ensure_ascii=False)
 
+    def _handle_run_code(
+        self,
+        code: str,
+        file_path: str,
+        description: str = "",
+        session_id: Optional[str] = None,
+        progress_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+        agent_trace: Optional[List[Dict[str, Any]]] = None,
+    ) -> str:
+        """
+        调用 SandboxRunner 在隔离容器中执行 LLM 生成的分析代码。
+
+        成功时：
+          - 将 chart_items / response_blocks / stdout 写入 _last_analysis_result
+          - 通过 progress_callback 推送 charts 事件给前端
+          - 返回 JSON：{success, charts, stdout, execution_time_ms}
+
+        失败时：
+          - 返回 JSON：{success:false, error_type, stderr, available_columns}
+          - available_columns 供 LLM 自修正列名后重试（最多 2 次）
+        """
+        from src.services.sandbox_runner import SandboxRunner
+        from src.services.sandbox_types import SandboxExecutionRequest, SandboxSettings
+
+        label = description or "执行代码分析"
+        self._record_trace(agent_trace, progress_callback, f"沙箱执行：{label}", phase="sandbox_exec")
+        self._emit_progress(progress_callback, "status", {"message": "正在执行分析代码..."})
+        self._emit_progress(progress_callback, "tool", {"name": "run_code", "status": "running"})
+
+        if not os.path.exists(file_path):
+            return json.dumps(
+                {"success": False, "error": f"文件不存在: {file_path}"},
+                ensure_ascii=False,
+            )
+
+        settings = SandboxSettings.from_env()
+        runner = SandboxRunner(settings=settings)
+        request = SandboxExecutionRequest(
+            query=description,
+            code=code,
+            snapshot_path=file_path,
+            session_id=session_id,
+            timeout_seconds=settings.timeout_seconds,
+        )
+
+        result = runner.run(request)
+
+        # 统一推送工具完成事件
+        self._emit_progress(progress_callback, "tool", {
+            "name": "run_code",
+            "status": "done" if result.success else "error",
+            **({} if result.success else {"errorMsg": result.error_message or result.error_type or "执行失败"}),
+        })
+
+        if not result.success:
+            logger.warning(
+                "[Agent] run_code 失败: error_type=%s, job=%s",
+                result.error_type,
+                result.metadata.get("job_id", "")[:8],
+            )
+            return json.dumps({
+                "success": False,
+                "error_type": result.error_type,
+                "stderr": (result.stderr or "")[:2000],
+                "available_columns": result.metadata.get("available_columns", []),
+            }, ensure_ascii=False)
+
+        # ── host 端渲染：处理 declare_chart / declare_table spec ─────────────
+        render_spec = result.metadata.get("render_spec", [])
+        rendered_charts, rendered_tables = [], []
+        if render_spec:
+            rendered_charts, rendered_tables = self._render_spec_items(render_spec)
+
+        # ── save_plotly 逃生通道产出（已是 HTML，直接转 chart_item）─────────
+        escape_items = []
+        for artifact in result.artifacts:
+            filename = artifact.get("filename", "")
+            if not filename:
+                continue
+            ref = os.path.splitext(filename)[0]
+            escape_items.append({
+                "ref": ref,
+                "chart_type": artifact.get("chart_type", "custom"),
+                "filename": filename,
+                "url": artifact.get("url", ""),
+                "title": artifact.get("title", ""),
+            })
+
+        chart_items = rendered_charts + escape_items
+        table_items = rendered_tables
+
+        stdout_text = result.stdout or ""
+        chart_refs = [item["ref"] for item in chart_items]
+        table_refs = [item["ref"] for item in table_items]
+
+        # 从 stdout 解析 response_blocks
+        response_blocks = parse_response_blocks(
+            stdout_text,
+            available_chart_refs=chart_refs,
+            available_table_refs=table_refs,
+        )
+        if not response_blocks:
+            response_blocks = build_response_blocks_from_markdown(
+                stdout_text,
+                chart_refs=chart_refs,
+                table_refs=table_refs,
+            )
+
+        # 累积写入 _last_analysis_result：chart_items / table_items 追加，不覆盖前轮产出
+        prev = self._last_analysis_result or {}
+        self._last_analysis_result = {
+            **prev,
+            "success": True,
+            "response": stdout_text,
+            "sandbox": True,
+            "chart_items": (prev.get("chart_items") or []) + chart_items,
+            "table_items": (prev.get("table_items") or []) + table_items,
+            "response_blocks": (prev.get("response_blocks") or []) + response_blocks,
+        }
+
+        if chart_items:
+            self._emit_progress(progress_callback, "charts", {"files": chart_items})
+        if table_items:
+            self._emit_progress(progress_callback, "tables", {"files": table_items})
+
+        logger.info(
+            "[Agent] run_code 成功: charts=%d, tables=%d, time=%dms, job=%s",
+            len(chart_items),
+            len(table_items),
+            result.execution_time_ms,
+            result.metadata.get("job_id", "")[:8],
+        )
+
+        return json.dumps({
+            "success": True,
+            "charts": chart_items,
+            "tables": table_items,
+            "stdout": stdout_text[:8000],
+            "execution_time_ms": result.execution_time_ms,
+        }, ensure_ascii=False)
+
     # ─────────────────────────────────────────────────────────────────────────
     # 辅助方法
     # ─────────────────────────────────────────────────────────────────────────
+
+    def _render_spec_items(
+        self,
+        render_spec: List[Dict[str, Any]],
+    ) -> tuple:
+        """
+        将 declare_chart / declare_table 产生的 render_spec 列表
+        渲染为 Plotly HTML 文件 / HTML 表格文件，保存到 charts_path。
+
+        返回值：(chart_items, table_items)
+        """
+        import pandas as _pd
+        from src.services.interactive_charts import InteractiveChartGenerator
+
+        charts_path = resolve_charts_dir(self.charts_path)
+        charts_path.mkdir(parents=True, exist_ok=True)
+
+        generator = InteractiveChartGenerator(export_path=str(charts_path))
+        chart_items: List[Dict] = []
+        table_items: List[Dict] = []
+
+        for idx, item in enumerate(render_spec):
+            item_type  = item.get("type", "chart")
+            title      = item.get("title", "")
+            data_file  = item.get("data_file", "")
+            config     = item.get("config") or {}
+
+            if not data_file:
+                continue
+            csv_path = charts_path / data_file
+            if not csv_path.is_file():
+                logger.warning("[Agent] render_spec CSV 不存在: %s", csv_path)
+                continue
+
+            try:
+                df = _pd.read_csv(csv_path, encoding="utf-8-sig")
+            except Exception as exc:
+                logger.warning("[Agent] 读取 CSV 失败 %s: %s", data_file, exc)
+                continue
+
+            if item_type == "chart":
+                chart_type = item.get("chart_type", "bar")
+                create_fn  = getattr(generator, f"create_{chart_type}", None)
+                if create_fn is None:
+                    logger.warning("[Agent] 未知图表类型: %s", chart_type)
+                    continue
+                try:
+                    fig = create_fn(df, title=title, **config)
+                    stem     = f"sandbox_{idx}_{chart_type}"
+                    filepath = generator.export_chart(fig, stem, format="html")
+                    filename = os.path.basename(filepath)
+                    chart_items.append({
+                        "ref":        os.path.splitext(filename)[0],
+                        "chart_type": chart_type,
+                        "filename":   filename,
+                        "url":        build_chart_asset_url(filename),
+                        "download_url": build_asset_download_url(filename),
+                        "download_filename": filename,
+                        "type":       "html",
+                        "title":      title,
+                    })
+                except Exception as exc:
+                    logger.warning("[Agent] 渲染图表失败 %s: %s", chart_type, exc)
+
+            elif item_type == "table":
+                table_type = item.get("table_type", "sorted")
+                try:
+                    html     = self._df_to_html_table(df, title=title)
+                    stem     = f"sandbox_{idx}_{table_type}"
+                    filename = f"{stem}.html"
+                    fpath    = charts_path / filename
+                    fpath.write_text(html, encoding="utf-8")
+                    table_items.append({
+                        "ref":        stem,
+                        "table_type": table_type,
+                        "filename":   filename,
+                        "url":        build_chart_asset_url(filename),
+                        "download_url": build_asset_download_url(data_file),
+                        "download_filename": data_file,
+                        "title":      title,
+                    })
+                except Exception as exc:
+                    logger.warning("[Agent] 渲染表格失败 %s: %s", table_type, exc)
+
+        logger.info(
+            "[Agent] render_spec 完成: charts=%d, tables=%d",
+            len(chart_items), len(table_items),
+        )
+        return chart_items, table_items
+
+    @staticmethod
+    def _df_to_html_table(df, title: str = "") -> str:
+        """将 DataFrame 转为带 OpsMind 品牌风格的 HTML 表格。"""
+        import html as _html
+        header = df.columns.tolist()
+
+        def _fmt(v) -> str:
+            if isinstance(v, float):
+                return f"{v:,.2f}" if abs(v) >= 0.01 or v == 0 else f"{v:.4f}"
+            return _html.escape(str(v))
+
+        rows_html = "".join(
+            "<tr>" + "".join(f"<td>{_fmt(cell)}</td>" for cell in row) + "</tr>"
+            for row in df.itertuples(index=False)
+        )
+        title_html = f"<h3>{_html.escape(title)}</h3>" if title else ""
+        return f"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>
+body{{font-family:-apple-system,Arial,sans-serif;margin:16px;background:#fff}}
+h3{{color:#2563EB;margin:0 0 8px;font-size:14px;font-weight:600}}
+table{{border-collapse:collapse;width:100%;font-size:13px}}
+th{{background:#2563EB;color:#fff;padding:8px 12px;text-align:left;font-weight:500}}
+td{{padding:6px 12px;border-bottom:1px solid #e5e7eb;color:#374151}}
+tr:nth-child(even){{background:#f9fafb}}
+tr:hover{{background:#eff6ff}}
+</style></head><body>
+{title_html}
+<table><thead><tr>{"".join(f"<th>{_html.escape(str(h))}</th>" for h in header)}</tr></thead>
+<tbody>{rows_html}</tbody></table>
+</body></html>"""
 
     def _build_system_prompt(
         self,
         file_path: Optional[str],
         session_metadata: Optional[Dict[str, Any]] = None,
+        plan_role: ModelRole = ModelRole.FAST_PLAN,
     ) -> str:
         """构建 System Prompt"""
         has_file = bool(file_path and os.path.exists(file_path))
+        is_deep = (plan_role == ModelRole.PLAN)
 
         # ── 基础身份 ──────────────────────────────────────────────────────────
         base = (
@@ -1492,37 +2231,177 @@ class OpsMindAgent:
             )
         else:
             # ── 有文件模式：数据分析专家 ─────────────────────────────────────
+            if is_deep:
+                routing_block = (
+                    "【深度模式 — 你的角色：审查层 + 代码生成层】\n"
+                    "你不是执行者，你是审查者。每轮做两件事：\n"
+                    "  1. 收敛判断：当前结果是否已满足用户需求？\n"
+                    "     → 是：直接输出结论，不再调用任何工具\n"
+                    "     → 否：选择下一步路径（两条路互斥，选一条走完）\n"
+                    "  2. 路径选择（二选一，不叠加）：\n"
+                    "     【标准路径】get_data_info → plan_analysis → execute_analysis\n"
+                    "       适用：用户要标准图表/统计，原始列直接聚合即可\n"
+                    "       例：各区域销售额、产品占比、月度排名\n"
+                    "     【代码路径】get_data_info → run_code（你的核心优势）\n"
+                    "       适用：需要自定义计算、衍生指标、用户指定逻辑\n"
+                    "       例：同比/环比、移动平均、RFM评分、cohort、统计检验、自定义图表\n"
+                    "       → run_code 一次解决，不叠加 execute_analysis\n\n"
+                    "收敛条件（满足任一即停止）：\n"
+                    "- execute_analysis 成功返回图表/洞察\n"
+                    "- run_code 成功执行并输出结论\n"
+                    "- 已重试 2 次仍失败 → 告知用户原因，不再重试\n\n"
+                    "【重试】run_code 失败 → 根据 available_columns 修正列名后重试，最多 2 次\n\n"
+                )
+            else:
+                routing_block = (
+                    "数据分析路由规则（先判断再选路）：\n"
+                    "  【标准路径】get_data_info → plan_analysis → execute_analysis\n"
+                    "    适用：原始列的直接聚合（sum/mean/count）即可算出的指标\n"
+                    "    例：各区域销售额、产品占比、月度销售量排名\n\n"
+                )
+
             return (
                 base
                 + "【当前模式：数据分析 + 混合智能】\n"
-                f"已上传文件：{file_path}\n\n"
-                "你拥有以下工具：\n"
-                "1. query_knowledge_base：查询企业知识库（政策/制度/规范/流程/薪资/报销等）\n"
-                "2. get_data_info：获取数据文件结构（列名、类型、缺失率、高基数标记）\n"
-                "3. plan_analysis：制定分析计划（确定图表/表格类型和列映射），不渲染图表\n"
-                "4. execute_analysis：执行分析计划（渲染图表、生成表格、撰写洞察）\n"
-                "\n"
-                "工作原则：\n"
-                "- 知识类问题（政策/制度/流程）→ 直接调用 query_knowledge_base，无需数据工具\n"
-                "- 方法论/概念类问题 → 直接回答，无需任何工具\n"
-                "- 混合问题（既要知识库又要分析）→ 先 query_knowledge_base，再走数据分析流程\n"
-                "- 延续上次分析（换图/对比/追问）→ 利用已有 chart_plan/table_plan，只调用必要工具\n\n"
-                "数据分析标准流程（按需执行，不必每次从头走）：\n"
-                "  · 首次分析未知数据：get_data_info → plan_analysis → execute_analysis\n"
-                "  · 已知数据结构时：直接 plan_analysis → execute_analysis\n"
-                "  · 微调上次结果时：直接 execute_analysis（复用已有 chart_plan）\n\n"
-                "异常处理规则：\n"
-                "- plan_analysis 返回 skip_charts 非空 → 告知用户哪些图跳过，其余正常执行\n"
-                "- get_data_info 中 high_cardinality=true → plan_analysis query 中注明加 top_n 限制\n"
-                "- execute_analysis 返回 failed_charts → 向用户说明原因，不重复相同参数\n"
-                "- 任何工具失败 → 告知原因，不重复相同参数，可换策略或直接给出结论\n"
+                + f"已上传文件：{file_path}\n\n"
+                + "你拥有以下工具：\n"
+                + "1. query_knowledge_base：查询企业知识库（政策/制度/规范/流程/薪资/报销等）\n"
+                + "2. get_data_info：获取数据文件结构（列名、类型、缺失率、高基数标记）\n"
+                + ("3. run_code：在安全沙箱中执行 Python 分析代码，直接生成图表和分析结论\n"
+                   "4. plan_analysis：制定分析计划（确定图表/表格类型和列映射），不渲染图表\n"
+                   "5. execute_analysis：执行分析计划（渲染图表、生成表格、撰写洞察）\n"
+                   if is_deep else
+                   "3. plan_analysis：制定分析计划（确定图表/表格类型和列映射），不渲染图表\n"
+                   "4. execute_analysis：执行分析计划（渲染图表、生成表格、撰写洞察）\n")
+                + "\n"
+                + "工作原则：\n"
+                + "- 知识类问题（政策/制度/流程）→ 直接调用 query_knowledge_base，无需数据工具\n"
+                + "- 方法论/概念类问题 → 直接回答，无需任何工具\n"
+                + "- 混合问题（既要知识库又要分析）→ 先 query_knowledge_base，再走数据分析流程\n"
+                + "- 延续上次分析（换图/对比/追问）→ 利用已有分析记忆，只调用必要工具\n\n"
+                + routing_block
+                + ("run_code 编写规范：\n"
+                   "- 每次 run_code 是全新独立容器，上次定义的变量本次不可用，必须自给自足\n"
+                   "- df 已预注入（原始数据），OUTPUT_DIR 已预注入，无需读取文件\n"
+                   "- 用 pandas 自由做计算（衍生列、pivot、resample、统计等）\n"
+                   "\n"
+                   "输出函数规范（核心，必须严格遵守）：\n"
+                   "■ 声明图表（主路径）：declare_chart(df, chart_type, title='', **config)\n"
+                   "  · df        已聚合/计算好的 DataFrame（host 端负责渲染，无需写绘图代码）\n"
+                   "  · chart_type 与 InteractiveChartGenerator 对齐：\n"
+                   "               bar / line / pie / scatter / heatmap / boxplot / violin /\n"
+                   "               area / stacked_bar / grouped_bar / histogram / kde /\n"
+                   "               waterfall / funnel / treemap / radar / gauge 等\n"
+                   "  · config    列映射参数，必须严格按下方规范中的参数名填写：\n"
+                   + self._chart_spec_text() + "\n"
+                   "  · 示例：monthly['yoy'] = ...; declare_chart(monthly, 'line', title='同比趋势', x_col='月份', y_cols=['yoy'])\n"
+                   "\n"
+                   "■ 声明表格（主路径）：declare_table(df, table_type='sorted', title='', **config)\n"
+                   "  · df        已处理好的 DataFrame（host 端渲染为 HTML 表格）\n"
+                   "  · table_type sorted / groupby / pivot / basic_stats / correlation（描述性字符串）\n"
+                   "  · 示例：declare_table(product_summary, 'groupby', title='产品销售汇总')\n"
+                   "\n"
+                   "■ 逃生通道（仅当 declare_chart 覆盖不了时使用）：save_plotly(fig, filename, chart_type, title)\n"
+                   "  · 适用于 InteractiveChartGenerator 不支持的完全自定义图表\n"
+                   "  · 严禁直接调用 fig.write_html()\n"
+                   "\n"
+                   "- 结论用 print() 输出，图表数量不限，每个维度一个 declare_chart\n"
+                   "- 严禁使用 matplotlib（plt）或 import seaborn——渲染完全在 host 端\n\n"
+                   "pandas agg 规范（写错会报 KeyError）：\n"
+                   "  · 严禁：df.groupby('x').agg({'新列名': ('原列名', 'count')})\n"
+                   "  · 正确：df.groupby('x').agg(新列名=('原列名', 'count'))\n"
+                   "\n"
+                   if is_deep else "")
+                + "异常处理规则：\n"
+                + "- run_code 返回 available_columns → 用它修正列名，不要猜\n"
+                + "- run_code 超时 → 告知用户，建议简化计算或用 df.sample() 减少量\n"
+                + "- 任何工具失败 → 告知原因，不重复相同参数，可换策略或直接给出结论\n"
             )
+
+    @staticmethod
+    def _chart_spec_text() -> str:
+        """将 CHART_RENDER_SPEC 序列化为紧凑文本，注入 system prompt 约束 LLM 写 declare_chart 时的参数名。"""
+        from src.services.interactive_charts import InteractiveChartGenerator
+
+        def _fmt(k: str, v: str) -> str:
+            type_hint = v.split(" : ")[0].strip() if " : " in v else v.strip()
+            return f"{k}({type_hint})"
+
+        lines = ["  【declare_chart config 参数规范（严格按此使用参数名，不得自造参数名）】"]
+        for ct, s in InteractiveChartGenerator.CHART_RENDER_SPEC.items():
+            req  = s.get("required", {})
+            opt  = s.get("optional", {})
+            one_of = s.get("one_of", [])
+            parts: list = [ct]
+            if req:
+                parts.append("必填: " + ", ".join(_fmt(k, v) for k, v in req.items()))
+            for fmt in one_of:
+                note   = fmt.get("note", "")
+                fields = ", ".join(_fmt(k, v) for k, v in fmt.items() if k != "note")
+                parts.append(f"二选一{note}: {fields}")
+            if opt:
+                parts.append("可选: " + ", ".join(_fmt(k, v) for k, v in opt.items()))
+            lines.append("  " + "  ".join(parts))
+        return "\n".join(lines)
+
+    # 中文名词 → 英文 chart_type 映射（供意图提取使用）
+    _CHART_ZH_MAP: Dict[str, str] = {
+        "直方图": "histogram", "柱状图": "bar", "条形图": "bar", "折线图": "line",
+        "饼图": "pie", "饼状图": "pie", "散点图": "scatter", "箱线图": "boxplot",
+        "热力图": "heatmap", "小提琴图": "violin", "核密度图": "kde",
+        "面积图": "area", "堆叠面积图": "stacked_area", "堆叠条形图": "stacked_bar",
+        "分组条形图": "grouped_bar", "分组柱状图": "grouped_bar",
+        "雷达图": "radar", "配对图": "pairplot", "人口金字塔": "population_pyramid",
+        "百分比堆叠": "percent_stacked_bar", "kpi": "kpi_card", "kpi卡": "kpi_card",
+        "指标卡": "kpi_card", "子弹图": "bullet", "仪表盘": "gauge", "仪表图": "gauge",
+        "瀑布图": "waterfall", "矩形树图": "treemap", "树图": "treemap",
+        "华夫饼": "waffle", "旭日图": "sunburst", "桑基图": "sankey", "漏斗图": "funnel",
+        "蜂巢图": "hexbin", "地图": "choropleth", "气泡图": "bubble",
+        "相关性热力": "correlation_heatmap", "极坐标": "polar_bar",
+        "镜像条形图": "mirror_bar", "蜡烛图": "candlestick", "k线图": "candlestick",
+        "阶梯图": "step", "帕累托图": "pareto", "控制图": "control_chart",
+        "qq图": "qqplot", "甘特图": "gantt",
+    }
+    _TABLE_ZH_MAP: Dict[str, str] = {
+        "统计表": "basic_stats", "基础统计": "basic_stats", "交叉表": "crosstab",
+        "透视表": "pivot", "数据透视": "pivot", "分组汇总": "groupby",
+        "汇总表": "groupby", "排序表": "sorted", "相关性表": "correlation",
+        "对比表": "comparison", "趋势表": "trend",
+    }
+
+    def _extract_forced_types(self, query: str) -> Dict[str, Optional[List[str]]]:
+        """
+        从 query 中提取用户明确指定的图表/表格类型。
+        返回 {"chart_types": [...] | None, "table_types": [...] | None}
+        None 表示用户未指定，需要 LLM 推荐。
+        """
+        from src.services.interactive_charts import InteractiveChartGenerator
+        q = query.lower()
+
+        chart_types: List[str] = []
+        for zh, en in self._CHART_ZH_MAP.items():
+            if zh in q and en not in chart_types:
+                chart_types.append(en)
+        # 英文图表类型名直接命中
+        for en in InteractiveChartGenerator.CHART_RENDER_SPEC:
+            if en in q and en not in chart_types:
+                chart_types.append(en)
+
+        table_types: List[str] = []
+        for zh, en in self._TABLE_ZH_MAP.items():
+            if zh in q and en not in table_types:
+                table_types.append(en)
+
+        return {
+            "chart_types": chart_types if chart_types else None,
+            "table_types": table_types if table_types else None,
+        }
 
     def _infer_intent(self, tools_used: List[str]) -> str:
         """根据实际调用的工具推断意图类型"""
         has_rag = "query_knowledge_base" in tools_used
         has_data = any(t in tools_used for t in (
-            "get_data_info", "plan_analysis", "execute_analysis",
+            "get_data_info", "plan_analysis", "execute_analysis", "run_code",
         ))
 
         if has_rag and has_data:
@@ -1616,6 +2495,9 @@ class OpsMindAgent:
                     r.get("table_items", []),
                     key_fields=("ref", "filename", "url"),
                 )
+
+        if self._last_sandbox_shadow_result is not None:
+            base["sandbox_shadow"] = dict(self._last_sandbox_shadow_result)
 
         return base
 

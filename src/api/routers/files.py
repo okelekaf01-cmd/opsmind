@@ -1,8 +1,7 @@
 """
-文件上传 & 图表静态资源路由
-POST /api/files/upload
-GET  /api/charts/{filename}
+文件上传、图表预览与导出下载路由。
 """
+
 import re
 import shutil
 import traceback
@@ -17,12 +16,49 @@ from src.api.deps import get_opsmind_core
 from src.api.schemas import StructureInfo, UploadResponse
 from src.main_workflow import OpsMindCore
 from src.services.data_preprocessor import DataPreprocessor
+from src.utils.chat_assets import resolve_charts_dir
 
 router = APIRouter()
 
 UPLOAD_DIR = Path("./data/uploads")
-CHARTS_DIR = Path("./data/exports/charts")
 ALLOWED_EXTENSIONS = {".xlsx", ".xls", ".csv"}
+PREVIEWABLE_ASSET_EXTENSIONS = {".html", ".png", ".svg"}
+DOWNLOADABLE_ASSET_EXTENSIONS = {".html", ".png", ".svg", ".xlsx", ".xls", ".csv"}
+
+
+def _validate_asset_filename(filename: str) -> str:
+    safe_name = Path(filename).name
+    if (
+        not safe_name
+        or safe_name != filename
+        or ".." in filename
+        or "/" in filename
+        or "\\" in filename
+    ):
+        raise HTTPException(status_code=400, detail="非法文件名")
+    return safe_name
+
+
+def _resolve_asset_path(filename: str, charts_path: str) -> Path:
+    safe_name = _validate_asset_filename(filename)
+    return resolve_charts_dir(charts_path) / safe_name
+
+
+def _media_type_for_asset(path: Path) -> str:
+    ext = path.suffix.lower()
+    if ext == ".html":
+        return "text/html"
+    if ext == ".png":
+        return "image/png"
+    if ext == ".svg":
+        return "image/svg+xml"
+    if ext == ".xlsx":
+        return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    if ext == ".xls":
+        return "application/vnd.ms-excel"
+    if ext == ".csv":
+        return "text/csv"
+    return "application/octet-stream"
 
 
 @router.post("/files/upload", response_model=UploadResponse)
@@ -46,8 +82,7 @@ async def upload_file(
         raise HTTPException(status_code=400, detail="无效的 session_id")
 
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    # 文件名拼接 session_id 前缀，同一会话重复上传会覆盖旧文件
-    safe_filename = Path(file.filename).name  # 去掉任何路径前缀
+    safe_filename = Path(file.filename).name
     safe_name = f"{session_id}_{safe_filename}"
     file_path = UPLOAD_DIR / safe_name
 
@@ -56,23 +91,22 @@ async def upload_file(
 
     try:
         df = pd.read_csv(file_path) if ext == ".csv" else pd.read_excel(file_path)
-    except Exception as e:
+    except Exception as exc:
         file_path.unlink(missing_ok=True)
-        raise HTTPException(status_code=422, detail=f"无法解析文件: {e}")
+        raise HTTPException(status_code=422, detail=f"无法解析文件: {exc}")
 
     try:
         core.set_uploaded_file(str(file_path), session_id, user_id=current_user["id"])
-    except Exception as e:
+    except Exception:
         raise HTTPException(status_code=500, detail=f"set_uploaded_file 失败: {traceback.format_exc()}")
 
     try:
         preview_df = df.head(5).fillna("")
         preview_df.columns = preview_df.columns.astype(str)
         preview = preview_df.to_dict(orient="records")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"preview 生成失败: {e}")
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"preview 生成失败: {exc}")
 
-    # 宽表结构检测
     structure: StructureInfo | None = None
     try:
         preprocessor = DataPreprocessor()
@@ -88,7 +122,7 @@ async def upload_file(
             suggested_config=raw.get("suggested_config"),
         )
     except Exception:
-        pass  # 检测失败不影响上传成功
+        pass
 
     return UploadResponse(
         success=True,
@@ -106,7 +140,6 @@ def get_file_info(
     core: OpsMindCore = Depends(get_opsmind_core),
     current_user=Depends(get_current_user),
 ):
-    """刷新页面后恢复文件状态：读取会话已关联文件的基本元数据。"""
     file_path_str = core.get_uploaded_file(session_id, user_id=current_user["id"])
     if not file_path_str:
         raise HTTPException(status_code=404, detail="该会话没有关联文件")
@@ -118,10 +151,9 @@ def get_file_info(
     ext = file_path.suffix.lower()
     try:
         df = pd.read_csv(file_path) if ext == ".csv" else pd.read_excel(file_path)
-    except Exception as e:
-        raise HTTPException(status_code=422, detail=f"无法解析文件: {e}")
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"无法解析文件: {exc}")
 
-    # 文件名格式为 {session_id}_{原始文件名}，去掉前缀还原
     raw_name = file_path.name
     prefix = f"{session_id}_"
     original_name = raw_name[len(prefix):] if raw_name.startswith(prefix) else raw_name
@@ -140,21 +172,35 @@ def get_file_info(
 
 
 @router.get("/charts/{filename}")
-def get_chart(filename: str):
-    # 防止目录穿越攻击
-    if ".." in filename or "/" in filename or "\\" in filename:
-        raise HTTPException(status_code=400, detail="非法文件名")
-
-    file_path = CHARTS_DIR / filename
+def get_chart(
+    filename: str,
+    core: OpsMindCore = Depends(get_opsmind_core),
+):
+    file_path = _resolve_asset_path(filename, core.charts_path)
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="图表文件不存在")
 
-    ext = file_path.suffix.lower()
-    if ext == ".html":
-        media_type = "text/html"
-    elif ext == ".png":
-        media_type = "image/png"
-    else:
+    if file_path.suffix.lower() not in PREVIEWABLE_ASSET_EXTENSIONS:
         raise HTTPException(status_code=400, detail="不支持的文件类型")
 
-    return FileResponse(str(file_path), media_type=media_type)
+    return FileResponse(str(file_path), media_type=_media_type_for_asset(file_path))
+
+
+@router.get("/downloads/{filename}")
+def download_asset(
+    filename: str,
+    core: OpsMindCore = Depends(get_opsmind_core),
+):
+    file_path = _resolve_asset_path(filename, core.charts_path)
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail="导出文件不存在")
+
+    if file_path.suffix.lower() not in DOWNLOADABLE_ASSET_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="不支持的导出文件类型")
+
+    return FileResponse(
+        str(file_path),
+        media_type=_media_type_for_asset(file_path),
+        filename=file_path.name,
+        headers={"Content-Disposition": f'attachment; filename="{file_path.name}"'},
+    )

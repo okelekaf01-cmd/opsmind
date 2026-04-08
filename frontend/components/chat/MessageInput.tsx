@@ -3,14 +3,16 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { clearFile, uploadFile } from '@/lib/api'
 import { useAppContext } from '@/lib/context'
-import { ArrowUp, Database, FileClock, FileSpreadsheet, Plus, Square, Upload, X } from 'lucide-react'
+import { ArrowUp, ChevronDown, Database, FileClock, FileSpreadsheet, Plus, Square, Upload, X } from 'lucide-react'
 
 interface MessageInputProps {
-  isStreaming: boolean
-  disabled:    boolean
-  disabledReason?: string
-  onSend:      (query: string) => void
-  onStop:      () => void
+  isStreaming:          boolean
+  disabled:             boolean
+  disabledReason?:      string
+  deepThinking:         boolean
+  onDeepThinkingChange: (val: boolean) => void
+  onSend:               (query: string) => void
+  onStop:               () => void
   onOpenKnowledgeBase?: () => void
 }
 
@@ -18,6 +20,8 @@ export function MessageInput({
   isStreaming,
   disabled,
   disabledReason,
+  deepThinking,
+  onDeepThinkingChange,
   onSend,
   onStop,
   onOpenKnowledgeBase,
@@ -30,6 +34,7 @@ export function MessageInput({
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [draggingFile, setDraggingFile] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [modeMenuOpen, setModeMenuOpen] = useState(false)
   const textareaRef       = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const composerRef = useRef<HTMLDivElement>(null)
@@ -55,16 +60,17 @@ export function MessageInput({
   ), [state.sessions, state.uploadedFiles, activeSessionId])
 
   useEffect(() => {
-    if (!menuOpen) return
+    if (!menuOpen && !modeMenuOpen) return
 
     const handlePointerDown = (event: MouseEvent) => {
       if (composerRef.current?.contains(event.target as Node)) return
       setMenuOpen(false)
+      setModeMenuOpen(false)
     }
 
     window.addEventListener('mousedown', handlePointerDown)
     return () => window.removeEventListener('mousedown', handlePointerDown)
-  }, [menuOpen])
+  }, [menuOpen, modeMenuOpen])
 
   const handleSend = () => {
     if (!canSend) return
@@ -86,7 +92,7 @@ export function MessageInput({
     setValue(e.target.value)
     const el = e.target
     el.style.height = 'auto'
-    el.style.height = `${Math.min(el.scrollHeight, 160)}px`
+    el.style.height = `${Math.min(el.scrollHeight, 200)}px`
   }
 
   const handlePickFile = async (file: File) => {
@@ -396,54 +402,24 @@ export function MessageInput({
             </div>
           )}
 
+          {/* Gemini 风格卡片容器：textarea 上、工具栏下 */}
           <div
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
             style={{
-              display: 'flex',
-              gap: '10px',
-              alignItems: 'flex-end',
               background: draggingFile
-                ? 'color-mix(in srgb, var(--brand) 8%, var(--surface))'
+                ? 'color-mix(in srgb, var(--brand) 5%, var(--surface))'
                 : 'var(--surface)',
               border: draggingFile
-                ? '1px solid color-mix(in srgb, var(--brand) 42%, transparent)'
+                ? '1px solid color-mix(in srgb, var(--brand) 40%, transparent)'
                 : '1px solid var(--input-border)',
-              borderRadius: '999px',
-              padding: '12px 14px 12px 12px',
-              boxShadow: '0 12px 42px rgba(0,0,0,0.06)',
-              transition: 'border-color 0.18s ease, background 0.18s ease, transform 0.18s ease',
-              transform: draggingFile ? 'translateY(-1px)' : 'translateY(0)',
+              borderRadius: '28px',
+              boxShadow: '0 2px 16px rgba(0,0,0,0.06)',
+              transition: 'border-color 0.18s ease, background 0.18s ease',
             }}
           >
-            <button
-              onClick={() => setMenuOpen(prev => !prev)}
-              disabled={!activeSessionId}
-              title={activeSessionId ? '打开快捷菜单' : disabledReason}
-              style={{
-                flexShrink: 0,
-                width: '40px',
-                height: '40px',
-                borderRadius: '999px',
-                border: 'none',
-                background: draggingFile
-                  ? 'color-mix(in srgb, var(--brand) 14%, transparent)'
-                  : menuOpen
-                  ? 'color-mix(in srgb, var(--surface-high) 88%, transparent)'
-                  : 'transparent',
-                color: draggingFile ? 'var(--brand)' : 'var(--text-bright)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: activeSessionId ? 'pointer' : 'default',
-                opacity: activeSessionId ? 1 : 0.5,
-                transition: 'background 0.15s ease, color 0.15s ease',
-              }}
-            >
-              <Plus size={22} />
-            </button>
-
+            {/* 文本区 */}
             <textarea
               ref={textareaRef}
               value={value}
@@ -453,67 +429,218 @@ export function MessageInput({
               disabled={disabled || isStreaming}
               rows={1}
               style={{
-                flex: 1,
+                display: 'block',
+                width: '100%',
                 background: 'none',
                 border: 'none',
                 outline: 'none',
                 color: 'var(--text-bright)',
-                fontSize: '17px',
+                fontSize: '16px',
                 lineHeight: '1.6',
                 resize: 'none',
-                minHeight: '28px',
-                maxHeight: '180px',
+                minHeight: '52px',
+                maxHeight: '200px',
                 overflow: 'auto',
                 fontFamily: 'var(--font-inter)',
-                padding: '6px 0 6px 2px',
+                padding: '16px 20px 8px',
+                boxSizing: 'border-box',
               }}
             />
 
-            {isStreaming ? (
+            {/* 工具栏 */}
+            <div style={{
+              display:        'flex',
+              alignItems:     'center',
+              justifyContent: 'space-between',
+              padding:        '8px 12px 12px',
+            }}>
+              {/* 左侧：+ 按钮 */}
               <button
-                onClick={onStop}
-                title="停止生成"
+                onClick={() => setMenuOpen(prev => !prev)}
+                disabled={!activeSessionId}
+                title={activeSessionId ? '打开快捷菜单' : disabledReason}
                 style={{
-                  flexShrink: 0,
-                  width: '48px',
-                  height: '48px',
+                  width:      '36px',
+                  height:     '36px',
                   borderRadius: '999px',
-                  background: 'rgba(248,113,113,0.12)',
-                  border: '1px solid rgba(248,113,113,0.24)',
-                  color: 'var(--error)',
-                  cursor: 'pointer',
-                  display: 'flex',
+                  border:     'none',
+                  background: menuOpen
+                    ? 'color-mix(in srgb, var(--surface-high) 88%, transparent)'
+                    : 'transparent',
+                  color:      draggingFile ? 'var(--brand)' : 'var(--text-muted)',
+                  display:    'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  transition: 'transform 0.15s ease, background 0.15s ease',
-                }}
-              >
-                <Square size={16} fill="currentColor" />
-              </button>
-            ) : (
-              <button
-                onClick={handleSend}
-                disabled={!canSend}
-                title="发送（Enter）"
-                style={{
+                  cursor:     activeSessionId ? 'pointer' : 'default',
+                  opacity:    activeSessionId ? 1 : 0.4,
+                  transition: 'background 0.15s ease',
                   flexShrink: 0,
-                  width: '48px',
-                  height: '48px',
-                  borderRadius: '999px',
-                  background: canSend ? 'var(--text-bright)' : 'rgba(255,255,255,0.08)',
-                  border: 'none',
-                  color: canSend ? 'var(--bg)' : 'var(--text-subtle)',
-                  cursor: canSend ? 'pointer' : 'default',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  transition: 'background 0.18s ease, color 0.18s ease, transform 0.18s ease',
-                  transform: canSend ? 'translateY(0)' : 'translateY(1px)',
                 }}
               >
-                <ArrowUp size={18} />
+                <Plus size={20} />
               </button>
-            )}
+
+              {/* 右侧：模式切换 + 发送/停止 */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                {/* 模式切换下拉 */}
+                <div style={{ position: 'relative' }}>
+                  <button
+                    onClick={() => !isStreaming && setModeMenuOpen(prev => !prev)}
+                    disabled={isStreaming}
+                    title={deepThinking ? '当前：深度分析模式' : '当前：快速模式'}
+                    style={{
+                      display:      'flex',
+                      alignItems:   'center',
+                      gap:          '4px',
+                      padding:      '6px 12px',
+                      borderRadius: '999px',
+                      border:       deepThinking
+                        ? '1px solid color-mix(in srgb, var(--brand) 40%, transparent)'
+                        : '1px solid var(--layer-border)',
+                      background:   deepThinking
+                        ? 'color-mix(in srgb, var(--brand) 8%, transparent)'
+                        : 'transparent',
+                      color:        deepThinking ? 'var(--brand)' : 'var(--text)',
+                      cursor:       isStreaming ? 'default' : 'pointer',
+                      opacity:      isStreaming ? 0.4 : 1,
+                      fontSize:     '14px',
+                      fontWeight:   500,
+                      lineHeight:   1,
+                      whiteSpace:   'nowrap',
+                      transition:   'background 0.15s ease, border-color 0.15s ease, color 0.15s ease',
+                    }}
+                  >
+                    <span>{deepThinking ? '深度' : '快速'}</span>
+                    <ChevronDown size={13} strokeWidth={2} style={{
+                      transform:  modeMenuOpen ? 'rotate(180deg)' : 'rotate(0deg)',
+                      transition: 'transform 0.15s ease',
+                      opacity:    0.6,
+                    }} />
+                  </button>
+
+                  {modeMenuOpen && (
+                    <div style={{
+                      position:       'absolute',
+                      right:          0,
+                      bottom:         'calc(100% + 8px)',
+                      width:          '210px',
+                      borderRadius:   '16px',
+                      background:     'var(--surface)',
+                      border:         '1px solid var(--input-border)',
+                      boxShadow:      '0 8px 32px rgba(0,0,0,0.16)',
+                      padding:        '6px',
+                      zIndex:         30,
+                    }}>
+                      {([
+                        { value: false, label: '快速模式', sub: '标准分析，30–60 秒' },
+                        { value: true,  label: '深度分析', sub: 'Agent 自主决策，60–120 秒' },
+                      ] as const).map(opt => {
+                        const active = deepThinking === opt.value
+                        return (
+                          <button
+                            key={String(opt.value)}
+                            onClick={() => { onDeepThinkingChange(opt.value); setModeMenuOpen(false) }}
+                            style={{
+                              width:          '100%',
+                              display:        'flex',
+                              alignItems:     'center',
+                              justifyContent: 'space-between',
+                              gap:            '8px',
+                              padding:        '9px 12px',
+                              borderRadius:   '10px',
+                              border:         'none',
+                              background:     active ? 'color-mix(in srgb, var(--brand) 8%, transparent)' : 'transparent',
+                              cursor:         'pointer',
+                              textAlign:      'left',
+                            }}
+                          >
+                            <div>
+                              <div style={{
+                                color:      active ? 'var(--brand)' : 'var(--text-bright)',
+                                fontSize:   '14px',
+                                fontWeight: active ? 600 : 500,
+                                lineHeight: 1.3,
+                              }}>
+                                {opt.label}
+                              </div>
+                              <div style={{
+                                color:      'var(--text-muted)',
+                                fontSize:   '12px',
+                                marginTop:  '2px',
+                                lineHeight: 1.4,
+                              }}>
+                                {opt.sub}
+                              </div>
+                            </div>
+                            {active && (
+                              <div style={{
+                                width:          '18px',
+                                height:         '18px',
+                                borderRadius:   '999px',
+                                background:     'var(--brand)',
+                                flexShrink:     0,
+                                display:        'flex',
+                                alignItems:     'center',
+                                justifyContent: 'center',
+                              }}>
+                                <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
+                                  <path d="M2 5l2.5 2.5L8 2.5" stroke="white" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/>
+                                </svg>
+                              </div>
+                            )}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* 发送 / 停止 */}
+                {isStreaming ? (
+                  <button
+                    onClick={onStop}
+                    title="停止生成"
+                    style={{
+                      flexShrink:     0,
+                      width:          '36px',
+                      height:         '36px',
+                      borderRadius:   '999px',
+                      background:     'rgba(248,113,113,0.12)',
+                      border:         '1px solid rgba(248,113,113,0.24)',
+                      color:          'var(--error)',
+                      cursor:         'pointer',
+                      display:        'flex',
+                      alignItems:     'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <Square size={14} fill="currentColor" />
+                  </button>
+                ) : (
+                  <button
+                    onClick={handleSend}
+                    disabled={!canSend}
+                    title="发送（Enter）"
+                    style={{
+                      flexShrink:     0,
+                      width:          '36px',
+                      height:         '36px',
+                      borderRadius:   '999px',
+                      background:     canSend ? 'var(--text-bright)' : 'rgba(255,255,255,0.08)',
+                      border:         'none',
+                      color:          canSend ? 'var(--bg)' : 'var(--text-subtle)',
+                      cursor:         canSend ? 'pointer' : 'default',
+                      display:        'flex',
+                      alignItems:     'center',
+                      justifyContent: 'center',
+                      transition:     'background 0.18s ease, color 0.18s ease',
+                    }}
+                  >
+                    <ArrowUp size={16} />
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
 
         </div>

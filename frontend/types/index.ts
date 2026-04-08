@@ -72,6 +72,8 @@ export interface ChartItem {
   type?:      'html' | 'png'     // html → Plotly 交互图；png → 下载
   chart_type?: string            // e.g. "bar"
   ref?:       string
+  download_url?: string
+  download_filename?: string
 }
 
 export interface TableItem {
@@ -79,6 +81,8 @@ export interface TableItem {
   url:      string   // "/api/charts/table_20260321_143022_0.html"
   table_type?: string
   ref?: string
+  download_url?: string
+  download_filename?: string
 }
 
 // ── 工具调用（ToolCallCard 使用）─────────────────────────────

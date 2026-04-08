@@ -399,27 +399,34 @@ class ChatDatabase:
     ) -> Dict[str, Any]:
         user_id = str(uuid.uuid4())
         now = _now_iso()
+        normalized_email = email.strip().lower()
+        normalized_display_name = display_name.strip() or normalized_email.split("@")[0]
         with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO users (
-                    id, email, password_hash, display_name, is_active, is_admin,
-                    auth_provider, auth_provider_id, created_at, last_login_at
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO users (
+                        id, email, password_hash, display_name, is_active, is_admin,
+                        auth_provider, auth_provider_id, created_at, last_login_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                    """,
+                    (
+                        user_id,
+                        normalized_email,
+                        password_hash,
+                        normalized_display_name,
+                        1 if is_active else 0,
+                        1 if is_admin else 0,
+                        auth_provider,
+                        auth_provider_id,
+                        now,
+                    ),
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
-                """,
-                (
-                    user_id,
-                    email.strip().lower(),
-                    password_hash,
-                    display_name.strip() or email.strip().split("@")[0],
-                    1 if is_active else 0,
-                    1 if is_admin else 0,
-                    auth_provider,
-                    auth_provider_id,
-                    now,
-                ),
-            )
+            except sqlite3.IntegrityError as exc:
+                if "unique" in str(exc).lower():
+                    raise ValueError("邮箱已被注册") from exc
+                raise
             conn.commit()
         return self.get_user(user_id)  # type: ignore[return-value]
 
@@ -493,6 +500,16 @@ class ChatDatabase:
         if row is None:
             return None
         return self._row_to_user(row)
+
+    def list_users(self) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM users
+                ORDER BY created_at DESC, email ASC
+                """
+            ).fetchall()
+        return [self._row_to_user(row) for row in rows]
 
     def update_user(self, user_id: str, **kwargs: Any) -> bool:
         allowed_fields = {

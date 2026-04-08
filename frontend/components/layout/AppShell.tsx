@@ -1,24 +1,27 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { useRouter } from 'next/navigation'
+import { usePathname, useRouter } from 'next/navigation'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Sidebar } from '@/components/sidebar/Sidebar'
 import { getCurrentUser } from '@/lib/api'
-import { clearToken, isAuthenticated } from '@/lib/auth'
+import { buildLoginRedirectPath, clearToken, isAuthenticated } from '@/lib/auth'
 import { useBreakpoint } from '@/lib/useBreakpoint'
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const bp = useBreakpoint()
   const router = useRouter()
+  const pathname = usePathname()
   const [isOpen, setIsOpen] = useState(true)
   const [authReady, setAuthReady] = useState(false)
 
   useEffect(() => {
+    setAuthReady(false)
     if (!isAuthenticated()) {
-      router.replace('/login')
+      router.replace(buildLoginRedirectPath(pathname))
       return
     }
+
     let cancelled = false
     getCurrentUser()
       .then(() => {
@@ -26,12 +29,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       })
       .catch(() => {
         clearToken()
-        if (!cancelled) router.replace('/login')
+        if (!cancelled) router.replace(buildLoginRedirectPath(pathname))
       })
+
     return () => {
       cancelled = true
     }
-  }, [router])
+  }, [pathname, router])
 
   useEffect(() => {
     if (bp === null) return
@@ -50,30 +54,40 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           fontSize: '14px',
         }}
       >
-        正在验证登录状态...
+        Validating session...
       </div>
     )
   }
 
   if (bp === 'sm') {
     return (
-      <div style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        height: '100%',
-        flexDirection: 'column',
-        gap: '12px',
-        padding: '24px',
-        textAlign: 'center',
-        background: 'var(--bg)',
-      }}>
-        <span style={{ fontSize: '42px' }}>🖥</span>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          height: '100%',
+          flexDirection: 'column',
+          gap: '12px',
+          padding: '24px',
+          textAlign: 'center',
+          background: 'var(--bg)',
+        }}
+      >
+        <span style={{ fontSize: '42px' }}>!</span>
         <p style={{ fontSize: '15px', color: 'var(--text)', fontWeight: 600, margin: 0 }}>
-          建议在桌面端使用
+          Desktop recommended
         </p>
-        <p style={{ fontSize: '13px', color: 'var(--text-muted)', maxWidth: '280px', lineHeight: 1.6, margin: 0 }}>
-          OpsMind 在 1024px 以上分辨率下体验最佳
+        <p
+          style={{
+            fontSize: '13px',
+            color: 'var(--text-muted)',
+            maxWidth: '280px',
+            lineHeight: 1.6,
+            margin: 0,
+          }}
+        >
+          OpsMind works best at 1024px and above.
         </p>
       </div>
     )
@@ -130,19 +144,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </motion.div>
       )}
 
-      <main style={{
-        flex: 1,
-        minWidth: 0,
-        display: 'flex',
-        flexDirection: 'column',
-        background: 'var(--bg)',
-        overflow: 'hidden',
-        position: 'relative',
-      }}>
+      <main
+        style={{
+          flex: 1,
+          minWidth: 0,
+          display: 'flex',
+          flexDirection: 'column',
+          background: 'var(--bg)',
+          overflow: 'hidden',
+          position: 'relative',
+        }}
+      >
         {canToggle && !isOpen && (
           <button
             onClick={() => setIsOpen(true)}
-            title="展开侧边栏"
+            title="Expand sidebar"
             style={{
               position: 'absolute',
               top: '12px',
@@ -158,7 +174,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               lineHeight: 1,
             }}
           >
-            ☰
+            +
           </button>
         )}
         {children}
