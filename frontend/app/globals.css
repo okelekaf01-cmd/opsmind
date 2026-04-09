@@ -181,3 +181,9 @@ body {
 *::-webkit-scrollbar       { width: 4px; height: 4px; }
 *::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border-radius: 4px; }
 *::-webkit-scrollbar-track { background: transparent; }
+
+@media (max-width: 767px) {
+  :root {
+    --chat-width: 100%;
+  }
+}

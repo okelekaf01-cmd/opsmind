@@ -59,42 +59,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     )
   }
 
-  if (bp === 'sm') {
-    return (
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          height: '100%',
-          flexDirection: 'column',
-          gap: '12px',
-          padding: '24px',
-          textAlign: 'center',
-          background: 'var(--bg)',
-        }}
-      >
-        <span style={{ fontSize: '42px' }}>!</span>
-        <p style={{ fontSize: '15px', color: 'var(--text)', fontWeight: 600, margin: 0 }}>
-          Desktop recommended
-        </p>
-        <p
-          style={{
-            fontSize: '13px',
-            color: 'var(--text-muted)',
-            maxWidth: '280px',
-            lineHeight: 1.6,
-            margin: 0,
-          }}
-        >
-          OpsMind works best at 1024px and above.
-        </p>
-      </div>
-    )
-  }
-
-  const isDrawer = bp === 'md'
-  const canToggle = bp === 'md' || bp === 'lg'
+  const isDrawer = bp === 'sm' || bp === 'md'
+  const canToggle = bp === 'sm' || bp === 'md' || bp === 'lg'
 
   return (
     <div style={{ display: 'flex', height: '100%', overflow: 'hidden', position: 'relative' }}>
