@@ -2,11 +2,12 @@
 
 import { useEffect, useMemo, useState, type CSSProperties, type FormEvent } from 'react'
 import { useRouter } from 'next/navigation'
-import { Eye, EyeOff, Mail, Sparkles, UserPlus } from 'lucide-react'
+import { Eye, EyeOff, Sparkles, UserPlus } from 'lucide-react'
 import { getCurrentUser, getWorkbenchSettings, login, register } from '@/lib/api'
+import { Mail } from 'lucide-react'
 import { clearToken, getWorkbenchHomePath, isAuthenticated, sanitizeNextPath, setToken } from '@/lib/auth'
 
-type AuthMode = 'login' | 'register'
+type AuthMode = 'login' | 'register' | 'pending'
 
 function resolvePostAuthPath(nextPath: string | null, defaultHome?: string | null): string {
   return sanitizeNextPath(nextPath) || getWorkbenchHomePath(defaultHome)
@@ -21,6 +22,7 @@ export default function LoginPage() {
   const router = useRouter()
 
   const [mode, setMode] = useState<AuthMode>('login')
+  const [pendingEmail, setPendingEmail] = useState('')
   const [displayName, setDisplayName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -106,11 +108,16 @@ export default function LoginPage() {
         throw new Error('The two passwords do not match')
       }
 
-      const response =
-        mode === 'login'
-          ? await login(email.trim(), password)
-          : await register(email.trim(), password, displayName.trim() || undefined)
+      if (mode === 'register') {
+        const response = await register(email.trim(), password, displayName.trim() || undefined)
+        if (response.pending_verification) {
+          setPendingEmail(response.email)
+          setMode('pending')
+          return
+        }
+      }
 
+      const response = await login(email.trim(), password)
       setToken(response.access_token)
 
       const nextPath = readNextPath()
@@ -144,6 +151,43 @@ export default function LoginPage() {
         }}
       >
         Checking session...
+      </div>
+    )
+  }
+
+  if (mode === 'pending') {
+    return (
+      <div className="login-shell">
+        <div className="login-glow login-glow-a" />
+        <div className="login-glow login-glow-b" />
+        <div className="login-card" style={{ textAlign: 'center', gap: '20px' }}>
+          <div style={{
+            width: '56px', height: '56px', borderRadius: '999px',
+            background: 'linear-gradient(135deg, rgba(216,160,92,0.22), rgba(168,106,45,0.18))',
+            display: 'grid', placeItems: 'center',
+            color: '#f7cc8f', margin: '0 auto',
+          }}>
+            <Mail size={24} />
+          </div>
+          <div>
+            <h2 style={{ margin: '0 0 10px', fontSize: '22px', letterSpacing: '-0.03em' }}>验证邮件已发送</h2>
+            <p style={{ margin: 0, color: 'rgba(255,255,255,0.62)', fontSize: '14px', lineHeight: 1.7 }}>
+              验证链接已发送至<br />
+              <span style={{ color: '#f7cc8f', fontWeight: 600 }}>{pendingEmail}</span>
+            </p>
+            <p style={{ margin: '12px 0 0', color: 'rgba(255,255,255,0.42)', fontSize: '13px', lineHeight: 1.6 }}>
+              点击邮件中的链接完成验证后即可登录。<br />没收到？检查垃圾邮件文件夹。
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => switchMode('login')}
+            className="mode-switch"
+          >
+            返回登录
+          </button>
+        </div>
+        <style jsx>{shellStyles}</style>
       </div>
     )
   }
@@ -284,7 +328,12 @@ export default function LoginPage() {
         </button>
       </form>
 
-      <style jsx>{`
+      <style jsx>{shellStyles}</style>
+    </div>
+  )
+}
+
+const shellStyles = `
         .login-shell {
           position: relative;
           min-height: 100%;
@@ -503,10 +552,7 @@ export default function LoginPage() {
             gap: 8px;
           }
         }
-      `}</style>
-    </div>
-  )
-}
+      `
 
 function normalizeErrorMessage(message: string): string {
   const trimmed = message.trim()

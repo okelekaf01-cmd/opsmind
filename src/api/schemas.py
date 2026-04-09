@@ -46,6 +46,15 @@ class LoginResponse(BaseModel):
     user: UserInfo
 
 
+class RegisterResponse(BaseModel):
+    pending_verification: bool = True
+    email: str
+
+
+class VerifyEmailRequest(BaseModel):
+    token: str
+
+
 class LogoutResponse(BaseModel):
     success: bool
 

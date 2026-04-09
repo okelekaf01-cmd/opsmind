@@ -28,6 +28,7 @@ from src.utils.auth import (
     validate_password_strength,
     verify_password,
 )
+from src.utils.email_sender import send_verification_email
 from src.utils.chat_assets import (
     build_asset_timestamp,
     build_response_blocks_from_markdown,
@@ -328,6 +329,7 @@ class OpsMindCore:
         password: str,
         display_name: Optional[str] = None,
     ) -> Dict[str, Any]:
+        import uuid as _uuid
         normalized_email = normalize_email(email)
         normalized_password = validate_password_strength(password)
         normalized_display_name = self._normalize_display_name(
@@ -335,17 +337,48 @@ class OpsMindCore:
             fallback_email=normalized_email,
         )
 
-        if self.context_manager.db.get_user_by_email(normalized_email) is not None:
+        existing = self.context_manager.db.get_user_by_email(normalized_email)
+        if existing is not None and bool(existing.get("is_active")):
             raise ValueError("邮箱已被注册")
 
-        user = self.context_manager.db.create_user(
-            email=normalized_email,
-            password_hash=hash_password(normalized_password),
-            display_name=normalized_display_name,
+        token = str(_uuid.uuid4())
+
+        if existing is not None:
+            # 账号未激活（上次邮件可能未收到）：重新生成 token 并重发
+            self.context_manager.db.update_user(existing["id"], email_verify_token=token)
+            user = existing
+        else:
+            user = self.context_manager.db.create_user(
+                email=normalized_email,
+                password_hash=hash_password(normalized_password),
+                display_name=normalized_display_name,
+                is_active=False,
+                is_admin=False,
+            )
+            self.context_manager.db.update_user(user["id"], email_verify_token=token)
+
+        try:
+            send_verification_email(normalized_email, token)
+        except Exception as exc:
+            raise ValueError(f"验证邮件发送失败，请稍后重试：{exc}") from exc
+
+        return {"pending_verification": True, "email": normalized_email}
+
+    def verify_email(self, token: str) -> Dict[str, Any]:
+        user = self.context_manager.db.get_user_by_verify_token(token)
+        if user is None:
+            raise ValueError("验证链接无效或已过期")
+        if bool(user.get("is_active")):
+            raise ValueError("该账号已完成验证，请直接登录")
+
+        self.context_manager.db.update_user(
+            user["id"],
             is_active=True,
-            is_admin=False,
+            email_verify_token=None,
         )
-        return self._issue_auth_payload(user)
+        # 重新读取最新用户状态
+        verified_user = self.context_manager.db.get_user(user["id"])
+        return self._issue_auth_payload(verified_user)
 
     def login(self, email: str, password: str) -> Dict[str, Any]:
         try:

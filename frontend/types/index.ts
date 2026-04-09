@@ -24,6 +24,11 @@ export interface LoginResponse {
   user: AuthUser
 }
 
+export interface RegisterResponse {
+  pending_verification: boolean
+  email: string
+}
+
 export interface WorkbenchSettings {
   theme: 'dark' | 'light'
   default_home: 'chat' | 'knowledge' | 'settings'

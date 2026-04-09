@@ -14,17 +14,19 @@ from src.api.schemas import (
     LoginResponse,
     LogoutResponse,
     RegisterRequest,
+    RegisterResponse,
     SuccessResponse,
     UpdateProfileRequest,
     UserListResponse,
     UserInfo,
+    VerifyEmailRequest,
 )
 from src.main_workflow import OpsMindCore
 
 router = APIRouter()
 
 
-@router.post("/auth/register", response_model=LoginResponse, status_code=201)
+@router.post("/auth/register", response_model=RegisterResponse, status_code=202)
 def register(
     body: RegisterRequest,
     core: OpsMindCore = Depends(get_opsmind_core),
@@ -39,6 +41,18 @@ def register(
         detail = str(exc)
         status_code = 409 if "已被注册" in detail else 400
         raise HTTPException(status_code=status_code, detail=detail) from exc
+    return RegisterResponse(**payload)
+
+
+@router.post("/auth/verify-email", response_model=LoginResponse)
+def verify_email(
+    body: VerifyEmailRequest,
+    core: OpsMindCore = Depends(get_opsmind_core),
+):
+    try:
+        payload = core.verify_email(body.token)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return LoginResponse(**payload)
 
 

@@ -12,6 +12,7 @@ import type {
   KnowledgeDocumentInfo,
   KnowledgeDocumentListResponse,
   LoginResponse,
+  RegisterResponse,
   Session,
   SessionListResponse,
   CreateSessionResponse,
@@ -131,7 +132,7 @@ export async function register(
   email: string,
   password: string,
   displayName?: string,
-): Promise<LoginResponse> {
+): Promise<RegisterResponse> {
   return request('/api/auth/register', {
     method: 'POST',
     body: JSON.stringify({
@@ -139,6 +140,14 @@ export async function register(
       password,
       display_name: displayName,
     }),
+    skipAuth: true,
+  })
+}
+
+export async function verifyEmail(token: string): Promise<LoginResponse> {
+  return request('/api/auth/verify-email', {
+    method: 'POST',
+    body: JSON.stringify({ token }),
     skipAuth: true,
   })
 }

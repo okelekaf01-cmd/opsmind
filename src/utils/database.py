@@ -216,6 +216,7 @@ class ChatDatabase:
         self._ensure_column(cursor, "users", "created_at", "TEXT")
         self._ensure_column(cursor, "users", "last_login_at", "TEXT")
         self._ensure_column(cursor, "users", "preferences", "TEXT")
+        self._ensure_column(cursor, "users", "email_verify_token", "TEXT")
 
     def _ensure_kb_documents_table(self, cursor: sqlite3.Cursor) -> None:
         cursor.execute(
@@ -347,6 +348,7 @@ class ChatDatabase:
         }
 
     def _row_to_user(self, row: sqlite3.Row) -> Dict[str, Any]:
+        keys = {desc[0] for desc in row.description} if hasattr(row, "description") else set(row.keys())
         return {
             "id": row["id"],
             "email": row["email"],
@@ -359,6 +361,7 @@ class ChatDatabase:
             "created_at": row["created_at"],
             "last_login_at": row["last_login_at"],
             "preferences": _json_loads(row["preferences"], {}),
+            "email_verify_token": row["email_verify_token"] if "email_verify_token" in keys else None,
         }
 
     def _row_to_kb_document(self, row: sqlite3.Row) -> Dict[str, Any]:
@@ -501,6 +504,16 @@ class ChatDatabase:
             return None
         return self._row_to_user(row)
 
+    def get_user_by_verify_token(self, token: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM users WHERE email_verify_token = ?",
+                (token,),
+            ).fetchone()
+        if row is None:
+            return None
+        return self._row_to_user(row)
+
     def list_users(self) -> List[Dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
@@ -521,6 +534,7 @@ class ChatDatabase:
             "auth_provider_id",
             "last_login_at",
             "preferences",
+            "email_verify_token",
         }
         updates: Dict[str, Any] = {}
         for key, value in kwargs.items():
