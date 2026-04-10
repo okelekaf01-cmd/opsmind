@@ -6,176 +6,129 @@ import { motion } from 'framer-motion'
 import { isAuthenticated } from '@/lib/auth'
 import LandingEChart, { AXIS_STYLE } from '@/components/landing/LandingEChart'
 
-// ── Chart data ─────────────────────────────────────────────────
+// ── Hero chart ─────────────────────────────────────────────────
 
-const HERO_CHART_OPTION = {
-  grid: { top: 12, right: 16, bottom: 28, left: 8, containLabel: true },
+const HERO_CHART = {
+  grid: { top: 8, right: 12, bottom: 24, left: 8, containLabel: true },
   tooltip: {
     trigger: 'axis',
-    backgroundColor: 'rgba(18,18,22,0.96)',
-    borderColor: 'rgba(255,255,255,0.08)',
-    textStyle: { color: '#e4e4e7', fontSize: 12 },
+    backgroundColor: 'rgba(12,12,14,0.97)',
+    borderColor: 'rgba(255,255,255,0.06)',
+    textStyle: { color: '#d4d4d8', fontSize: 11 },
     formatter: (params: unknown[]) =>
-      params.map((p: unknown) => {
-        const item = p as { marker: string; seriesName: string; value: number }
-        return `${item.marker}${item.seriesName}：<b>¥${item.value.toLocaleString()}</b>`
-      }).join('<br/>'),
+      (params as { marker: string; seriesName: string; value: number }[])
+        .map(p => `${p.marker}${p.seriesName}：<b>¥${p.value.toLocaleString()}</b>`)
+        .join('<br/>'),
   },
-  xAxis: {
-    type: 'category',
-    data: ['周一', '周二', '周三', '周四', '周五', '周六', '周日'],
-    ...AXIS_STYLE,
-  },
-  yAxis: {
-    type: 'value',
-    ...AXIS_STYLE,
-    axisLabel: { ...AXIS_STYLE.axisLabel, formatter: (v: number) => `¥${(v / 1000).toFixed(0)}k` },
-  },
+  xAxis: { type: 'category', data: ['周一','周二','周三','周四','周五','周六','周日'], ...AXIS_STYLE },
+  yAxis: { type: 'value', ...AXIS_STYLE, axisLabel: { ...AXIS_STYLE.axisLabel, formatter: (v: number) => `¥${(v/1000).toFixed(0)}k` } },
   series: [
     {
-      name: 'TikTok 净利润',
-      type: 'line', smooth: true,
-      data: [3200, 4100, 3800, 5500, 6800, 7200, 8400],
-      lineStyle: { color: '#60a5fa', width: 2.5 },
-      itemStyle: { color: '#60a5fa' },
-      showSymbol: false,
-      areaStyle: {
-        color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1,
-          colorStops: [{ offset: 0, color: 'rgba(96,165,250,0.22)' }, { offset: 1, color: 'rgba(96,165,250,0)' }] },
-      },
+      name: 'TikTok 净利润', type: 'line', smooth: true,
+      data: [3200,4100,3800,5500,6800,7200,8400],
+      lineStyle: { color: '#60a5fa', width: 2 }, itemStyle: { color: '#60a5fa' }, showSymbol: false,
+      areaStyle: { color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1,
+        colorStops: [{ offset: 0, color: 'rgba(96,165,250,0.2)' },{ offset: 1, color: 'rgba(96,165,250,0)' }] } },
     },
     {
-      name: '直通车净利润',
-      type: 'line', smooth: true,
-      data: [2100, 2400, 2200, 2800, 3100, 2900, 3600],
-      lineStyle: { color: '#34d399', width: 2 },
-      itemStyle: { color: '#34d399' },
-      showSymbol: false,
-      areaStyle: {
-        color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1,
-          colorStops: [{ offset: 0, color: 'rgba(52,211,153,0.14)' }, { offset: 1, color: 'rgba(52,211,153,0)' }] },
-      },
+      name: '直通车净利润', type: 'line', smooth: true,
+      data: [2100,2400,2200,2800,3100,2900,3600],
+      lineStyle: { color: '#34d399', width: 1.5 }, itemStyle: { color: '#34d399' }, showSymbol: false,
+      areaStyle: { color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1,
+        colorStops: [{ offset: 0, color: 'rgba(52,211,153,0.12)' },{ offset: 1, color: 'rgba(52,211,153,0)' }] } },
     },
   ],
 }
 
-const SECTION_CHARTS = [
-  // 电商 — ROI 柱状图
-  {
-    grid: { top: 12, right: 16, bottom: 28, left: 8, containLabel: true },
-    tooltip: { trigger: 'axis', backgroundColor: 'rgba(18,18,22,0.96)', borderColor: 'rgba(255,255,255,0.08)', textStyle: { color: '#e4e4e7', fontSize: 12 } },
-    xAxis: { type: 'category', data: ['直通车', 'TikTok', '聚划算', '搜索词', 'DSP'], ...AXIS_STYLE },
-    yAxis: { type: 'value', ...AXIS_STYLE, axisLabel: { ...AXIS_STYLE.axisLabel, formatter: '{value}×' } },
-    series: [{
-      name: '投流 ROI', type: 'bar',
-      data: [
-        { value: 1.8, itemStyle: { color: 'rgba(96,165,250,0.85)',   borderRadius: [6,6,0,0] } },
-        { value: 3.2, itemStyle: { color: 'rgba(52,211,153,0.9)',    borderRadius: [6,6,0,0] } },
-        { value: 2.1, itemStyle: { color: 'rgba(167,139,250,0.8)',   borderRadius: [6,6,0,0] } },
-        { value: 2.7, itemStyle: { color: 'rgba(251,191,36,0.8)',    borderRadius: [6,6,0,0] } },
-        { value: 1.4, itemStyle: { color: 'rgba(248,113,113,0.75)',  borderRadius: [6,6,0,0] } },
-      ],
-      markLine: {
-        silent: true,
-        lineStyle: { color: 'rgba(255,255,255,0.2)', type: 'dashed' },
-        data: [{ yAxis: 2, label: { formatter: '盈亏线 2×', color: 'rgba(255,255,255,0.35)', fontSize: 11 } }],
-      },
-    }],
-  },
-  // 新媒体 — 互动率横向柱
-  {
-    grid: { top: 8, right: 32, bottom: 8, left: 8, containLabel: true },
-    tooltip: {
-      trigger: 'axis',
-      backgroundColor: 'rgba(18,18,22,0.96)', borderColor: 'rgba(255,255,255,0.08)', textStyle: { color: '#e4e4e7', fontSize: 12 },
-      formatter: (params: unknown[]) => {
-        const p = params[0] as { name: string; value: number; marker: string }
-        return `${p.marker}${p.name}：<b>${p.value}%</b>`
-      },
-    },
-    xAxis: { type: 'value', ...AXIS_STYLE, axisLabel: { ...AXIS_STYLE.axisLabel, formatter: '{value}%' } },
-    yAxis: { type: 'category', data: ['B站', '微博', '公众号', '抖音', '小红书'], ...AXIS_STYLE },
-    series: [{
-      type: 'bar',
-      data: [
-        { value: 2.1,  itemStyle: { color: 'rgba(96,165,250,0.8)',   borderRadius: [0,6,6,0] } },
-        { value: 1.8,  itemStyle: { color: 'rgba(167,139,250,0.8)',  borderRadius: [0,6,6,0] } },
-        { value: 12.3, itemStyle: { color: 'rgba(251,191,36,0.85)',  borderRadius: [0,6,6,0] } },
-        { value: 6.4,  itemStyle: { color: 'rgba(52,211,153,0.85)',  borderRadius: [0,6,6,0] } },
-        { value: 4.7,  itemStyle: { color: 'rgba(248,113,113,0.85)', borderRadius: [0,6,6,0] } },
-      ],
-      label: { show: true, position: 'right', formatter: '{c}%', color: 'rgba(255,255,255,0.45)', fontSize: 11 },
-    }],
-  },
-  // HR — 雷达图
-  {
-    tooltip: { backgroundColor: 'rgba(18,18,22,0.96)', borderColor: 'rgba(255,255,255,0.08)', textStyle: { color: '#e4e4e7', fontSize: 12 } },
-    radar: {
-      indicator: [
-        { name: '出勤率', max: 100 }, { name: '业绩达标', max: 100 },
-        { name: '培训完成', max: 100 }, { name: '客户满意', max: 100 }, { name: '团队协作', max: 100 },
-      ],
-      radius: '68%',
-      axisName: { color: 'rgba(255,255,255,0.42)', fontSize: 11 },
-      splitLine: { lineStyle: { color: 'rgba(255,255,255,0.07)' } },
-      splitArea: { show: false },
-      axisLine: { lineStyle: { color: 'rgba(255,255,255,0.1)' } },
-    },
-    series: [{
-      type: 'radar',
-      data: [
-        { name: '本月', value: [93,81,76,88,92], lineStyle: { color: '#60a5fa', width: 2 }, itemStyle: { color: '#60a5fa' }, areaStyle: { color: 'rgba(96,165,250,0.15)' } },
-        { name: '上月', value: [88,74,82,79,85], lineStyle: { color: '#f7cc8f', width: 1.5, type: 'dashed' }, itemStyle: { color: '#f7cc8f' }, areaStyle: { color: 'rgba(247,204,143,0.07)' } },
-      ],
-    }],
-  },
+// ── Bento: Typewriter component ────────────────────────────────
+
+const QUERIES = [
+  '帮我算昨天各渠道的真实 ROI，扣掉退货',
+  '上周哪个 SKU 退货率最高？',
+  '把 Q3 利润趋势画成折线图',
 ]
 
-// ── Static content ─────────────────────────────────────────────
+function TypewriterBubble() {
+  const [qi, setQi] = useState(0)
+  const [len, setLen] = useState(0)
+  const [erasing, setErasing] = useState(false)
 
-const MOCK_SESSIONS = ['投流ROI昨日分析', '上周销售趋势', '员工绩效报告']
+  useEffect(() => {
+    const q = QUERIES[qi]
+    if (!erasing) {
+      if (len < q.length) {
+        const t = setTimeout(() => setLen(l => l + 1), 46)
+        return () => clearTimeout(t)
+      }
+      const t = setTimeout(() => setErasing(true), 2000)
+      return () => clearTimeout(t)
+    } else {
+      if (len > 0) {
+        const t = setTimeout(() => setLen(l => l - 1), 18)
+        return () => clearTimeout(t)
+      }
+      setErasing(false)
+      setQi(i => (i + 1) % QUERIES.length)
+    }
+  }, [len, erasing, qi])
 
-const KPI_CARDS = [
-  { label: 'TikTok ROI', value: '3.2×', color: '#34d399' },
-  { label: '直通车 ROI', value: '1.8×', color: '#60a5fa' },
-  { label: '净利润',     value: '¥24,441', color: '#f7cc8f' },
+  const text = QUERIES[qi].slice(0, len)
+  const complete = !erasing && len === QUERIES[qi].length
+
+  return (
+    <div className="flex flex-col gap-3 mt-2">
+      <div className="flex justify-end">
+        <div className="inline-block max-w-[90%] rounded-2xl rounded-tr-sm border border-blue-400/15 bg-blue-950/25 px-4 py-2.5 text-sm text-zinc-100 min-h-[42px]">
+          {text}
+          <span className="inline-block ml-0.5 h-[0.85em] w-0.5 bg-blue-300/80 align-middle" style={{ animation: 'blink 0.9s step-end infinite' }} />
+        </div>
+      </div>
+      {complete && (
+        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex items-center gap-2">
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_5px_rgba(52,211,153,0.9)]" />
+          <span className="text-[11px] text-zinc-500">Agent 正在理解问题…</span>
+          {[0,1,2].map(i => (
+            <span key={i} className="h-1 w-1 rounded-full bg-zinc-600" style={{ animation: `dot-pulse 1.2s ${i*0.2}s ease-in-out infinite` }} />
+          ))}
+        </motion.div>
+      )}
+      <div className="rounded-xl border border-white/[0.06] px-4 py-3 text-sm text-zinc-700" style={{ background: 'rgba(255,255,255,0.02)' }}>
+        有问题，尽管问
+      </div>
+    </div>
+  )
+}
+
+// ── Bento card data ────────────────────────────────────────────
+
+const CLEAN_STEPS = [
+  { label: '发现 3 行重复数据', tag: '已删除', c: 'text-emerald-400 border-emerald-400/20' },
+  { label: '12 个缺失值补全', tag: '已填补', c: 'text-emerald-400 border-emerald-400/20' },
+  { label: '2 个异常值截断', tag: '已截断', c: 'text-amber-400 border-amber-400/20' },
+  { label: '生成数据质量报告', tag: '完成', c: 'text-blue-400 border-blue-400/20' },
 ]
 
-const SECTIONS = [
-  {
-    id: 'ecom', num: '01',
-    headline: '每天早晨，3 秒看透真实利润',
-    body: '不用再等财务汇总。把昨天的直通车、TikTok 投流数据、退货率 CSV 拖进来，AI 自动清洗对账，直接给你生成今天的净利润 Stat Card。',
-    query: '帮我算昨天各渠道投流的真实 ROI，扣掉退货',
-    metrics: [
-      { label: 'TikTok ROI', value: '3.2×', color: '#34d399' },
-      { label: '直通车 ROI', value: '1.8×', color: '#60a5fa' },
-      { label: '净利润', value: '¥24,441', color: '#f7cc8f' },
-    ],
-  },
-  {
-    id: 'media', num: '02',
-    headline: '告别丑陋默认图表，PPT 秒杀全场',
-    body: '小红书互动数据、公众号阅读趋势太乱？一键生成带暗黑特效的交互式图表，直接截图贴进周报，老板以为你雇了专业数据分析师。',
-    query: '把上周各平台互动率画成对比图',
-    metrics: [
-      { label: '小红书互动率', value: '4.7%', color: '#f43f5e' },
-      { label: '公众号打开率', value: '12.3%', color: '#a78bfa' },
-      { label: '同比增长', value: '+28%', color: '#34d399' },
-    ],
-  },
-  {
-    id: 'hr', num: '03',
-    headline: '用说话，代替复杂 Excel 公式',
-    body: '不会写 VLOOKUP？不需要。直接问"帮我把上个月迟到超过 3 次、业绩倒数后 20% 的员工名单提取出来"，结果立刻呈现。',
-    query: '迟到超 3 次 且 业绩后 20% 的员工列表',
-    metrics: [
-      { label: '筛选结果', value: '7 人', color: '#f87171' },
-      { label: '平均迟到', value: '4.3 次', color: '#fbbf24' },
-      { label: '团队达标率', value: '93.2%', color: '#34d399' },
-    ],
-  },
+const CHART_TYPES = [
+  { name: '折线图', active: true },
+  { name: '柱状图', active: false },
+  { name: '饼图', active: false },
+  { name: '散点图', active: false },
 ]
+
+const AGENT_STEPS = [
+  { fn: 'get_data_info', detail: '45 行 × 8 列 · 3 个异常值' },
+  { fn: 'analyze_data', detail: '生成 3 张图表 · ROI 计算完成' },
+  { fn: 'generate_chart', detail: '折线图 · KPI 卡片已输出' },
+]
+
+// ── Spring animation variant ───────────────────────────────────
+
+const slideUp = (delay = 0) => ({
+  initial: { opacity: 0, y: 28 },
+  whileInView: { opacity: 1, y: 0 },
+  viewport: { once: true, amount: 0.12 },
+  transition: { type: 'spring' as const, stiffness: 72, damping: 18, delay },
+})
 
 // ── Page ──────────────────────────────────────────────────────
 
@@ -183,229 +136,383 @@ export default function LandingPage() {
   const router = useRouter()
   const [authed, setAuthed] = useState(false)
   useEffect(() => { setAuthed(isAuthenticated()) }, [])
-  const enterProduct = () => router.push(authed ? '/' : '/login')
+  const go = () => router.push(authed ? '/' : '/login')
 
   return (
-    <main className="relative min-h-screen overflow-x-hidden text-white" style={{ background: '#0a0a0a' }}>
+    <main className="relative min-h-screen overflow-x-hidden text-white" style={{ background: '#080808' }}>
 
-      {/* Grain texture */}
-      <div
-        className="pointer-events-none fixed inset-0 z-[1] opacity-[0.022]"
-        style={{
-          backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='300'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='300' height='300' filter='url(%23n)'/%3E%3C/svg%3E")`,
-          backgroundSize: '300px',
-        }}
-      />
+      {/* Grain */}
+      <div className="pointer-events-none fixed inset-0 z-[1] opacity-[0.025]" style={{
+        backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='256' height='256'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='256' height='256' filter='url(%23n)'/%3E%3C/svg%3E")`,
+        backgroundSize: '256px',
+      }} />
 
-      {/* Top radial glow */}
-      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_70%_28%_at_50%_0%,rgba(37,99,235,0.11),transparent)]" />
+      {/* Radial glow */}
+      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_80%_32%_at_50%_0%,rgba(37,99,235,0.09),transparent)]" />
 
       {/* ── Nav ── */}
-      <nav className="relative z-10 mx-auto flex max-w-7xl items-center justify-between px-6 py-5 md:px-10">
+      <nav className="relative z-10 mx-auto flex max-w-screen-xl items-center justify-between px-6 py-5 md:px-10">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-amber-400/30 to-amber-600/15 text-amber-300 text-sm">✦</div>
+          <div className="flex h-8 w-8 items-center justify-center rounded-xl text-amber-300 text-sm font-bold" style={{ background: 'linear-gradient(135deg,rgba(251,191,36,0.25),rgba(217,119,6,0.1))' }}>✦</div>
           <span className="text-base font-bold tracking-tight [font-family:var(--font-red-hat-display)]">OpsMind</span>
         </div>
-        <button
-          onClick={enterProduct}
-          className="rounded-full border border-white/10 bg-white/5 px-4 py-2 text-sm font-semibold text-zinc-300 backdrop-blur-md transition hover:bg-white/10 hover:text-white"
-        >
+        <button onClick={go} className="rounded-full border border-white/[0.09] bg-white/[0.04] px-4 py-2 text-sm font-medium text-zinc-300 backdrop-blur-md transition hover:bg-white/[0.08] hover:text-white">
           进入工作台 →
         </button>
       </nav>
 
       {/* ── Hero ── */}
-      <section className="relative z-10 mx-auto max-w-3xl px-6 pt-8 pb-10 text-center md:pt-12">
-        <motion.div
-          initial={{ opacity: 0, y: 16 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
-        >
-          <span className="inline-block rounded-full border border-white/10 bg-white/5 px-3.5 py-1 text-xs font-semibold tracking-wide text-zinc-400">
-            为每一个不懂 SQL 的决策者而生
+      <section className="relative z-10 mx-auto max-w-3xl px-6 pt-8 pb-12 text-center md:pt-12">
+        <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.55, ease: [0.16,1,0.3,1] }}>
+          <span className="inline-block rounded-full border border-white/[0.09] bg-white/[0.04] px-3.5 py-1 text-xs font-medium tracking-wide text-zinc-400">
+            少翻文档，少做表
           </span>
-
-          <h1 className="mt-5 text-5xl font-extrabold leading-[1.07] tracking-[-0.06em] text-white md:text-[72px] [font-family:var(--font-red-hat-display)]">
-            你描述问题
+          <h1 className="mt-5 text-5xl font-extrabold leading-[1.06] tracking-[-0.06em] text-white md:text-[72px] [font-family:var(--font-red-hat-display)]">
+            你负责提问
             <br />
             <span className="bg-gradient-to-r from-blue-300 via-blue-400 to-emerald-300 bg-clip-text text-transparent">
-              数据自己说话
+              AI 负责找答案和出图
             </span>
           </h1>
-
-          <p className="mx-auto mt-5 max-w-xl text-lg leading-relaxed text-zinc-400">
-            丢进流水账，3 秒出利润图。<br className="hidden md:block" />
-            无需 SQL，无需公式，无需等财务——大白话提问，立刻出图出结论。
+          <p className="mx-auto mt-5 max-w-lg text-[17px] leading-relaxed text-zinc-500">
+            把知识文档和业务数据交给 AI，直接得到清晰结论、图表和分析结果。
           </p>
-
-          <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
-            <button
-              onClick={enterProduct}
-              className="rounded-xl bg-white px-7 py-3.5 text-sm font-bold text-black shadow-[0_0_32px_rgba(255,255,255,0.12)] transition hover:scale-[1.03]"
-            >
+          <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+            <button onClick={go} className="rounded-xl bg-white px-7 py-3.5 text-sm font-bold text-black shadow-[0_0_28px_rgba(255,255,255,0.1)] transition hover:scale-[1.02]">
               免费开始使用
             </button>
-            <a href="#usecases" className="px-5 py-3.5 text-sm text-zinc-500 transition hover:text-white">
-              查看使用场景 ↓
+            <a href="#features" className="px-5 py-3.5 text-sm text-zinc-600 transition hover:text-zinc-300">
+              查看功能 ↓
             </a>
           </div>
         </motion.div>
       </section>
 
-      {/* ── Product Demo Window ── */}
-      <section className="relative z-10 mx-auto max-w-5xl px-4 md:px-8">
-        {/* Glow underneath the window */}
-        <div className="pointer-events-none absolute inset-x-[10%] bottom-0 h-48 rounded-full bg-blue-600/[0.11] blur-[88px]" />
+      {/* ── Product Window ── */}
+      <section className="relative z-10 w-full px-3 sm:px-5 lg:px-8">
+        <div className="mx-auto" style={{ maxWidth: 1480 }}>
 
-        <motion.div
-          initial={{ opacity: 0, y: 28 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.7, delay: 0.18, ease: [0.16, 1, 0.3, 1] }}
-          className="relative overflow-hidden rounded-2xl border border-white/[0.08]"
-          style={{ background: '#111' }}
-        >
-          {/* Title bar */}
-          <div className="flex items-center gap-1.5 border-b border-white/[0.06] px-4 py-2.5" style={{ background: '#1a1a1a' }}>
-            <span className="h-3 w-3 rounded-full" style={{ background: '#ff5f56' }} />
-            <span className="h-3 w-3 rounded-full" style={{ background: '#febc2e' }} />
-            <span className="h-3 w-3 rounded-full" style={{ background: '#28c840' }} />
-            <span className="mx-auto text-[11px] font-medium tracking-[0.32em] text-white/[0.18]">OPSMIND</span>
-          </div>
+          {/* Glow behind window */}
+          <div className="pointer-events-none absolute inset-x-[6%] bottom-[-40px] h-60 rounded-[50%] bg-blue-700/[0.07] blur-[100px]" />
 
-          {/* App layout */}
-          <div className="flex" style={{ minHeight: 420 }}>
-
-            {/* Sidebar */}
-            <div className="hidden md:flex w-[192px] shrink-0 flex-col gap-0.5 border-r border-white/[0.05] p-3" style={{ background: '#0d0d0d' }}>
-              <div className="flex items-center gap-2 px-2 py-2 mb-2">
-                <div className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-amber-300 text-[10px]" style={{ background: 'rgba(251,191,36,0.14)' }}>✦</div>
-                <span className="text-xs font-bold text-white/70">OpsMind</span>
-              </div>
-              {MOCK_SESSIONS.map((s, i) => (
-                <div
-                  key={s}
-                  className={`rounded-lg px-2.5 py-1.5 text-[11px] cursor-pointer truncate transition-colors ${
-                    i === 0
-                      ? 'bg-white/[0.07] text-white/85'
-                      : 'text-white/30 hover:bg-white/[0.04] hover:text-white/60'
-                  }`}
-                >
-                  {s}
-                </div>
-              ))}
+          <motion.div
+            initial={{ opacity: 0, y: 32 }} animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.75, delay: 0.22, ease: [0.16,1,0.3,1] }}
+            className="relative overflow-hidden rounded-2xl border border-white/[0.07]"
+            style={{ background: '#0f0f0f' }}
+          >
+            {/* Window chrome */}
+            <div className="flex items-center gap-1.5 border-b border-white/[0.05] px-4 py-2.5" style={{ background: '#161616' }}>
+              <span className="h-3 w-3 rounded-full" style={{ background: '#ff5f56' }} />
+              <span className="h-3 w-3 rounded-full" style={{ background: '#febc2e' }} />
+              <span className="h-3 w-3 rounded-full" style={{ background: '#28c840' }} />
+              <span className="mx-auto text-[10px] font-medium tracking-[0.35em] text-white/[0.14]">OPSMIND</span>
             </div>
 
-            {/* Chat area */}
-            <div className="flex flex-1 flex-col gap-4 overflow-hidden p-5">
+            <div className="flex" style={{ minHeight: 480 }}>
 
-              {/* User bubble */}
-              <div className="flex justify-end">
-                <div className="max-w-[82%] rounded-2xl rounded-tr-sm border border-blue-400/16 bg-blue-950/28 px-4 py-2.5 text-sm text-zinc-100">
-                  帮我算昨天各渠道的投流 ROI，扣掉退货
-                </div>
-              </div>
-
-              {/* AI response */}
-              <div className="flex flex-col gap-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)]" />
-                  <span className="text-[11px] text-zinc-500">Agent 完成 · 3 项工具调用</span>
-                  <span className="rounded border border-white/[0.06] px-1.5 py-0.5 text-[10px] text-zinc-600">get_data_info</span>
-                  <span className="hidden sm:inline rounded border border-white/[0.06] px-1.5 py-0.5 text-[10px] text-zinc-600">analyze_data</span>
-                </div>
-
-                <p className="text-sm leading-relaxed text-zinc-300">
-                  分析完成，以下是昨天各渠道真实 ROI（已扣除退货成本）：
-                </p>
-
-                {/* Result card */}
-                <div className="rounded-xl border border-white/[0.06] p-4" style={{ background: 'rgba(0,0,0,0.28)' }}>
-                  <div className="mb-4 grid grid-cols-3 gap-2">
-                    {KPI_CARDS.map(m => (
-                      <div key={m.label} className="rounded-xl border border-white/[0.05] p-3 text-center" style={{ background: 'rgba(255,255,255,0.025)' }}>
-                        <div className="text-[10px] leading-tight text-zinc-500">{m.label}</div>
-                        <div className="mt-1 text-xl font-bold tabular-nums" style={{ color: m.color }}>{m.value}</div>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="overflow-hidden rounded-xl border border-white/[0.05] px-2 pt-2 pb-1" style={{ background: 'rgba(0,0,0,0.2)' }}>
-                    <LandingEChart option={HERO_CHART_OPTION} height={160} active={true} />
-                  </div>
-                  <div className="mt-2 flex items-center gap-4 text-[10px] text-zinc-500">
-                    <span className="flex items-center gap-1.5">
-                      <span className="h-1.5 w-1.5 rounded-full bg-blue-300" />TikTok 净利润
-                    </span>
-                    <span className="flex items-center gap-1.5">
-                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-300" />直通车净利润
-                    </span>
+              {/* Sidebar */}
+              <div className="hidden lg:flex w-[220px] shrink-0 flex-col border-r border-white/[0.045]" style={{ background: '#0b0b0b' }}>
+                {/* Brand */}
+                <div className="flex items-center gap-2.5 border-b border-white/[0.04] px-4 py-3.5">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-sm font-bold text-white/80" style={{ background: 'linear-gradient(135deg,rgba(59,130,246,0.5),rgba(37,99,235,0.2))' }}>O</div>
+                  <div>
+                    <div className="text-[13px] font-semibold text-white/75">OpsMind</div>
+                    <div className="text-[10px] text-white/28">智能工作台</div>
                   </div>
                 </div>
-              </div>
-            </div>
-          </div>
-        </motion.div>
-      </section>
-
-      {/* ── Feature Sections ── */}
-      <section id="usecases" className="relative z-10 mx-auto mt-28 max-w-5xl px-6 pb-24 md:px-10">
-        <div className="mb-16 text-center">
-          <h2 className="text-3xl font-extrabold tracking-tight text-white md:text-4xl [font-family:var(--font-red-hat-display)]">
-            说你行业的语言
-          </h2>
-          <p className="mt-3 text-sm text-zinc-600">不同角色，专属场景——每一张图都有你认识的数字</p>
-        </div>
-
-        <div className="flex flex-col divide-y divide-white/[0.04]">
-          {SECTIONS.map((sec, i) => (
-            <motion.div
-              key={sec.id}
-              initial={{ opacity: 0, y: 20 }}
-              whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true, margin: '-60px' }}
-              transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
-              className="grid gap-10 py-16 md:grid-cols-2 md:items-center"
-            >
-              {/* Text — odd rows swap order on desktop */}
-              <div className={`flex flex-col gap-5 ${i % 2 === 1 ? 'md:order-2' : ''}`}>
-                <p className="font-mono text-xs text-white/[0.18]">{sec.num}</p>
-                <h3 className="text-2xl font-extrabold tracking-tight text-white md:text-[28px] [font-family:var(--font-red-hat-display)]">
-                  {sec.headline}
-                </h3>
-                <p className="text-sm leading-[1.85] text-zinc-500">{sec.body}</p>
-                <div className="flex items-start gap-3 rounded-xl border border-blue-400/12 bg-blue-950/10 px-4 py-3">
-                  <span className="mt-0.5 shrink-0 text-[11px] font-semibold text-zinc-600">你说</span>
-                  <span className="text-sm text-zinc-300">"{sec.query}"</span>
-                </div>
-                <div className="flex gap-2.5">
-                  {sec.metrics.map(m => (
-                    <div key={m.label} className="flex-1 rounded-xl border border-white/[0.06] px-3 py-2.5 text-center" style={{ background: 'rgba(255,255,255,0.025)' }}>
-                      <div className="text-[10px] leading-tight text-zinc-600 whitespace-nowrap">{m.label}</div>
-                      <div className="mt-1 text-lg font-bold tabular-nums" style={{ color: m.color }}>{m.value}</div>
+                {/* Nav */}
+                <div className="flex flex-col gap-0.5 p-2">
+                  {[
+                    { label: '聊天工作台', active: true },
+                    { label: '知识库', active: false },
+                    { label: '系统设置', active: false },
+                  ].map(item => (
+                    <div key={item.label} className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-[12.5px] cursor-pointer transition-colors ${item.active ? 'text-white/85' : 'text-white/28 hover:bg-white/[0.04] hover:text-white/55'}`}
+                      style={item.active ? { background: 'rgba(255,255,255,0.065)' } : {}}>
+                      <span className={`h-1.5 w-1.5 rounded-sm shrink-0 ${item.active ? 'bg-blue-400' : 'bg-white/20'}`} />
+                      {item.label}
                     </div>
                   ))}
                 </div>
+                {/* Sessions */}
+                <div className="mt-3 px-2">
+                  <div className="flex items-center justify-between px-2 py-1 mb-1">
+                    <span className="text-[9px] font-semibold uppercase tracking-[0.12em] text-white/[0.2]">对话列表</span>
+                    <div className="flex gap-1">
+                      <span className="flex h-4 w-4 items-center justify-center rounded bg-blue-500/20 text-[9px] text-blue-300">1</span>
+                      <span className="flex h-4 w-4 cursor-pointer items-center justify-center rounded border border-white/[0.07] text-[11px] text-white/25 hover:text-white/55 transition-colors">+</span>
+                    </div>
+                  </div>
+                  <div className="group flex items-center gap-2 rounded-lg px-2.5 py-2 cursor-pointer hover:bg-white/[0.03] transition-colors" style={{ background: 'rgba(255,255,255,0.048)' }}>
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400/80" />
+                    <span className="flex-1 truncate text-[11px] text-white/70">分析这份数据</span>
+                    <span className="hidden text-[10px] text-white/22 group-hover:block">✎</span>
+                  </div>
+                </div>
               </div>
 
-              {/* Chart — odd rows swap order on desktop */}
-              <div className={`overflow-hidden rounded-2xl border border-white/[0.06] p-5 ${i % 2 === 1 ? 'md:order-1' : ''}`} style={{ background: 'rgba(0,0,0,0.3)' }}>
-                <LandingEChart option={SECTION_CHARTS[i]} height={240} active={true} />
+              {/* Main */}
+              <div className="flex flex-1 flex-col min-w-0">
+
+                {/* Status bar */}
+                <div className="flex flex-wrap items-center gap-1.5 border-b border-white/[0.04] px-4 py-2" style={{ background: '#111' }}>
+                  {[
+                    { text: '模型 DeepSeek', dot: 'bg-blue-400/80' },
+                    { text: '知识库 近库', dot: 'bg-emerald-400/70' },
+                    { text: '数据 mock_scores.csv', dot: 'bg-amber-400/70' },
+                  ].map(c => (
+                    <span key={c.text} className="flex items-center gap-1.5 rounded-full border border-white/[0.055] px-2.5 py-[3px] text-[10px] text-zinc-500">
+                      <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${c.dot}`} />{c.text}
+                    </span>
+                  ))}
+                  <div className="ml-auto flex gap-1.5">
+                    <button className="rounded border border-white/[0.055] px-2.5 py-[3px] text-[10px] text-zinc-600 hover:text-zinc-400 transition-colors">工具 展开</button>
+                    <button className="rounded border border-white/[0.055] px-2.5 py-[3px] text-[10px] text-zinc-600 hover:text-zinc-400 transition-colors">状态 展开</button>
+                  </div>
+                </div>
+
+                {/* Messages */}
+                <div className="flex-1 overflow-hidden px-5 py-5 flex flex-col gap-4">
+                  {/* User */}
+                  <div className="flex justify-end">
+                    <div className="max-w-[70%] rounded-2xl rounded-tr-sm border border-blue-400/14 bg-blue-950/25 px-4 py-2.5 text-sm text-zinc-100">
+                      帮我算昨天各渠道的投流 ROI，扣掉退货
+                    </div>
+                  </div>
+                  {/* AI */}
+                  <div className="flex flex-col gap-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400 shadow-[0_0_5px_rgba(52,211,153,0.9)]" />
+                      <span className="text-[11px] text-zinc-500">Agent 完成 · 3 项工具调用</span>
+                      <span className="rounded border border-white/[0.055] px-1.5 py-0.5 text-[10px] text-zinc-600 font-mono">get_data_info</span>
+                      <span className="hidden sm:inline rounded border border-white/[0.055] px-1.5 py-0.5 text-[10px] text-zinc-600 font-mono">analyze_data</span>
+                    </div>
+                    <p className="text-sm leading-relaxed text-zinc-300">
+                      <span className="font-semibold text-white/80">TikTok 渠道 ROI 显著优于直通车，</span>但退货率 12.3% 偏高，净利润受压。直通车 ROI 1.8× 低于 2× 盈亏线，建议优化出价策略。
+                    </p>
+                    {/* Chart card */}
+                    <div className="rounded-xl border border-white/[0.055] overflow-hidden" style={{ background: 'rgba(0,0,0,0.3)' }}>
+                      <div className="flex items-center gap-2 border-b border-white/[0.04] px-3 py-1.5" style={{ background: 'rgba(255,255,255,0.018)' }}>
+                        <button className="rounded border border-white/[0.055] px-2 py-0.5 text-[10px] text-zinc-600 hover:text-zinc-400 transition-colors">↓ 下载</button>
+                        <span className="text-[10px] text-zinc-700">投流净利润趋势（7天）</span>
+                        <button className="ml-auto rounded border border-white/[0.055] px-2 py-0.5 text-[10px] text-zinc-600 hover:text-zinc-400 transition-colors">⛶ 全屏</button>
+                      </div>
+                      <div className="p-4">
+                        <div className="mb-3 grid grid-cols-3 gap-2">
+                          {[
+                            { label: 'TikTok ROI', value: '3.2×', color: '#34d399' },
+                            { label: '直通车 ROI', value: '1.8×', color: '#60a5fa' },
+                            { label: '净利润', value: '¥24,441', color: '#f7cc8f' },
+                          ].map(m => (
+                            <div key={m.label} className="rounded-lg border border-white/[0.045] p-2.5 text-center" style={{ background: 'rgba(255,255,255,0.02)' }}>
+                              <div className="text-[10px] text-zinc-500">{m.label}</div>
+                              <div className="mt-0.5 text-base font-bold tabular-nums" style={{ color: m.color }}>{m.value}</div>
+                            </div>
+                          ))}
+                        </div>
+                        <div className="overflow-hidden rounded-lg border border-white/[0.04]">
+                          <LandingEChart option={HERO_CHART} height={140} active={true} />
+                        </div>
+                        <div className="mt-2 flex items-center gap-4 text-[10px] text-zinc-600">
+                          <span className="flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-blue-300" />TikTok 净利润</span>
+                          <span className="flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-emerald-300" />直通车净利润</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Input */}
+                <div className="border-t border-white/[0.04] px-4 py-3">
+                  <div className="rounded-xl border border-white/[0.06] px-4 py-3" style={{ background: 'rgba(255,255,255,0.022)' }}>
+                    <div className="text-sm text-zinc-700 mb-2.5">有问题，尽管问</div>
+                    <div className="flex items-center justify-between">
+                      <button className="text-lg leading-none text-white/20 hover:text-white/50 transition-colors">+</button>
+                      <button className="rounded-lg border border-white/[0.07] px-3 py-1 text-[11px] text-zinc-600 hover:text-zinc-300 transition-colors">快速 ↓</button>
+                    </div>
+                  </div>
+                </div>
               </div>
-            </motion.div>
-          ))}
+            </div>
+          </motion.div>
+        </div>
+      </section>
+
+      {/* ── Bento Features ── */}
+      <section id="features" className="relative z-10 mx-auto mt-24 w-full px-3 pb-20 sm:px-5 lg:px-8" style={{ maxWidth: 1480 }}>
+
+        <motion.div {...slideUp()} className="mb-14 text-center">
+          <h2 className="text-[32px] font-extrabold tracking-[-0.04em] text-white md:text-[42px] [font-family:var(--font-red-hat-display)]">
+            每个功能，都是一次提效
+          </h2>
+          <p className="mt-3 text-sm text-zinc-600">专为不懂技术的业务人员设计——把数据分析的门槛降到零</p>
+        </motion.div>
+
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
+
+          {/* Card 1 — 自然语言提问 (large) */}
+          <motion.div {...slideUp(0)}
+            className="group md:col-span-7 flex flex-col gap-5 rounded-2xl border border-white/[0.055] p-6 transition-all duration-500 hover:border-blue-500/[0.2] hover:shadow-[0_0_0_1px_rgba(59,130,246,0.08),0_16px_48px_rgba(0,0,0,0.5)]"
+            style={{ background: 'rgba(255,255,255,0.018)', minHeight: 300 }}
+          >
+            <div>
+              <span className="font-mono text-[10px] text-white/[0.18]">01</span>
+              <h3 className="mt-2 text-xl font-bold text-white [font-family:var(--font-red-hat-display)]">自然语言提问</h3>
+              <p className="mt-1 text-sm text-zinc-500">说人话就行，不需要会写公式或 SQL</p>
+            </div>
+            <TypewriterBubble />
+          </motion.div>
+
+          {/* Card 2 — 智能数据清洗 */}
+          <motion.div {...slideUp(0.08)}
+            className="group md:col-span-5 flex flex-col gap-5 rounded-2xl border border-white/[0.055] p-6 transition-all duration-500 hover:border-emerald-500/[0.18] hover:shadow-[0_0_0_1px_rgba(52,211,153,0.07),0_16px_48px_rgba(0,0,0,0.5)]"
+            style={{ background: 'rgba(255,255,255,0.018)', minHeight: 300 }}
+          >
+            <div>
+              <span className="font-mono text-[10px] text-white/[0.18]">02</span>
+              <h3 className="mt-2 text-xl font-bold text-white [font-family:var(--font-red-hat-display)]">智能数据清洗</h3>
+              <p className="mt-1 text-sm text-zinc-500">脏数据自动修复，有结论才给你看</p>
+            </div>
+            <div className="flex flex-col gap-2.5">
+              {CLEAN_STEPS.map(s => (
+                <div key={s.label} className="flex items-center gap-3">
+                  <div className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] text-emerald-400" style={{ background: 'rgba(52,211,153,0.08)' }}>✓</div>
+                  <span className="flex-1 text-[13px] text-zinc-300">{s.label}</span>
+                  <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] ${s.c}`}>{s.tag}</span>
+                </div>
+              ))}
+            </div>
+            <div className="mt-auto">
+              <div className="flex items-center justify-between mb-1.5 text-[11px]">
+                <span className="text-zinc-500">数据质量</span>
+                <span className="font-semibold text-emerald-400">98.5%</span>
+              </div>
+              <div className="h-1.5 overflow-hidden rounded-full" style={{ background: 'rgba(255,255,255,0.05)' }}>
+                <div className="h-full rounded-full" style={{ width: '98.5%', background: 'linear-gradient(90deg,#10b981,#34d399)' }} />
+              </div>
+            </div>
+          </motion.div>
+
+          {/* Card 3 — 图表推荐 */}
+          <motion.div {...slideUp(0.16)}
+            className="group md:col-span-4 flex flex-col gap-5 rounded-2xl border border-white/[0.055] p-6 transition-all duration-500 hover:border-violet-500/[0.18] hover:shadow-[0_0_0_1px_rgba(139,92,246,0.07),0_16px_48px_rgba(0,0,0,0.5)]"
+            style={{ background: 'rgba(255,255,255,0.018)' }}
+          >
+            <div>
+              <span className="font-mono text-[10px] text-white/[0.18]">03</span>
+              <h3 className="mt-2 text-xl font-bold text-white [font-family:var(--font-red-hat-display)]">智能图表推荐</h3>
+              <p className="mt-1 text-sm text-zinc-500">AI 自动判断最适合的可视化类型</p>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {CHART_TYPES.map((c, i) => (
+                <div key={c.name} className={`flex flex-col items-center gap-2.5 rounded-xl border p-3 cursor-pointer transition-all ${c.active ? 'border-blue-400/25 shadow-[0_0_12px_rgba(96,165,250,0.1)]' : 'border-white/[0.05] hover:border-white/[0.1]'}`}
+                  style={{ background: c.active ? 'rgba(96,165,250,0.06)' : 'rgba(255,255,255,0.02)' }}>
+                  <div className="h-10 w-full flex items-end justify-center">
+                    {i === 0 && (
+                      <svg viewBox="0 0 56 28" width="56" height="28" fill="none">
+                        <path d="M2,24 C8,20 14,22 20,14 C26,6 32,10 38,6 C44,2 50,4 54,3" stroke="#60a5fa" strokeWidth="1.8" fill="none" strokeLinejoin="round" />
+                        <path d="M2,24 C8,20 14,22 20,14 C26,6 32,10 38,6 C44,2 50,4 54,3 V28 H2 Z" fill="rgba(96,165,250,0.12)" />
+                      </svg>
+                    )}
+                    {i === 1 && (
+                      <svg viewBox="0 0 56 28" width="56" height="28">
+                        {[4,9,6,11,8].map((h, j) => (
+                          <rect key={j} x={j*11+2} y={28-h*2.2} width="8" height={h*2.2} rx="1.5" fill={j===1?'rgba(52,211,153,0.8)':'rgba(100,116,139,0.5)'} />
+                        ))}
+                      </svg>
+                    )}
+                    {i === 2 && (
+                      <svg viewBox="0 0 28 28" width="28" height="28">
+                        <circle cx="14" cy="14" r="12" fill="none" stroke="rgba(100,116,139,0.4)" strokeWidth="1" />
+                        <path d="M14,2 A12,12 0 0 1 26,14 L14,14 Z" fill="rgba(167,139,250,0.6)" />
+                        <path d="M14,14 L26,14 A12,12 0 0 1 7,24 Z" fill="rgba(251,191,36,0.5)" />
+                        <path d="M14,14 L7,24 A12,12 0 1 1 14,2 Z" fill="rgba(96,165,250,0.4)" />
+                      </svg>
+                    )}
+                    {i === 3 && (
+                      <svg viewBox="0 0 40 28" width="40" height="28">
+                        {[[8,22],[16,10],[24,18],[32,8],[10,14],[28,20],[36,14]].map(([x,y],j) => (
+                          <circle key={j} cx={x} cy={y} r="2.5" fill={j%2===0?'rgba(96,165,250,0.7)':'rgba(100,116,139,0.4)'} />
+                        ))}
+                      </svg>
+                    )}
+                  </div>
+                  <span className="text-[11px] text-zinc-400">{c.name}</span>
+                  {c.active && <span className="text-[9px] text-blue-400 border border-blue-400/20 rounded-full px-1.5 py-0.5">推荐</span>}
+                </div>
+              ))}
+            </div>
+          </motion.div>
+
+          {/* Card 4 — KPI Cards */}
+          <motion.div {...slideUp(0.24)}
+            className="group md:col-span-4 flex flex-col gap-5 rounded-2xl border border-white/[0.055] p-6 transition-all duration-500 hover:border-amber-500/[0.18] hover:shadow-[0_0_0_1px_rgba(251,191,36,0.07),0_16px_48px_rgba(0,0,0,0.5)]"
+            style={{ background: 'rgba(255,255,255,0.018)' }}
+          >
+            <div>
+              <span className="font-mono text-[10px] text-white/[0.18]">04</span>
+              <h3 className="mt-2 text-xl font-bold text-white [font-family:var(--font-red-hat-display)]">多维 KPI 卡片</h3>
+              <p className="mt-1 text-sm text-zinc-500">关键指标一眼全览，状态一目了然</p>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {[
+                { label: 'TikTok ROI', value: '3.2×', color: '#34d399', delta: '+0.4', up: true },
+                { label: '直通车 ROI', value: '1.8×', color: '#60a5fa', delta: '-0.1', up: false },
+                { label: '净利润',     value: '¥24k',  color: '#f7cc8f', delta: '+12%', up: true },
+                { label: '退货率',     value: '8.1%',  color: '#f87171', delta: '-2.1', up: true },
+              ].map(m => (
+                <div key={m.label} className="rounded-xl border border-white/[0.045] p-3 transition-colors hover:border-white/[0.09]" style={{ background: 'rgba(255,255,255,0.02)' }}>
+                  <div className="text-[10px] text-zinc-500">{m.label}</div>
+                  <div className="mt-1 text-[18px] font-bold tabular-nums leading-none" style={{ color: m.color }}>{m.value}</div>
+                  <div className={`mt-1 text-[10px] ${m.up ? 'text-emerald-400/70' : 'text-red-400/70'}`}>{m.delta}</div>
+                </div>
+              ))}
+            </div>
+          </motion.div>
+
+          {/* Card 5 — Agent 链路 */}
+          <motion.div {...slideUp(0.32)}
+            className="group md:col-span-4 flex flex-col gap-5 rounded-2xl border border-white/[0.055] p-6 transition-all duration-500 hover:border-blue-500/[0.2] hover:shadow-[0_0_0_1px_rgba(59,130,246,0.08),0_16px_48px_rgba(0,0,0,0.5)]"
+            style={{ background: 'rgba(255,255,255,0.018)' }}
+          >
+            <div>
+              <span className="font-mono text-[10px] text-white/[0.18]">05</span>
+              <h3 className="mt-2 text-xl font-bold text-white [font-family:var(--font-red-hat-display)]">Agent 推理链路</h3>
+              <p className="mt-1 text-sm text-zinc-500">全程透明，每一步都可追溯</p>
+            </div>
+            <div className="flex flex-col">
+              {AGENT_STEPS.map((step, i) => (
+                <div key={step.fn} className="flex gap-3">
+                  <div className="flex flex-col items-center">
+                    <div className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] text-emerald-400" style={{ background: 'rgba(52,211,153,0.08)' }}>✓</div>
+                    {i < AGENT_STEPS.length - 1 && <div className="mx-auto w-px flex-1 my-1.5" style={{ background: 'rgba(255,255,255,0.05)' }} />}
+                  </div>
+                  <div className="pb-4">
+                    <div className="text-[12px] font-medium text-zinc-300 font-mono">{step.fn}</div>
+                    <div className="mt-0.5 text-[11px] text-zinc-600">{step.detail}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </motion.div>
+
         </div>
       </section>
 
       {/* ── CTA ── */}
-      <section className="relative z-10 border-t border-white/[0.05] py-20 text-center">
+      <section className="relative z-10 border-t border-white/[0.045] py-20 text-center">
         <p className="mb-2 text-sm text-zinc-600">准备好了吗？</p>
-        <p className="mb-7 text-base font-medium text-zinc-400">你的数据，你的判断——从今天开始不依赖任何人。</p>
-        <button
-          onClick={enterProduct}
-          className="rounded-xl bg-white px-8 py-4 font-bold text-black shadow-[0_0_40px_rgba(255,255,255,0.08)] transition hover:scale-[1.03]"
-        >
+        <p className="mb-7 text-[15px] font-medium text-zinc-400">你的数据，你的判断——从今天开始不依赖任何人。</p>
+        <button onClick={go} className="rounded-xl bg-white px-8 py-4 font-bold text-black shadow-[0_0_40px_rgba(255,255,255,0.07)] transition hover:scale-[1.02]">
           免费开始使用 →
         </button>
       </section>
+
+      <style>{`
+        @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0} }
+        @keyframes dot-pulse { 0%,100%{opacity:0.25} 50%{opacity:1} }
+      `}</style>
 
     </main>
   )
