@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useState, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { verifyEmail } from '@/lib/api'
 import { setToken } from '@/lib/auth'
@@ -8,6 +8,34 @@ import { setToken } from '@/lib/auth'
 type State = 'verifying' | 'success' | 'error'
 
 export default function VerifyEmailPage() {
+  return (
+    <Suspense fallback={<VerifyingSpinner />}>
+      <VerifyEmailContent />
+    </Suspense>
+  )
+}
+
+function VerifyingSpinner() {
+  return (
+    <div style={{
+      minHeight: '100%',
+      display: 'grid',
+      placeItems: 'center',
+      padding: '32px 20px',
+      background: 'radial-gradient(circle at top, rgba(164,112,53,0.16), transparent 28%), linear-gradient(180deg, #181410 0%, #0e0b09 100%)',
+    }}>
+      <div style={{
+        width: '48px', height: '48px', borderRadius: '999px',
+        border: '3px solid rgba(247,204,143,0.3)',
+        borderTopColor: '#f7cc8f',
+        animation: 'spin 0.8s linear infinite',
+      }} />
+      <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
+    </div>
+  )
+}
+
+function VerifyEmailContent() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const [state, setState] = useState<State>('verifying')
