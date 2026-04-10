@@ -152,10 +152,33 @@ export default function LandingPage() {
 
       {/* ── Nav ── */}
       <nav className="relative z-10 mx-auto flex max-w-screen-xl items-center justify-between px-6 py-5 md:px-10">
+        {/* Logo */}
         <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-xl text-amber-300 text-sm font-bold" style={{ background: 'linear-gradient(135deg,rgba(251,191,36,0.25),rgba(217,119,6,0.1))' }}>✦</div>
+          <svg width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <rect width="28" height="28" rx="7" fill="url(#lg)" />
+            <rect x="6" y="14" width="4" height="8" rx="1" fill="white" fillOpacity="0.9" />
+            <rect x="12" y="10" width="4" height="12" rx="1" fill="white" fillOpacity="0.9" />
+            <rect x="18" y="6" width="4" height="16" rx="1" fill="white" fillOpacity="0.9" />
+            <defs>
+              <linearGradient id="lg" x1="0" y1="0" x2="28" y2="28" gradientUnits="userSpaceOnUse">
+                <stop stopColor="#3b82f6" />
+                <stop offset="1" stopColor="#1d4ed8" />
+              </linearGradient>
+            </defs>
+          </svg>
           <span className="text-base font-bold tracking-tight [font-family:var(--font-red-hat-display)]">OpsMind</span>
         </div>
+
+        {/* Nav links */}
+        <div className="hidden md:flex items-center gap-1">
+          {['功能', '定价', '文档', '联系我们'].map(label => (
+            <a key={label} href={`#${label}`} className="px-3.5 py-2 text-[13px] text-zinc-500 transition hover:text-zinc-200 rounded-lg hover:bg-white/[0.04]">
+              {label}
+            </a>
+          ))}
+        </div>
+
+        {/* CTA */}
         <button onClick={go} className="rounded-full border border-white/[0.09] bg-white/[0.04] px-4 py-2 text-sm font-medium text-zinc-300 backdrop-blur-md transition hover:bg-white/[0.08] hover:text-white">
           进入工作台 →
         </button>
@@ -164,10 +187,7 @@ export default function LandingPage() {
       {/* ── Hero ── */}
       <section className="relative z-10 mx-auto max-w-3xl px-6 pt-8 pb-12 text-center md:pt-12">
         <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.55, ease: [0.16,1,0.3,1] }}>
-          <span className="inline-block rounded-full border border-white/[0.09] bg-white/[0.04] px-3.5 py-1 text-xs font-medium tracking-wide text-zinc-400">
-            少翻文档，少做表
-          </span>
-          <h1 className="mt-5 text-5xl font-extrabold leading-[1.06] tracking-[-0.06em] text-white md:text-[72px] [font-family:var(--font-red-hat-display)]">
+          <h1 className="text-5xl font-extrabold leading-[1.06] tracking-[-0.06em] text-white md:text-[72px] [font-family:var(--font-red-hat-display)]">
             你负责提问
             <br />
             <span className="bg-gradient-to-r from-blue-300 via-blue-400 to-emerald-300 bg-clip-text text-transparent">
