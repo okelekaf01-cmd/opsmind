@@ -75,6 +75,13 @@ export default function LoginPage() {
         action: 'Create account',
         switchText: 'Already have an account? Sign in',
       },
+      pending: {
+        eyebrow: 'Verify your email',
+        title: 'Check your inbox',
+        description: 'We sent a verification link to your email address. Click it to activate your account.',
+        action: '',
+        switchText: 'Back to sign in',
+      },
     }[mode]),
     [mode],
   )
