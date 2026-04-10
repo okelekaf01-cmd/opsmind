@@ -151,7 +151,7 @@ export default function LandingPage() {
       <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_80%_32%_at_50%_0%,rgba(37,99,235,0.09),transparent)]" />
 
       {/* ── Nav ── */}
-      <nav className="relative z-10 mx-auto flex max-w-screen-xl items-center justify-between px-6 py-5 md:px-10">
+      <nav className="relative z-10 mx-auto flex max-w-[1480px] items-center justify-between px-5 py-5 md:px-8">
         {/* Logo */}
         <div className="flex items-center gap-2.5">
           <svg width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -209,17 +209,23 @@ export default function LandingPage() {
       </section>
 
       {/* ── Product Window ── */}
-      <section className="relative z-10 w-full px-3 sm:px-5 lg:px-8">
+      <section className="relative z-10 w-full px-5 md:px-8">
         <div className="mx-auto" style={{ maxWidth: 1480 }}>
 
-          {/* Glow behind window */}
-          <div className="pointer-events-none absolute inset-x-[6%] bottom-[-40px] h-60 rounded-[50%] bg-blue-700/[0.07] blur-[100px]" />
+          {/* Deep glow behind window — creates the Linear "floating screen" depth */}
+          <div
+            className="pointer-events-none absolute -inset-x-[4%] -bottom-[100px] top-[10%]"
+            style={{ background: 'radial-gradient(ellipse 80% 60% at 50% 85%, rgba(37,99,235,0.22), transparent 70%)' }}
+          />
 
           <motion.div
             initial={{ opacity: 0, y: 32 }} animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.75, delay: 0.22, ease: [0.16,1,0.3,1] }}
             className="relative overflow-hidden rounded-2xl border border-white/[0.07]"
-            style={{ background: '#0f0f0f' }}
+            style={{
+              background: '#0f0f0f',
+              boxShadow: '0 0 0 1px rgba(255,255,255,0.055), 0 24px 48px rgba(0,0,0,0.9), 0 48px 100px rgba(0,0,0,0.55), 0 8px 16px rgba(0,0,0,0.7)',
+            }}
           >
             {/* Window chrome */}
             <div className="flex items-center gap-1.5 border-b border-white/[0.05] px-4 py-2.5" style={{ background: '#161616' }}>
@@ -360,7 +366,7 @@ export default function LandingPage() {
       </section>
 
       {/* ── Bento Features ── */}
-      <section id="features" className="relative z-10 mx-auto mt-24 w-full px-3 pb-20 sm:px-5 lg:px-8" style={{ maxWidth: 1480 }}>
+      <section id="features" className="relative z-10 mx-auto mt-24 w-full px-5 pb-20 md:px-8" style={{ maxWidth: 1480 }}>
 
         <motion.div {...slideUp()} className="mb-14 text-center">
           <h2 className="text-[32px] font-extrabold tracking-[-0.04em] text-white md:text-[42px] [font-family:var(--font-red-hat-display)]">
