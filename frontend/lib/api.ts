@@ -7,6 +7,10 @@ import { clearToken, getToken } from '@/lib/auth'
 import type {
   AdminSettings,
   AuthUser,
+  DBConnectionConfig,
+  DBConnectionInfo,
+  DBConnectionTestResponse,
+  DBSchemaResponse,
   HistoryResponse,
   KnowledgeChunkInfo,
   KnowledgeDocumentInfo,
@@ -15,6 +19,7 @@ import type {
   RegisterResponse,
   Session,
   SessionListResponse,
+  SessionMode,
   CreateSessionResponse,
   SystemStatus,
   TableMeltConfig,
@@ -415,5 +420,54 @@ export async function getKnowledgeDocumentChunks(documentId: string): Promise<Kn
 export async function getKnowledgeCategories(): Promise<string[]> {
   const result = await request<{ categories: string[] }>('/api/kb/categories')
   return result.categories
+}
+
+// ── 数据库连接（DB 模式） ─────────────────────────────────────
+
+export async function testDBConnection(
+  config: DBConnectionConfig,
+): Promise<DBConnectionTestResponse> {
+  return request('/api/db/test', {
+    method: 'POST',
+    body: JSON.stringify({ config }),
+  })
+}
+
+export async function saveDBConnection(
+  sessionId: string,
+  config: DBConnectionConfig,
+): Promise<DBConnectionInfo> {
+  return request(`/api/sessions/${encodeURIComponent(sessionId)}/db-connection`, {
+    method: 'POST',
+    body: JSON.stringify({ config }),
+  })
+}
+
+export async function getDBConnection(
+  sessionId: string,
+): Promise<DBConnectionInfo> {
+  return request(`/api/sessions/${encodeURIComponent(sessionId)}/db-connection`)
+}
+
+export async function disconnectDB(
+  sessionId: string,
+): Promise<{ success: boolean; mode: SessionMode }> {
+  return request(`/api/sessions/${encodeURIComponent(sessionId)}/db-connection`, {
+    method: 'DELETE',
+  })
+}
+
+export async function getDBSchema(sessionId: string): Promise<DBSchemaResponse> {
+  return request(`/api/sessions/${encodeURIComponent(sessionId)}/db-schema`)
+}
+
+export async function setSessionMode(
+  sessionId: string,
+  mode: SessionMode,
+): Promise<{ success: boolean; mode: SessionMode }> {
+  return request(`/api/sessions/${encodeURIComponent(sessionId)}/mode`, {
+    method: 'PATCH',
+    body: JSON.stringify({ mode }),
+  })
 }
 

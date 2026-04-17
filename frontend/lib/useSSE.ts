@@ -2,8 +2,10 @@
  * SSE helper built on top of @microsoft/fetch-event-source.
  *
  * - POST body is supported
- * - Liveness timer: if no frame arrives within 45s (backend sends keepalive
- *   every 15s), the connection is considered dead → abort + notify caller
+ * - Liveness timer: if no frame arrives within 90s (backend sends keepalive
+ *   every 10s), the connection is considered dead → abort + notify caller.
+ *   The 90s window tolerates long single-round LLM thinking (30–40s) without
+ *   false-positive disconnects.
  * - No automatic reconnect: caller decides whether to retry
  */
 
@@ -15,6 +17,7 @@ import type {
   AgentTraceEntry,
   AssistantResponseBlock,
   ChartItem,
+  DBQueryExport,
   PreprocessingIssues,
   TableItem,
   ToolCall,
@@ -22,7 +25,7 @@ import type {
 import { resolveApiUrl } from '@/lib/api'
 import { getToken } from '@/lib/auth'
 
-const LIVENESS_TIMEOUT_MS = 45_000   // 45s — backend keepalive interval is 15s
+const LIVENESS_TIMEOUT_MS = 90_000   // 90s — backend keepalive interval is 10s
 
 export type SSEMessage =
   | { event: 'status'; data: { message: string } }
@@ -53,6 +56,7 @@ export type SSEMessage =
   | { event: 'charts'; data: { files: ChartItem[] } }
   | { event: 'tables'; data: { files: TableItem[] } }
   | { event: 'preprocessing_issues'; data: PreprocessingIssues }
+  | { event: 'db_query_export'; data: DBQueryExport }
   | { event: 'done'; data: { session_id: string } }
   | { event: 'error'; data: { message: string } }
 
@@ -76,7 +80,7 @@ export function useSSE() {
     const resetLiveness = () => {
       if (livenessTimer !== null) clearTimeout(livenessTimer)
       livenessTimer = setTimeout(() => {
-        // No frame received for 45s — connection is dead
+        // No frame received for LIVENESS_TIMEOUT_MS — connection is dead
         opts.onError('连接已断开，请重新发送消息')
         opts.onDone()
         abortController.abort()

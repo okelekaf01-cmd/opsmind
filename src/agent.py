@@ -220,6 +220,134 @@ TOOLS: List[Dict] = [
 # 快速模式工具列表：去掉 run_code（沙箱），只保留标准分析三件套 + 知识库
 TOOLS_FAST: List[Dict] = [t for t in TOOLS if t["function"]["name"] != "run_code"]
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 数据仓库模式工具（当 session_mode == "db" 时启用）
+# ─────────────────────────────────────────────────────────────────────────────
+
+TOOLS_DB: List[Dict] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "query_knowledge_base",
+            "description": (
+                "查询企业知识库，适用于政策/制度/规范/流程等知识类问题。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "用户的知识类问题"}
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "db_list_tables",
+            "description": "列出当前数据库连接的所有表（及数量）。在不了解库结构时先调用此工具。",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "db_describe_table",
+            "description": (
+                "查看指定表的列结构（列名/类型/可空/主键/注释）和 3 行样例数据。"
+                "在写 SQL 前强烈建议先调用此工具获取准确列名。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "table": {"type": "string", "description": "表名"},
+                },
+                "required": ["table"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "db_sample_table",
+            "description": "对指定表做 SELECT * LIMIT N 的采样，快速感知数据形态。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "table": {"type": "string", "description": "表名"},
+                    "limit": {"type": "integer", "description": "采样行数，默认 10，最大 100"},
+                },
+                "required": ["table"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "db_execute_sql",
+            "description": (
+                "执行只读 SELECT SQL 查询。结果会自动转存为本地 parquet 文件，"
+                "并将该文件挂载为会话数据文件，以便后续 plan_analysis / execute_analysis / run_code 复用。"
+                "SQL 必须是单条 SELECT 或 WITH；DML/DDL 会被直接拒绝。"
+                "若错误，返回结构含 error / available_tables / available_columns，可据此修正后重试。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "sql": {"type": "string", "description": "只读 SQL（单条 SELECT/WITH）"},
+                    "purpose": {"type": "string", "description": "本次查询的业务目的（一句话）"},
+                    "limit": {"type": "integer", "description": "行数上限，默认 1000，最大 10000"},
+                },
+                "required": ["sql"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "plan_analysis",
+            "description": (
+                "基于最近一次 db_execute_sql 的结果制定可视化计划（chart_plan/table_plan）。"
+                "请在拿到查询数据后调用；未查询时先调用 db_execute_sql。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "分析需求"},
+                    "domain": {"type": "string"},
+                    "logic": {"type": "string"},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "execute_analysis",
+            "description": (
+                "按 plan_analysis 返回的计划渲染图表/表格/撰写洞察。"
+                "必须在 plan_analysis 之后调用。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "chart_plan": {"type": "object"},
+                    "table_plan": {"type": "object"},
+                    "domain": {"type": "string"},
+                    "logic": {"type": "string"},
+                },
+                "required": ["query", "chart_plan", "table_plan"],
+            },
+        },
+    },
+]
+
+# 深度模式下的数据仓库工具集（额外允许 run_code 对查询结果做复杂计算）
+TOOLS_DB_DEEP: List[Dict] = TOOLS_DB + [t for t in TOOLS if t["function"]["name"] == "run_code"]
+
 # ─────────────────────────────────────────────────────────────────────────────
 # OpsMindAgent
 # ─────────────────────────────────────────────────────────────────────────────
@@ -265,7 +393,8 @@ class OpsMindAgent:
         self._analysis_memory_snapshot: Optional[Dict[str, Any]] = None
         # Shadow 模式：记录沙箱并行执行结果，不影响用户侧返回值
         self._last_sandbox_shadow_result: Optional[Dict[str, Any]] = None
-        self._last_sandbox_shadow_result: Optional[Dict[str, Any]] = None
+        # 数据仓库模式：最近一次 db_execute_sql 的导出元数据（供前端显示预览/下载）
+        self._last_db_query_export: Optional[Dict[str, Any]] = None
 
         logger.info("OpsMindAgent 初始化完成")
 
@@ -525,6 +654,8 @@ class OpsMindAgent:
         self._last_analysis_result = None
         self._analysis_memory_snapshot = None
         self._last_sandbox_shadow_result = None
+        self._last_db_query_export = None
+        self._session_attached_db_file: Optional[str] = None
         started_at = monotonic()
 
         plan_role = ModelRole.PLAN if deep_thinking else ModelRole.FAST_PLAN
@@ -839,7 +970,7 @@ class OpsMindAgent:
             )
 
             llm_messages = self._prepare_messages_for_llm(messages)
-            _tools = TOOLS_FAST if plan_role == ModelRole.FAST_PLAN else TOOLS
+            _tools = self._select_tools(session_metadata, plan_role)
             response = self._get_client().chat.completions.create(
                 model=get_model(plan_role),
                 messages=llm_messages,
@@ -1056,12 +1187,20 @@ class OpsMindAgent:
 
             if failed_tool_reflections:
                 reflection_text = "\n".join(f"- {item}" for item in failed_tool_reflections)
+                sql_retry_hint = ""
+                if any(item.startswith("db_execute_sql:") for item in failed_tool_reflections):
+                    sql_retry_hint = (
+                        "\n注意：db_execute_sql 失败通常是 SQL 文本错误（列名拼写、子查询字段引用、UNION/JOIN 结构等），"
+                        "请基于 error 信息生成【修正后的新 SQL】再次调用 db_execute_sql；"
+                        "修正后的 SQL 文本与原 SQL 不同，不会被判定为重复调用。"
+                    )
                 messages.append({
                     "role": "system",
                     "content": (
                         "系统提示：上一轮工具调用失败，请先反思失败原因再决定下一步。\n"
                         f"{reflection_text}\n"
                         "优先修正参数、补齐缺失信息、改用其他工具，或直接基于已有结果回答；不要重复调用相同参数。"
+                        f"{sql_retry_hint}"
                     )
                 })
 
@@ -1183,6 +1322,10 @@ class OpsMindAgent:
 
         file_path 是会话级默认文件，工具参数中的 file_path 优先
         """
+        # DB 模式下 db_execute_sql 会挂载 parquet 为会话文件，
+        # 后续 plan/execute/run_code 在同一轮 ReAct 内也需能读到该 fallback
+        db_exported_fp = getattr(self, "_session_attached_db_file", None)
+
         try:
             if name == "query_knowledge_base":
                 return self._handle_query_knowledge_base(
@@ -1191,13 +1334,13 @@ class OpsMindAgent:
                 )
 
             elif name == "get_data_info":
-                fp = args.get("file_path") or file_path
+                fp = args.get("file_path") or file_path or db_exported_fp
                 if not fp:
                     return json.dumps({"error": "未提供文件路径，请先上传数据文件"}, ensure_ascii=False)
                 return self._handle_get_data_info(fp)
 
             elif name == "plan_analysis":
-                fp = args.get("file_path") or file_path
+                fp = args.get("file_path") or file_path or db_exported_fp
                 if not fp:
                     return json.dumps({"error": "未提供文件路径，请先上传数据文件"}, ensure_ascii=False)
                 return self._handle_plan_analysis(
@@ -1210,7 +1353,7 @@ class OpsMindAgent:
                 )
 
             elif name == "execute_analysis":
-                fp = args.get("file_path") or file_path
+                fp = args.get("file_path") or file_path or db_exported_fp
                 if not fp:
                     return json.dumps({"error": "未提供文件路径，请先上传数据文件"}, ensure_ascii=False)
                 if not args.get("chart_plan") or not args.get("table_plan"):
@@ -1230,7 +1373,7 @@ class OpsMindAgent:
                 )
 
             elif name == "run_code":
-                fp = args.get("file_path") or file_path
+                fp = args.get("file_path") or file_path or db_exported_fp
                 if not fp:
                     return json.dumps({"error": "未提供文件路径，请先上传数据文件"}, ensure_ascii=False)
                 if not args.get("code", "").strip():
@@ -1242,6 +1385,32 @@ class OpsMindAgent:
                     session_id=session_id,
                     progress_callback=progress_callback,
                     agent_trace=agent_trace,
+                )
+
+            # ── 数据仓库模式工具 ───────────────────────────────────────────────
+            elif name == "db_list_tables":
+                return self._handle_db_list_tables(session_metadata)
+
+            elif name == "db_describe_table":
+                return self._handle_db_describe_table(
+                    table=args.get("table", ""),
+                    session_metadata=session_metadata,
+                )
+
+            elif name == "db_sample_table":
+                return self._handle_db_sample_table(
+                    table=args.get("table", ""),
+                    limit=int(args.get("limit") or 10),
+                    session_metadata=session_metadata,
+                )
+
+            elif name == "db_execute_sql":
+                return self._handle_db_execute_sql(
+                    sql=args.get("sql", ""),
+                    purpose=args.get("purpose", ""),
+                    limit=args.get("limit"),
+                    session_id=session_id,
+                    session_metadata=session_metadata,
                 )
 
             else:
@@ -1635,7 +1804,39 @@ class OpsMindAgent:
             "plan_analysis": "正在规划分析步骤...",
             "execute_analysis": "正在生成图表、表格与洞察...",
             "run_code": "正在沙箱中执行分析代码...",
+            "db_list_tables": "正在列出数据库表...",
+            "db_describe_table": "正在读取表结构...",
+            "db_sample_table": "正在采样表数据...",
+            "db_execute_sql": "正在执行 SQL 查询...",
         }.get(tool_name, f"正在执行 {tool_name} ...")
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # 工具集选择（file / db × fast / deep）
+    # ─────────────────────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _session_mode_from_metadata(session_metadata: Optional[Dict[str, Any]]) -> str:
+        """从 session_metadata 中提取数据库模式，默认 file。"""
+        if not isinstance(session_metadata, dict):
+            return "file"
+        explicit = str(session_metadata.get("session_mode") or "").lower().strip()
+        if explicit in {"file", "db"}:
+            return explicit
+        db_config = session_metadata.get("db_config") or {}
+        if isinstance(db_config, dict) and db_config.get("dialect"):
+            return "db"
+        return "file"
+
+    def _select_tools(
+        self,
+        session_metadata: Optional[Dict[str, Any]],
+        plan_role: ModelRole,
+    ) -> List[Dict]:
+        """根据会话模式和角色选出 LLM 可见的工具集合。"""
+        mode = self._session_mode_from_metadata(session_metadata)
+        if mode == "db":
+            return TOOLS_DB_DEEP if plan_role == ModelRole.PLAN else TOOLS_DB
+        return TOOLS if plan_role == ModelRole.PLAN else TOOLS_FAST
 
     def _emit_final_answer_events(
         self,
@@ -2198,6 +2399,238 @@ tr:hover{{background:#eff6ff}}
 <tbody>{rows_html}</tbody></table>
 </body></html>"""
 
+    # ─────────────────────────────────────────────────────────────────────────
+    # 数据仓库模式工具处理器
+    # ─────────────────────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _db_config_from_metadata(
+        session_metadata: Optional[Dict[str, Any]],
+    ) -> Optional[Dict[str, Any]]:
+        if not isinstance(session_metadata, dict):
+            return None
+        cfg = session_metadata.get("db_config")
+        if isinstance(cfg, dict) and cfg.get("dialect"):
+            return cfg
+        return None
+
+    def _resolve_db_connector(self, session_metadata: Optional[Dict[str, Any]]):
+        """从 session_metadata 里取 db_config 并返回 DBConnector。未配置时 raise。"""
+        cfg = self._db_config_from_metadata(session_metadata)
+        if not cfg:
+            raise RuntimeError("会话未绑定数据库连接，请先通过前端配置连接")
+        from src.services.db_engine import get_or_create_connector  # lazy import
+        return get_or_create_connector(cfg)
+
+    def _handle_db_list_tables(
+        self,
+        session_metadata: Optional[Dict[str, Any]],
+    ) -> str:
+        try:
+            connector = self._resolve_db_connector(session_metadata)
+            tables = connector.list_tables()
+        except Exception as exc:  # noqa: BLE001
+            return json.dumps({"success": False, "error": str(exc)}, ensure_ascii=False)
+        return json.dumps(
+            {
+                "success": True,
+                "dialect": connector.dialect,
+                "database": connector.config.get("database") or connector.config.get("file"),
+                "table_count": len(tables),
+                "tables": tables[:200],
+                "truncated": len(tables) > 200,
+            },
+            ensure_ascii=False,
+        )
+
+    def _handle_db_describe_table(
+        self,
+        table: str,
+        session_metadata: Optional[Dict[str, Any]],
+    ) -> str:
+        if not table:
+            return json.dumps({"success": False, "error": "table 参数不能为空"}, ensure_ascii=False)
+        try:
+            connector = self._resolve_db_connector(session_metadata)
+            desc = connector.describe_table(table)
+        except Exception as exc:  # noqa: BLE001
+            return json.dumps({"success": False, "error": str(exc)}, ensure_ascii=False)
+        desc["success"] = True
+        return json.dumps(desc, ensure_ascii=False, default=str)
+
+    def _handle_db_sample_table(
+        self,
+        table: str,
+        limit: int,
+        session_metadata: Optional[Dict[str, Any]],
+    ) -> str:
+        if not table:
+            return json.dumps({"success": False, "error": "table 参数不能为空"}, ensure_ascii=False)
+        limit = max(1, min(int(limit or 10), 100))
+        try:
+            connector = self._resolve_db_connector(session_metadata)
+            result = connector.sample_table(table, limit=limit)
+        except Exception as exc:  # noqa: BLE001
+            return json.dumps({"success": False, "error": str(exc)}, ensure_ascii=False)
+        if not result.success:
+            return json.dumps({"success": False, "error": result.error}, ensure_ascii=False)
+        return json.dumps(
+            {
+                "success": True,
+                "table": table,
+                "columns": result.columns,
+                "row_count": result.row_count,
+                "sample_rows": result.rows,
+            },
+            ensure_ascii=False,
+            default=str,
+        )
+
+    def _handle_db_execute_sql(
+        self,
+        sql: str,
+        purpose: str,
+        limit: Optional[int],
+        session_id: Optional[str],
+        session_metadata: Optional[Dict[str, Any]],
+    ) -> str:
+        """执行只读 SQL，自动落盘 parquet 并挂载为会话数据文件。"""
+        from src.services.db_engine import RequestGuard  # lazy import
+        import uuid as _uuid
+
+        if not sql or not sql.strip():
+            return json.dumps({"success": False, "error": "sql 参数不能为空"}, ensure_ascii=False)
+
+        guard = RequestGuard()
+        guard_decision = guard.inspect(purpose or "") if purpose else None
+        if guard_decision and not guard_decision.allow:
+            return json.dumps(
+                {
+                    "success": False,
+                    "error": f"RequestGuard 拦截: {', '.join(guard_decision.reasons)}",
+                    "risk_level": guard_decision.risk_level,
+                },
+                ensure_ascii=False,
+            )
+
+        try:
+            connector = self._resolve_db_connector(session_metadata)
+        except Exception as exc:  # noqa: BLE001
+            return json.dumps({"success": False, "error": str(exc)}, ensure_ascii=False)
+
+        result = connector.execute_sql(sql, limit=limit)
+
+        # 构造 available_tables / available_columns 供 agent 反思修复
+        available_tables: List[str] = []
+        available_columns: List[str] = []
+        try:
+            available_tables = connector.list_tables()[:100]
+        except Exception:  # noqa: BLE001
+            pass
+
+        if not result.success:
+            # 为 agent 下一轮决策补充 schema 提示 & 可重试信号
+            payload = {
+                "success": False,
+                "error": result.error or "SQL 执行失败",
+                "attempted_sql": sql,
+                "retryable": True,
+                "retry_hint": (
+                    "SQL 执行失败，请根据 error 定位原因（列名/表名拼写、子查询字段引用、UNION/JOIN 结构等），"
+                    "生成修正后的新 SQL 再次调用 db_execute_sql。"
+                    "修正后的 SQL 文本与原 SQL 不同，不会被视为重复调用。"
+                ),
+                "available_tables": available_tables,
+                "validation": {
+                    "issues": result.validation.issues if result.validation else [],
+                    "warnings": result.validation.warnings if result.validation else [],
+                    "risk_level": result.validation.risk_level if result.validation else "high",
+                } if result.validation else None,
+            }
+            return json.dumps(payload, ensure_ascii=False)
+
+        # ── 保存 DataFrame 到 parquet/csv，挂载为会话数据文件 ──────────────
+        df = result.dataframe
+        export_dir = Path(self.charts_path).parent / "db_queries"
+        export_dir.mkdir(parents=True, exist_ok=True)
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        short_uid = _uuid.uuid4().hex[:6]
+        export_stem = f"query_{session_id or 'session'}_{ts}_{short_uid}"
+        parquet_path = export_dir / f"{export_stem}.parquet"
+        csv_path = export_dir / f"{export_stem}.csv"
+
+        try:
+            if df is not None and not df.empty:
+                try:
+                    df.to_parquet(parquet_path, index=False)
+                except Exception:  # noqa: BLE001
+                    df.to_csv(csv_path, index=False)
+            else:
+                # 空结果仍写一份 csv，占位
+                (df if df is not None else __import__("pandas").DataFrame(columns=result.columns)).to_csv(
+                    csv_path, index=False
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[Agent] db_execute_sql 导出文件失败: %s", exc, exc_info=True)
+
+        mounted_path: Optional[str] = None
+        for candidate in (parquet_path, csv_path):
+            if candidate.exists():
+                mounted_path = str(candidate)
+                break
+
+        # 挂载给会话（后续 plan/execute/run_code 使用此文件作为 df）
+        if mounted_path and self.attach_data_file and session_id:
+            try:
+                sig = inspect.signature(self.attach_data_file)
+                kwargs: Dict[str, Any] = {}
+                if "session_id" in sig.parameters:
+                    kwargs["session_id"] = session_id
+                if "user_id" in sig.parameters and isinstance(session_metadata, dict):
+                    uid = session_metadata.get("__user_id")
+                    if uid:
+                        kwargs["user_id"] = uid
+                self.attach_data_file(mounted_path, **kwargs)
+                self._session_attached_db_file = mounted_path
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[Agent] attach_data_file 失败: %s", exc, exc_info=True)
+
+        preview_rows = result.rows[:50]
+        self._last_db_query_export = {
+            "mode": "exported" if mounted_path else "inline",
+            "filename": Path(mounted_path).name if mounted_path else None,
+            "file_path": mounted_path,
+            "total_rows": result.row_count,
+            "columns": result.columns,
+            "preview_rows": preview_rows,
+            "truncated": result.truncated,
+            "elapsed_ms": result.elapsed_ms,
+            "sql": result.validation.normalized_sql if result.validation else sql,
+            "risk_level": result.validation.risk_level if result.validation else "low",
+            "warnings": result.validation.warnings if result.validation else [],
+            "message": (
+                f"已查询 {result.row_count} 行并导出为 {Path(mounted_path).name}"
+                if mounted_path else f"查询返回 {result.row_count} 行"
+            ),
+        }
+
+        return json.dumps(
+            {
+                "success": True,
+                "row_count": result.row_count,
+                "columns": result.columns,
+                "preview_rows": preview_rows,
+                "truncated": result.truncated,
+                "elapsed_ms": result.elapsed_ms,
+                "normalized_sql": result.validation.normalized_sql if result.validation else sql,
+                "file_path": mounted_path,
+                "warnings": result.validation.warnings if result.validation else [],
+                "message": self._last_db_query_export["message"],
+            },
+            ensure_ascii=False,
+            default=str,
+        )
+
     def _build_system_prompt(
         self,
         file_path: Optional[str],
@@ -2207,6 +2640,7 @@ tr:hover{{background:#eff6ff}}
         """构建 System Prompt"""
         has_file = bool(file_path and os.path.exists(file_path))
         is_deep = (plan_role == ModelRole.PLAN)
+        session_mode = self._session_mode_from_metadata(session_metadata)
 
         # ── 基础身份 ──────────────────────────────────────────────────────────
         base = (
@@ -2214,6 +2648,48 @@ tr:hover{{background:#eff6ff}}
             "你集合了数据分析师、BI 工程师和业务顾问的综合能力，能够为用户提供\n"
             "从数据处理、可视化设计到业务洞察的全链路支持。\n\n"
         )
+
+        # ── 数据仓库模式 ─────────────────────────────────────────────────────
+        if session_mode == "db":
+            db_cfg = self._db_config_from_metadata(session_metadata) or {}
+            conn_hint = (
+                f"已连接数据库：dialect={db_cfg.get('dialect')}, "
+                f"database={db_cfg.get('database') or db_cfg.get('file') or ''}"
+            )
+            deep_extra = ""
+            if is_deep:
+                deep_extra = (
+                    "- run_code：已拿到查询结果后，可用于在沙箱中做进阶计算（yoy/rfm/cohort 等）\n"
+                )
+            return (
+                base
+                + "【当前模式：数据仓库 / NL2SQL】\n"
+                + f"{conn_hint}\n\n"
+                + "你的职责：理解用户业务问题 → 查看 schema → 写只读 SQL → 执行 → 可视化/洞察。\n"
+                + "严格准则：\n"
+                + "- 只能产出单条 SELECT 或 WITH。DML/DDL 会被拦截并判定为越权。\n"
+                + "- 一定要先用 db_list_tables / db_describe_table 确认真实列名，再写 SQL；\n"
+                + "  严禁凭记忆猜测字段；列名错误时优先重新查看 schema 而非反复试错。\n"
+                + "- 敏感字段（手机号/身份证/邮箱等）默认不要拉明细，用聚合/掩码替代。\n"
+                + "- 每条 SQL 都要加 LIMIT（不超过 10000）；未加时系统会自动注入 LIMIT 1000。\n"
+                + "- JOIN 超过 3 表需在回答中说明必要性；避免 CROSS JOIN 与 SELECT *。\n"
+                + "- SQL 错误时：先读 error 文本，找 available_tables / available_columns，然后修正后重试；\n"
+                + "  同一错误不重复提交相同 SQL。\n\n"
+                + "你拥有以下工具：\n"
+                + "1. db_list_tables：列出可访问表\n"
+                + "2. db_describe_table：查看表结构 + 3 行样例（写 SQL 前必读）\n"
+                + "3. db_sample_table：采样一张表（LIMIT ≤ 100）\n"
+                + "4. db_execute_sql：执行只读 SELECT；结果自动落盘为 parquet 并挂载为会话数据文件\n"
+                + "5. plan_analysis：基于最近一次查询结果制定图表/表格计划\n"
+                + "6. execute_analysis：按 plan_analysis 结果生成图表与洞察\n"
+                + "7. query_knowledge_base：企业知识库问答\n"
+                + deep_extra
+                + "\n工作流典型路径：\n"
+                + "  用户提问 → db_list_tables（如陌生库）→ db_describe_table(s) → 编写 SQL →\n"
+                + "  db_execute_sql → plan_analysis → execute_analysis → 结合数据事实给出洞察。\n\n"
+                + "输出要求：回答里必须体现 (1) 所用 SQL（或其要点）(2) 行数与 LIMIT 说明\n"
+                + "(3) 关键数字用 Markdown 表格或小结列出，(4) 图表/表格由工具产出，你只做业务解释。\n"
+            )
 
         if not has_file:
             # ── 无文件模式：通用智能助手 ─────────────────────────────────────
@@ -2508,6 +2984,9 @@ tr:hover{{background:#eff6ff}}
 
         if self._last_sandbox_shadow_result is not None:
             base["sandbox_shadow"] = dict(self._last_sandbox_shadow_result)
+
+        if self._last_db_query_export is not None:
+            base["db_query_export"] = dict(self._last_db_query_export)
 
         return base
 

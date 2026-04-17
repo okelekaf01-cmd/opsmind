@@ -192,6 +192,7 @@ export interface Message {
   isStreaming?: boolean                     // 流式进行中标记
   error?:      boolean                      // 断线/失败态
   metadata?:   Record<string, unknown>
+  dbQueryExport?: DBQueryExport
 }
 
 // ── API 响应 ─────────────────────────────────────────────────
@@ -283,4 +284,80 @@ export interface SystemStatus {
   session_title:  string | null
   message_count:  number
   timestamp:      string
+}
+
+// ── 数据仓库（DB）模式 ──────────────────────────────────────────
+
+export type DBDialect = 'mysql' | 'sqlite' | 'postgresql' | 'duckdb'
+export type SessionMode = 'file' | 'db'
+
+export interface DBConnectionConfig {
+  dialect:       DBDialect
+  host?:         string
+  port?:         number
+  user?:         string
+  password?:     string
+  database?:     string
+  file?:         string
+  params?:       Record<string, string>
+  display_name?: string
+}
+
+export interface DBConnectionInfo {
+  connected:     boolean
+  display_name?: string | null
+  dialect?:      DBDialect | null
+  database?:     string | null
+  host?:         string | null
+  port?:         number | null
+  user?:         string | null
+  file?:         string | null
+  password_set?: boolean
+  table_count?:  number | null
+}
+
+export interface DBConnectionTestResponse {
+  success:      boolean
+  dialect?:     DBDialect | null
+  elapsed_ms?:  number | null
+  tables?:      string[] | null
+  error?:       string | null
+}
+
+export interface DBSchemaColumn {
+  name:        string
+  type:        string
+  nullable:    boolean
+  is_primary:  boolean
+  comment?:    string
+}
+
+export interface DBSchemaTable {
+  table:        string
+  columns:      DBSchemaColumn[]
+  primary_keys: string[]
+  sample_rows:  Record<string, unknown>[]
+}
+
+export interface DBSchemaResponse {
+  dialect?:     string | null
+  database?:    string | null
+  table_count:  number
+  table_names:  string[]
+  tables:       DBSchemaTable[]
+}
+
+export interface DBQueryExport {
+  mode?:        string
+  filename?:    string
+  file_path?:   string
+  total_rows?:  number
+  columns?:     string[]
+  preview_rows?: Record<string, unknown>[]
+  truncated?:   boolean
+  elapsed_ms?:  number
+  sql?:         string
+  risk_level?:  string
+  warnings?:    string[]
+  message?:     string
 }

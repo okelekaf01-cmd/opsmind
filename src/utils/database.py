@@ -142,6 +142,9 @@ class ChatDatabase:
             self._ensure_column(cursor, "sessions", "metadata", "TEXT")
             self._ensure_column(cursor, "sessions", "is_active", "INTEGER DEFAULT 1")
             self._ensure_column(cursor, "sessions", "user_id", "TEXT")
+            # 数据库模式：file（默认，上传 Excel/CSV） / db（连接数据仓库）
+            self._ensure_column(cursor, "sessions", "session_mode", "TEXT DEFAULT 'file'")
+            self._ensure_column(cursor, "sessions", "db_config", "TEXT")
 
             self._ensure_column(cursor, "chat_messages", "session_id", "TEXT")
             self._ensure_column(cursor, "chat_messages", "intent", "TEXT")
@@ -335,6 +338,7 @@ class ChatDatabase:
         return self._create_default_session_internal(cursor, user_id=user_id)
 
     def _row_to_session(self, row: sqlite3.Row) -> Dict[str, Any]:
+        keys = set(row.keys())
         return {
             "session_id": row["session_id"],
             "title": row["title"],
@@ -345,6 +349,8 @@ class ChatDatabase:
             "metadata": _json_loads(row["metadata"], None),
             "is_active": bool(row["is_active"]),
             "user_id": row["user_id"],
+            "session_mode": (row["session_mode"] if "session_mode" in keys else None) or "file",
+            "db_config": _json_loads(row["db_config"], None) if "db_config" in keys else None,
         }
 
     def _row_to_user(self, row: sqlite3.Row) -> Dict[str, Any]:
@@ -673,11 +679,16 @@ class ChatDatabase:
         return [self._row_to_session(row) for row in rows]
 
     def update_session(self, session_id: str, user_id: Optional[str] = None, **kwargs: Any) -> bool:
-        allowed_fields = ["title", "file_path", "context_summary", "metadata", "user_id"]
+        allowed_fields = [
+            "title", "file_path", "context_summary", "metadata", "user_id",
+            "session_mode", "db_config",
+        ]
         updates: Dict[str, Any] = {}
         for key, value in kwargs.items():
             if key in allowed_fields:
                 if key == "metadata" and isinstance(value, dict):
+                    value = _json_dumps(value)
+                elif key == "db_config" and isinstance(value, dict):
                     value = _json_dumps(value)
                 updates[key] = value
 

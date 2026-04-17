@@ -3,6 +3,7 @@
 import { AnimatePresence, motion } from 'framer-motion'
 import { Activity, SlidersHorizontal } from 'lucide-react'
 import { SidebarChartSettings } from '@/components/sidebar/SidebarChartSettings'
+import { SidebarDBConnection } from '@/components/sidebar/SidebarDBConnection'
 import { SidebarSessionTools } from '@/components/sidebar/SidebarSessionTools'
 import { SidebarSystemStatus } from '@/components/sidebar/SidebarSystemStatus'
 
@@ -23,7 +24,7 @@ const PANEL_META: Array<{
     key: 'tools',
     label: '工具',
     icon: SlidersHorizontal,
-    description: '图表路径、对话管理等辅助操作',
+    description: '数据源、图表路径与对话管理',
   },
   {
     key: 'status',
@@ -173,6 +174,7 @@ export function WorkspaceToolbar({
                   {activePanel === 'tools' && (
                     <>
                       <SidebarSessionTools defaultOpen />
+                      <SidebarDBConnection defaultOpen />
                       <SidebarChartSettings defaultOpen />
                     </>
                   )}

@@ -193,6 +193,81 @@ class PreprocessFixResponse(BaseModel):
     params: Optional[Dict[str, Any]] = None
 
 
+# ── 数据库连接（数据仓库模式） ──────────────────────────────────────────────
+
+class DBConnectionConfig(BaseModel):
+    dialect: Literal["mysql", "sqlite", "postgresql", "duckdb"]
+    host: Optional[str] = None
+    port: Optional[int] = None
+    user: Optional[str] = None
+    password: Optional[str] = None
+    database: Optional[str] = None
+    file: Optional[str] = None   # sqlite/duckdb
+    params: Optional[Dict[str, str]] = None
+    display_name: Optional[str] = Field(default=None, max_length=80)
+
+
+class DBConnectionTestRequest(BaseModel):
+    config: DBConnectionConfig
+
+
+class DBConnectionTestResponse(BaseModel):
+    success: bool
+    dialect: Optional[str] = None
+    elapsed_ms: Optional[int] = None
+    tables: Optional[List[str]] = None
+    error: Optional[str] = None
+
+
+class DBConnectionSaveRequest(BaseModel):
+    config: DBConnectionConfig
+
+
+class DBConnectionInfo(BaseModel):
+    connected: bool
+    display_name: Optional[str] = None
+    dialect: Optional[str] = None
+    database: Optional[str] = None
+    host: Optional[str] = None
+    port: Optional[int] = None
+    user: Optional[str] = None
+    file: Optional[str] = None
+    password_set: bool = False
+    table_count: Optional[int] = None
+
+
+class DBSchemaColumn(BaseModel):
+    name: str
+    type: str
+    nullable: bool = True
+    is_primary: bool = False
+    comment: Optional[str] = ""
+
+
+class DBSchemaTable(BaseModel):
+    table: str
+    columns: List[DBSchemaColumn] = Field(default_factory=list)
+    primary_keys: List[str] = Field(default_factory=list)
+    sample_rows: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class DBSchemaResponse(BaseModel):
+    dialect: Optional[str] = None
+    database: Optional[str] = None
+    table_count: int = 0
+    table_names: List[str] = Field(default_factory=list)
+    tables: List[DBSchemaTable] = Field(default_factory=list)
+
+
+class SessionModeUpdateRequest(BaseModel):
+    mode: Literal["file", "db"]
+
+
+class SessionModeResponse(BaseModel):
+    success: bool
+    mode: Literal["file", "db"]
+
+
 class KnowledgeUploadResponse(BaseModel):
     success: bool
     filename: str

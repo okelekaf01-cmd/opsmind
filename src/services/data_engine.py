@@ -260,9 +260,13 @@ class DataAnalysisEngine:
             elif file_ext == '.csv':
                 df = pd.read_csv(file_path)
                 logger.info(f"成功加载 CSV 文件: {file_path}, 行数: {len(df)}, 列数: {len(df.columns)}")
-            
+
+            elif file_ext == '.parquet':
+                df = pd.read_parquet(file_path)
+                logger.info(f"成功加载 Parquet 文件: {file_path}, 行数: {len(df)}, 列数: {len(df.columns)}")
+
             else:
-                raise ValueError(f"不支持的文件格式: {file_ext}，仅支持 .xlsx, .xls, .csv")
+                raise ValueError(f"不支持的文件格式: {file_ext}，仅支持 .xlsx, .xls, .csv, .parquet")
             
             return df
         
