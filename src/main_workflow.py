@@ -28,7 +28,7 @@ from src.utils.auth import (
     validate_password_strength,
     verify_password,
 )
-from src.utils.email_sender import send_verification_email
+from src.utils.email_sender import send_verification_code
 from src.utils.chat_assets import (
     build_asset_timestamp,
     build_response_blocks_from_markdown,
@@ -123,6 +123,7 @@ class OpsMindCore:
         self.current_state = WorkflowState.IDLE
         self.current_intent: Optional[IntentType] = None
         self._last_intent_result: Optional[IntentResult] = None  # 最近一次三维分类结果（保留备用）
+        self._email_codes: Dict[str, tuple] = {}  # email -> (code, expire_timestamp)
         self._ensure_default_admin_user()
         self._load_persisted_admin_settings()
 
@@ -323,14 +324,38 @@ class OpsMindCore:
             raise ValueError("用户不存在")
         return True
 
+    def send_email_code(self, email: str) -> None:
+        import random
+        import time
+        normalized_email = normalize_email(email)
+        existing = self.context_manager.db.get_user_by_email(normalized_email)
+        if existing is not None and bool(existing.get("is_active")):
+            raise ValueError("邮箱已被注册")
+        code = f"{random.randint(0, 999999):06d}"
+        self._email_codes[normalized_email] = (code, time.time() + 300)
+        try:
+            send_verification_code(normalized_email, code)
+        except Exception as exc:
+            raise ValueError(f"验证码发送失败，请稍后重试：{exc}") from exc
+
     def register_user(
         self,
         email: str,
         password: str,
         display_name: Optional[str] = None,
+        code: str = "",
     ) -> Dict[str, Any]:
-        import uuid as _uuid
+        import time
         normalized_email = normalize_email(email)
+        entry = self._email_codes.get(normalized_email)
+        if not entry:
+            raise ValueError("请先获取验证码")
+        stored_code, expire_at = entry
+        if time.time() > expire_at:
+            self._email_codes.pop(normalized_email, None)
+            raise ValueError("验证码已过期，请重新获取")
+        if code != stored_code:
+            raise ValueError("验证码错误")
         normalized_password = validate_password_strength(password)
         normalized_display_name = self._normalize_display_name(
             display_name,
@@ -341,28 +366,25 @@ class OpsMindCore:
         if existing is not None and bool(existing.get("is_active")):
             raise ValueError("邮箱已被注册")
 
-        token = str(_uuid.uuid4())
-
         if existing is not None:
-            # 账号未激活（上次邮件可能未收到）：重新生成 token 并重发
-            self.context_manager.db.update_user(existing["id"], email_verify_token=token)
-            user = existing
+            self.context_manager.db.update_user(
+                existing["id"],
+                password_hash=hash_password(normalized_password),
+                display_name=normalized_display_name,
+                is_active=True,
+            )
+            user = self.context_manager.db.get_user(existing["id"])
         else:
             user = self.context_manager.db.create_user(
                 email=normalized_email,
                 password_hash=hash_password(normalized_password),
                 display_name=normalized_display_name,
-                is_active=False,
+                is_active=True,
                 is_admin=False,
             )
-            self.context_manager.db.update_user(user["id"], email_verify_token=token)
 
-        try:
-            send_verification_email(normalized_email, token)
-        except Exception as exc:
-            raise ValueError(f"验证邮件发送失败，请稍后重试：{exc}") from exc
-
-        return {"pending_verification": True, "email": normalized_email}
+        self._email_codes.pop(normalized_email, None)
+        return self._issue_auth_payload(user)
 
     def verify_email(self, token: str) -> Dict[str, Any]:
         user = self.context_manager.db.get_user_by_verify_token(token)

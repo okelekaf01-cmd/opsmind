@@ -29,11 +29,7 @@ from src.utils.model_config import ModelRole, get_model, get_timeout
 from .chart_recommender import ChartRecommender
 from .interactive_charts import InteractiveChartGenerator
 from .data_preprocessor import DataPreprocessor
-from src.utils.chat_assets import (
-    build_response_blocks_from_markdown,
-    parse_response_blocks,
-    strip_response_ref_markers,
-)
+from src.utils.chat_assets import strip_response_ref_markers
 
 # 加载环境变量
 load_dotenv()
@@ -44,6 +40,66 @@ logger = logging.getLogger(__name__)
 # 设置中文字体支持
 plt.rcParams['font.sans-serif'] = ['SimHei', 'DejaVu Sans']
 plt.rcParams['axes.unicode_minus'] = False
+
+
+# ── 图表类型 → 段落匹配关键词（后端组装 response_blocks 使用）────────────────
+_CHART_MATCH_KEYWORDS: Dict[str, List[str]] = {
+    # 对比 / 分布
+    "bar":                 ["对比", "比较", "排名", "数量", "最多", "最少", "差异", "多少"],
+    "grouped_bar":         ["分组", "多维", "分类对比", "多个"],
+    "stacked_bar":         ["堆叠", "构成", "总计", "累加", "比例"],
+    "mirror_bar":          ["正负", "左右对比", "双向"],
+    "polar_bar":           ["极坐标", "环形对比"],
+    "percent_stacked_bar": ["百分比", "构成比例", "堆叠占比"],
+    # 趋势 / 时间
+    "line":                ["趋势", "时间", "变化", "增长", "下降", "走势", "月份", "年度", "季度", "波动", "随时间"],
+    "area":                ["趋势", "面积", "累计", "时间序列"],
+    "stacked_area":        ["累计趋势", "叠加变化"],
+    "step":                ["阶梯", "步进", "离散变化"],
+    "candlestick":         ["K线", "开盘", "收盘", "股价", "金融"],
+    # 构成 / 结构
+    "pie":                 ["占比", "构成", "比例", "份额", "百分比", "百分"],
+    "treemap":             ["构成", "层级", "树形", "面积", "嵌套", "结构"],
+    "sunburst":            ["层级", "放射", "多层", "多级占比"],
+    "waterfall":           ["增减", "瀑布", "累积变化", "贡献", "净增"],
+    "funnel":              ["漏斗", "转化", "流失", "环节", "阶段"],
+    "sankey":              ["流向", "流量", "来源", "去向", "路径"],
+    "waffle":              ["格子", "网格比例"],
+    # 分布
+    "histogram":           ["分布", "频率", "集中", "分散", "区间", "频次"],
+    "boxplot":             ["四分位", "中位数", "异常值", "离散", "偏差"],
+    "violin":              ["分布形态", "密度", "对称"],
+    "hexbin":              ["密度", "热点", "二维分布"],
+    # 相关
+    "scatter":             ["相关", "关系", "散点", "正相关", "负相关"],
+    "bubble":              ["三维", "气泡", "规模", "多变量"],
+    "radar":               ["雷达", "多维评估", "综合评分", "多指标"],
+    "correlation_heatmap": ["相关系数", "相关矩阵", "相关性"],
+    # 地理
+    "choropleth":          ["地图", "省份", "地区", "地理", "空间", "区域"],
+    # 质量 / 流程
+    "pareto":              ["帕累托", "主因", "80", "20"],
+    "control_chart":       ["控制图", "质量", "SPC", "UCL", "LCL", "管控"],
+    "qqplot":              ["正态", "分布检验"],
+    "gantt":               ["甘特", "进度", "项目", "时间线", "计划"],
+    # KPI
+    "kpi_card":            ["KPI", "关键指标", "核心数字", "达成"],
+    "gauge":               ["仪表", "完成率", "达标", "进度"],
+    "bullet":              ["目标对比", "基准"],
+    # 人口
+    "population_pyramid":  ["人口", "年龄段", "性别", "金字塔"],
+}
+
+_TABLE_MATCH_KEYWORDS: Dict[str, List[str]] = {
+    "basic_stats":  ["统计", "均值", "方差", "最大", "最小", "平均", "基本信息"],
+    "crosstab":     ["交叉", "两个维度", "行列", "分组统计"],
+    "pivot":        ["透视", "汇总", "多维"],
+    "groupby":      ["分组", "汇总", "聚合", "分类统计"],
+    "sorted":       ["排名", "排序", "最高", "最低", "前", "Top"],
+    "correlation":  ["相关性", "相关系数", "关联"],
+    "comparison":   ["对比", "比较", "差异"],
+    "trend":        ["趋势", "时间", "变化", "增减"],
+}
 
 
 class DataAnalysisEngine:
@@ -3032,7 +3088,10 @@ class DataAnalysisEngine:
                                   column_mappings: Optional[Dict[str, Any]] = None,
                                   render_errors: Optional[List[str]] = None,
                                   table_dfs: Optional[Dict[str, Any]] = None,
-                                  business_context: Optional[str] = None) -> str:
+                                  business_context: Optional[str] = None,
+                                  interactive_charts: Optional[Dict[str, Any]] = None,
+                                  table_col_mappings: Optional[Dict[str, Any]] = None,
+                                  sandbox_charts: Optional[List[Dict[str, str]]] = None) -> Optional[str]:
         """
         根据生成的图表和表格，让 LLM 进行最终分析。
 
@@ -3170,14 +3229,10 @@ class DataAnalysisEngine:
 【基本统计】
 {data_summary['basic_stats']}
 
-请按如下结构输出：
+请按如下结构输出纯文字分析报告（不要插入任何占位标记，图表由系统自动关联）：
 
 ### 数据洞察
-基于表格真实数值给出 3-5 条有数字支撑的发现（如"华东区销售额 320 万，占全国 38%"）
-
-在每条洞察后面，**必须**在独立一行插入对应图表或表格的引用标记（只能使用本次已生成的类型）：
-- 图表标记：[[chart_ref:图表类型]]
-- 表格标记：[[table_ref:表格类型]]
+基于表格真实数值给出 3-5 条有数字支撑的发现，每条洞察描述具体现象和数值（如"华东区销售额 320 万，占全国 38%"）
 
 ### 数据质量说明
 若做过清洗/异常值处理，简要说明对结论的影响（无异常则省略此节）
@@ -3185,7 +3240,7 @@ class DataAnalysisEngine:
 ### 建议
 1-3 条针对用户问题的业务建议
 
-注意：图表已生成，不要说"我无法创建图表"；数据已知，不要使用模糊表述如"较高""有所增加"；不要输出"图表自检"章节。
+注意：数据已知，不要使用"较高""有所增加"等模糊表述；不要输出"图表自检"章节；不要在文中插入任何 [[chart_ref:...]] 或 [[table_ref:...]] 标记。
 """
 
             response = self.client.chat.completions.create(
@@ -3210,6 +3265,84 @@ class DataAnalysisEngine:
         except Exception as e:
             logger.error(f"图表分析失败: {str(e)}")
             return None
+
+    # ── 报告式 response_blocks 组装 ──────────────────────────────────────────
+
+    def _split_prose_paragraphs(self, text: str) -> List[str]:
+        """将 LLM 生成的纯文字分析拆成原子段落，用于图表匹配。"""
+        import re as _re
+        if not text:
+            return []
+        paragraphs: List[str] = []
+        raw_chunks = [c.strip() for c in _re.split(r'\n\s*\n', text) if c.strip()]
+        for chunk in raw_chunks:
+            # 纯标题行（如 ### 数据洞察）单独保留
+            if _re.match(r'^#{1,3}\s+\S', chunk) and '\n' not in chunk:
+                paragraphs.append(chunk)
+                continue
+            # 有序列表（1. / 2.）拆成独立段落，便于逐条匹配图表
+            items = _re.split(r'\n(?=\d+[.、]\s)', chunk)
+            if len(items) > 1:
+                paragraphs.extend(item.strip() for item in items if item.strip())
+            else:
+                paragraphs.append(chunk)
+        return paragraphs
+
+    def _best_paragraph_index(self, paragraphs: List[str], keywords: List[str]) -> int:
+        """返回与关键词最匹配的段落下标；无匹配则返回最后一段。"""
+        best_idx = len(paragraphs) - 1
+        best_score = 0  # 初始值为 0，无匹配时保持 best_idx = last
+        for i, para in enumerate(paragraphs):
+            score = sum(1 for kw in keywords if kw in para)
+            if score > best_score:
+                best_score = score
+                best_idx = i
+        return best_idx
+
+    def _assemble_response_blocks(
+        self,
+        prose: str,
+        chart_types: List[str],
+        table_types: List[str],
+    ) -> List[Dict[str, Any]]:
+        """
+        后端确定性组装 response_blocks：LLM 只负责纯文字，图表/表格
+        由后端按段落语义自动插入，不依赖 LLM 在文本中放置标记。
+
+        chart_types / table_types 必须是实际成功生成的类型列表。
+        """
+        paragraphs = self._split_prose_paragraphs(prose)
+        if not paragraphs:
+            return []
+
+        # 每个图表/表格 → 最匹配的段落下标
+        chart_assign: Dict[str, int] = {
+            ct: self._best_paragraph_index(
+                paragraphs,
+                _CHART_MATCH_KEYWORDS.get(ct, [ct]),
+            )
+            for ct in chart_types
+        }
+        table_assign: Dict[str, int] = {
+            tt: self._best_paragraph_index(
+                paragraphs,
+                _TABLE_MATCH_KEYWORDS.get(tt, [tt]),
+            )
+            for tt in table_types
+        }
+
+        # 按段落顺序组装 blocks，每段后插入匹配到该段的图/表
+        blocks: List[Dict[str, Any]] = []
+        for i, para in enumerate(paragraphs):
+            blocks.append({"type": "paragraph", "content": para})
+            for ct in chart_types:
+                if chart_assign[ct] == i:
+                    blocks.append({"type": "chart_ref", "ref": ct})
+            for tt in table_types:
+                if table_assign[tt] == i:
+                    blocks.append({"type": "table_ref", "ref": tt})
+
+        return blocks
 
     def _generate_chart_suggestions(self, query: str, df: pd.DataFrame,
                                      chart_files: List[str], tables: List[str]) -> Dict[str, Any]:
@@ -3709,18 +3842,13 @@ class DataAnalysisEngine:
                 result_text = response.choices[0].message.content
 
             chart_suggestions = self._generate_chart_suggestions(query, df, chart_files, tables)
-            response_blocks = parse_response_blocks(
-                result_text or "",
-                available_chart_refs=list(chart_types),
-                available_table_refs=list(table_dfs.keys()),
-            )
-            if not any(block.get("type") in {"chart_ref", "table_ref"} for block in response_blocks):
-                response_blocks = build_response_blocks_from_markdown(
-                    result_text or "",
-                    chart_refs=list(chart_types),
-                    table_refs=list(table_dfs.keys()),
-                )
+            # 先清理 result_text（兼容旧 prompt 万一残留标记），再组装 blocks
             cleaned_result_text = strip_response_ref_markers(result_text or "")
+            response_blocks = self._assemble_response_blocks(
+                cleaned_result_text,
+                chart_types=list(interactive_charts.keys()),   # 只用实际成功的图表
+                table_types=list(table_dfs.keys()),
+            )
 
             logger.info(
                 f"[execute_analysis] 完成: charts={len(interactive_charts)}, "

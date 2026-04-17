@@ -128,16 +128,26 @@ export async function login(email: string, password: string): Promise<LoginRespo
   })
 }
 
+export async function sendEmailCode(email: string): Promise<void> {
+  await request('/api/auth/send-email-code', {
+    method: 'POST',
+    body: JSON.stringify({ email }),
+    skipAuth: true,
+  })
+}
+
 export async function register(
   email: string,
   password: string,
+  code: string,
   displayName?: string,
-): Promise<RegisterResponse> {
+): Promise<LoginResponse> {
   return request('/api/auth/register', {
     method: 'POST',
     body: JSON.stringify({
       email,
       password,
+      code,
       display_name: displayName,
     }),
     skipAuth: true,

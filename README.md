@@ -1,6 +1,6 @@
 # OpsMind
 
-本文档更新时间：2026-03-25。
+本文档更新时间：2026-04-15。
 
 本 README 只以当前代码为准。仓库里仍保留了不少历史方案、旧设计稿和已过期说明，阅读项目时请优先看这里，以及 `PROJECT_STRUCTURE.md`。
 
@@ -14,8 +14,9 @@ OpsMind 是一个面向企业运营场景的智能工作台，当前主线已经
 - 推理方式：意图识别 + 显式 mixed 编排 + ReAct Agent
 - 知识库：Chroma 本地向量库
 - 数据分析：Pandas + Plotly + Matplotlib
+- 代码沙箱：自研隔离执行环境，支持 Python 分析代码安全运行
 - 会话持久化：SQLite
-- 数据库接入：会话级 `MySQL / SQLite` 直连
+- 数据库接入：`db_engine.py` 服务层已完成，API 路由在 `archive/pre-v1.0-cuts` 分支待合并
 
 ## 当前状态
 
@@ -26,7 +27,7 @@ OpsMind 是一个面向企业运营场景的智能工作台，当前主线已经
 - 数据文件上传与预处理建议
 - 企业知识库文档上传、检索、删除
 - 混合问答与数据分析
-- 会话级数据库连接配置与只读查询
+- 自研代码沙箱（Docker 隔离，Python 安全执行，run_code 工具）
 - 图表、表格、结构化回答块回显
 
 同时也要明确几件事：
@@ -34,6 +35,7 @@ OpsMind 是一个面向企业运营场景的智能工作台，当前主线已经
 - 当前主线是 `FastAPI + Next.js`
 - `src/main.py` 和 `run.sh` 对应的 Streamlit 入口仍在，但更像遗留/兼容入口
 - 基础登录与导航结构已经接入，但权限细化、企业知识库管理深化、部署标准化都还没有完成
+- 数据库直连的 API 路由（`db_connections.py`）在 `archive/pre-v1.0-cuts` 分支，服务层 `db_engine.py` 已在 main，待合并打通
 
 ## 主线架构
 
@@ -41,14 +43,15 @@ OpsMind 是一个面向企业运营场景的智能工作台，当前主线已经
 
 - 根路由 `/` 会先校验登录态，再根据 `default_home` 跳转到 `/login`、`/chat`、`/data-sources`、`/knowledge` 或 `/settings`
 - 当前已经具备统一侧边导航和多页面壳层，聊天工作台仍然是核心使用场景
-- 已实现会话列表、流式消息、上传数据、知识库管理、工具与状态面板、数据库连接、设置页、报告导出
+- 已实现会话列表、流式消息、上传数据、知识库管理、工具与状态面板、设置页、报告导出
 
 ### 后端
 
 - API 入口：`src/api/main.py`
 - 核心编排：`src/main_workflow.py`
 - 意图路由：`src/router.py`
-- Agent：`src/agent.py`
+- Agent：`src/agent.py`（工具：知识库查询、数据分析规划/执行、沙箱代码运行）
+- 代码沙箱服务：`sandbox/`，独立进程，通过 HTTP 与主应用通信
 - 服务层按需懒加载，避免在纯聊天或纯知识库场景提前初始化重型分析依赖
 
 ### 工作流
@@ -93,14 +96,22 @@ OpsMind 是一个面向企业运营场景的智能工作台，当前主线已经
 - 支持文档列表、搜索、删除
 - 混合问题里可以把知识库规则摘要注入数据分析流程
 
-### 数据库接入
+### 代码沙箱
 
-- 支持会话级 `MySQL` 与 `SQLite` 连接
-- MySQL 密码加密存储
-- SQLite 路径受白名单限制
-- 支持测试连接、获取 schema、执行 SQL
-- 只允许单条只读 `SELECT`
-- 查询结果会自动导出并重新挂回当前会话，作为后续分析数据集
+- 自研隔离执行环境，独立部署为沙箱服务（`sandbox/`）
+- 通过 Docker 容器运行用户 Python 代码，网络隔离、只读文件系统
+- 预注入 `df`（当前数据 DataFrame）、`OUTPUT_DIR`、`declare_chart()`、`declare_table()`、`save_plotly()` 等工具
+- 沙箱输出通过共享挂载卷交还主应用
+- 支持三种 Provider：`local_docker`（本地 Docker）、`volcengine`（火山引擎云沙箱）、`mock`（测试用）
+- Agent 通过 `run_code` 工具调用沙箱，支持自定义计算、衍生指标、同比环比等标准分析流程覆盖不了的场景
+
+### 数据库接入（服务层已完成，API 路由待合并）
+
+- `src/services/db_engine.py` 已完整实现：会话级连接缓存、只读 SQL 校验、schema 获取、结果导出
+- 支持 `MySQL`（密码 Fernet 加密）与 `SQLite`（路径白名单限制）
+- 只允许单条 `SELECT`，自动注入 LIMIT 防止大查询
+- 查询结果自动导出为 xlsx，挂回当前会话供后续分析
+- API 路由与前端面板在 `archive/pre-v1.0-cuts` 分支，待合并
 
 ## API 概览
 
@@ -218,18 +229,18 @@ pytest tests/e2e/test_e2e.py -v --base-url http://localhost:3000 --browser chrom
 
 当前最明显的未完成部分是：
 
+- 数据库接入 API 路由与前端面板（在 `archive/pre-v1.0-cuts`，待合并）
 - 登录系统和鉴权基础设施
 - 正式菜单与多页面产品导航
-- 更完整的数据库接入产品化能力
 - 更完整的企业知识库管理能力
-- 部署标准化资产，例如 Docker、CI/CD、反向代理配置
+- 部署标准化资产，例如 Docker Compose、CI/CD、反向代理配置
 
 ## 接下来的真实优先级
 
 结合当前代码现状，下一阶段建议严格按这个顺序推进：
 
-1. 完善数据库接入
-2. 编写登录系统
+1. 从 archive 分支合并数据库接入 API 路由，打通完整链路
+2. 完善登录系统
 3. 设置正式菜单与导航结构
 4. 完善企业知识库模块
 5. 最后处理部署
@@ -242,12 +253,17 @@ pytest tests/e2e/test_e2e.py -v --base-url http://localhost:3000 --browser chrom
 - `src/main_workflow.py`
 - `src/router.py`
 - `src/agent.py`
+- `src/services/sandbox_runner.py`
+- `src/services/sandbox_provider_local_docker.py`
 - `src/services/db_engine.py`
 - `src/services/chroma_engine.py`
 - `src/services/kb_ingestor.py`
 - `src/services/data_engine.py`
 - `src/services/context_manager.py`
 - `src/utils/database.py`
+- `sandbox/sandbox_runner.py`（沙箱服务主逻辑）
+- `sandbox/service.Dockerfile`（沙箱服务镜像）
+- `sandbox/sandbox.Dockerfile`（代码执行容器镜像）
 - `frontend/app/chat/page.tsx`
 - `frontend/components/sidebar/Sidebar.tsx`
 - `frontend/components/chat/WorkspaceToolbar.tsx`

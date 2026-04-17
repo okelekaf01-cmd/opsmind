@@ -34,10 +34,19 @@ class LoginRequest(BaseModel):
     password: str = Field(min_length=1, max_length=128)
 
 
+class SendEmailCodeRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+
+
+class SendEmailCodeResponse(BaseModel):
+    success: bool
+
+
 class RegisterRequest(BaseModel):
     email: str = Field(min_length=3, max_length=254)
     password: str = Field(min_length=8, max_length=128)
     display_name: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    code: str = Field(min_length=6, max_length=6)
 
 
 class LoginResponse(BaseModel):

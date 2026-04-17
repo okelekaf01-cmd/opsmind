@@ -406,13 +406,20 @@ def normalize_response_blocks(
     )
 
 
+_INLINE_REF_PATTERN = re.compile(r"\[\[(chart_ref|table_ref):[^\]]+\]\]")
+
+
 def strip_response_ref_markers(content: str) -> str:
+    """清除文本中所有 chart_ref / table_ref 标记（整行 & 内联均处理）。"""
     lines: List[str] = []
     for line in str(content or "").splitlines():
         stripped = line.strip()
+        # 整行都是标记 → 整行丢弃
         if _CHART_REF_PATTERN.match(stripped) or _TABLE_REF_PATTERN.match(stripped):
             continue
-        lines.append(line)
+        # 内联标记 → 替换掉，保留行中其他文字
+        cleaned = _INLINE_REF_PATTERN.sub("", line).rstrip()
+        lines.append(cleaned)
     return "\n".join(lines).strip()
 
 

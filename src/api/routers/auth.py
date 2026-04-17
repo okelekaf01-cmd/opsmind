@@ -15,6 +15,8 @@ from src.api.schemas import (
     LogoutResponse,
     RegisterRequest,
     RegisterResponse,
+    SendEmailCodeRequest,
+    SendEmailCodeResponse,
     SuccessResponse,
     UpdateProfileRequest,
     UserListResponse,
@@ -26,7 +28,21 @@ from src.main_workflow import OpsMindCore
 router = APIRouter()
 
 
-@router.post("/auth/register", response_model=RegisterResponse, status_code=202)
+@router.post("/auth/send-email-code", response_model=SendEmailCodeResponse)
+def send_email_code(
+    body: SendEmailCodeRequest,
+    core: OpsMindCore = Depends(get_opsmind_core),
+):
+    try:
+        core.send_email_code(body.email)
+    except ValueError as exc:
+        detail = str(exc)
+        status_code = 409 if "已被注册" in detail else 400
+        raise HTTPException(status_code=status_code, detail=detail) from exc
+    return SendEmailCodeResponse(success=True)
+
+
+@router.post("/auth/register", response_model=LoginResponse, status_code=200)
 def register(
     body: RegisterRequest,
     core: OpsMindCore = Depends(get_opsmind_core),
@@ -36,12 +52,13 @@ def register(
             body.email,
             body.password,
             body.display_name,
+            body.code,
         )
     except ValueError as exc:
         detail = str(exc)
         status_code = 409 if "已被注册" in detail else 400
         raise HTTPException(status_code=status_code, detail=detail) from exc
-    return RegisterResponse(**payload)
+    return LoginResponse(**payload)
 
 
 @router.post("/auth/verify-email", response_model=LoginResponse)

@@ -64,3 +64,36 @@ def send_verification_email(to_email: str, token: str) -> None:
         smtp.sendmail(user, to_email, msg.as_string())
 
     logger.info("验证邮件已发送至 %s", to_email)
+
+
+def send_verification_code(to_email: str, code: str) -> None:
+    """发送6位数字验证码邮件"""
+    user, password = _smtp_credentials()
+
+    msg = MIMEMultipart("alternative")
+    msg["Subject"] = "OpsMind 注册验证码"
+    msg["From"] = user
+    msg["To"] = to_email
+
+    text = f"你的 OpsMind 注册验证码是：{code}\n\n验证码 5 分钟内有效，请勿泄露。"
+    html = f"""
+<div style="font-family:sans-serif;max-width:480px;margin:40px auto;padding:32px;
+            border:1px solid #e4e4e7;border-radius:16px;background:#fafafa">
+  <h2 style="margin:0 0 16px;font-size:20px;color:#18181b">OpsMind 注册验证码</h2>
+  <p style="margin:0 0 24px;color:#52525b;line-height:1.7">你的验证码为（5 分钟内有效）：</p>
+  <div style="display:inline-block;padding:16px 32px;border-radius:12px;
+              background:#18181b;color:#fff;font-size:32px;font-weight:800;
+              letter-spacing:8px">{code}</div>
+  <p style="margin:24px 0 0;font-size:13px;color:#71717a">如非本人操作，请忽略此邮件。</p>
+</div>
+"""
+    msg.attach(MIMEText(text, "plain", "utf-8"))
+    msg.attach(MIMEText(html, "html", "utf-8"))
+
+    with smtplib.SMTP(SMTP_HOST, SMTP_PORT) as smtp:
+        smtp.ehlo()
+        smtp.starttls()
+        smtp.login(user, password)
+        smtp.sendmail(user, to_email, msg.as_string())
+
+    logger.info("验证码邮件已发送至 %s", to_email)

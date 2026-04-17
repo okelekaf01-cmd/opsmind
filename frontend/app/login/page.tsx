@@ -1,13 +1,13 @@
 'use client'
 
-import { useEffect, useMemo, useState, type CSSProperties, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react'
 import { useRouter } from 'next/navigation'
 import { Eye, EyeOff, Sparkles, UserPlus } from 'lucide-react'
-import { getCurrentUser, getWorkbenchSettings, login, register } from '@/lib/api'
+import { getCurrentUser, getWorkbenchSettings, login, register, sendEmailCode } from '@/lib/api'
 import { Mail } from 'lucide-react'
 import { clearToken, getWorkbenchHomePath, isAuthenticated, sanitizeNextPath, setToken } from '@/lib/auth'
 
-type AuthMode = 'login' | 'register' | 'pending'
+type AuthMode = 'login' | 'register'
 
 function resolvePostAuthPath(nextPath: string | null, defaultHome?: string | null): string {
   return sanitizeNextPath(nextPath) || getWorkbenchHomePath(defaultHome)
@@ -22,14 +22,17 @@ export default function LoginPage() {
   const router = useRouter()
 
   const [mode, setMode] = useState<AuthMode>('login')
-  const [pendingEmail, setPendingEmail] = useState('')
   const [displayName, setDisplayName] = useState('')
   const [email, setEmail] = useState('')
+  const [code, setCode] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [sendingCode, setSendingCode] = useState(false)
+  const [countdown, setCountdown] = useState(0)
+  const countdownRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const [bootstrapping, setBootstrapping] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
@@ -71,16 +74,9 @@ export default function LoginPage() {
       register: {
         eyebrow: 'Create account',
         title: 'Start with an OpsMind account',
-        description: 'Register with email and password, then go straight into the workspace.',
+        description: 'Enter your email, get a verification code, then set your password.',
         action: 'Create account',
         switchText: 'Already have an account? Sign in',
-      },
-      pending: {
-        eyebrow: 'Verify your email',
-        title: 'Check your inbox',
-        description: 'We sent a verification link to your email address. Click it to activate your account.',
-        action: '',
-        switchText: 'Back to sign in',
       },
     }[mode]),
     [mode],
@@ -94,15 +90,41 @@ export default function LoginPage() {
   const canSubmit =
     !!email.trim() &&
     !!password &&
-    (mode === 'login' || !passwordsMismatch)
+    (mode === 'login' || (!passwordsMismatch && code.length === 6))
 
   const switchMode = (nextMode: AuthMode) => {
     setMode(nextMode)
     setError(null)
+    setCode('')
     setPassword('')
     setConfirmPassword('')
     setShowPassword(false)
     setShowConfirmPassword(false)
+    if (countdownRef.current) clearInterval(countdownRef.current)
+    setCountdown(0)
+  }
+
+  const handleSendCode = async () => {
+    if (!email.trim() || sendingCode || countdown > 0) return
+    setSendingCode(true)
+    setError(null)
+    try {
+      await sendEmailCode(email.trim())
+      setCountdown(60)
+      countdownRef.current = setInterval(() => {
+        setCountdown(prev => {
+          if (prev <= 1) {
+            clearInterval(countdownRef.current!)
+            return 0
+          }
+          return prev - 1
+        })
+      }, 1000)
+    } catch (err) {
+      setError(err instanceof Error ? normalizeErrorMessage(err.message) : '发送失败，请稍后重试')
+    } finally {
+      setSendingCode(false)
+    }
   }
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -116,12 +138,16 @@ export default function LoginPage() {
       }
 
       if (mode === 'register') {
-        const response = await register(email.trim(), password, displayName.trim() || undefined)
-        if (response.pending_verification) {
-          setPendingEmail(response.email)
-          setMode('pending')
-          return
-        }
+        const response = await register(email.trim(), password, code, displayName.trim() || undefined)
+        setToken(response.access_token)
+        const nextPath = readNextPath()
+        let destination = resolvePostAuthPath(nextPath, null)
+        try {
+          const settings = await getWorkbenchSettings()
+          destination = resolvePostAuthPath(nextPath, settings.default_home)
+        } catch { /* ignore */ }
+        router.replace(destination)
+        return
       }
 
       const response = await login(email.trim(), password)
@@ -158,43 +184,6 @@ export default function LoginPage() {
         }}
       >
         Checking session...
-      </div>
-    )
-  }
-
-  if (mode === 'pending') {
-    return (
-      <div className="login-shell">
-        <div className="login-glow login-glow-a" />
-        <div className="login-glow login-glow-b" />
-        <div className="login-card" style={{ textAlign: 'center', gap: '20px' }}>
-          <div style={{
-            width: '56px', height: '56px', borderRadius: '999px',
-            background: 'linear-gradient(135deg, rgba(216,160,92,0.22), rgba(168,106,45,0.18))',
-            display: 'grid', placeItems: 'center',
-            color: '#f7cc8f', margin: '0 auto',
-          }}>
-            <Mail size={24} />
-          </div>
-          <div>
-            <h2 style={{ margin: '0 0 10px', fontSize: '22px', letterSpacing: '-0.03em' }}>验证邮件已发送</h2>
-            <p style={{ margin: 0, color: 'rgba(255,255,255,0.62)', fontSize: '14px', lineHeight: 1.7 }}>
-              验证链接已发送至<br />
-              <span style={{ color: '#f7cc8f', fontWeight: 600 }}>{pendingEmail}</span>
-            </p>
-            <p style={{ margin: '12px 0 0', color: 'rgba(255,255,255,0.42)', fontSize: '13px', lineHeight: 1.6 }}>
-              点击邮件中的链接完成验证后即可登录。<br />没收到？检查垃圾邮件文件夹。
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => switchMode('login')}
-            className="mode-switch"
-          >
-            返回登录
-          </button>
-        </div>
-        <style jsx>{shellStyles}</style>
       </div>
     )
   }
@@ -259,12 +248,38 @@ export default function LoginPage() {
               value={email}
               onChange={event => setEmail(event.target.value)}
               placeholder="you@example.com"
-              style={{ ...inputStyle, paddingLeft: '38px' }}
+              style={{ ...inputStyle, paddingLeft: '38px', paddingRight: mode === 'register' ? '110px' : '14px' }}
               autoComplete="email"
               required
             />
+            {mode === 'register' && (
+              <button
+                type="button"
+                onClick={handleSendCode}
+                disabled={sendingCode || countdown > 0 || !email.trim()}
+                className="send-code-button"
+              >
+                {sendingCode ? '发送中' : countdown > 0 ? `${countdown}s` : '发送验证码'}
+              </button>
+            )}
           </div>
         </label>
+
+        {mode === 'register' && (
+          <label className="field">
+            <span className="field-label">验证码</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              maxLength={6}
+              value={code}
+              onChange={event => setCode(event.target.value.replace(/\D/g, ''))}
+              placeholder="输入6位验证码"
+              style={inputStyle}
+              autoComplete="one-time-code"
+            />
+          </label>
+        )}
 
         <label className="field">
           <span className="field-label">Password</span>
@@ -479,6 +494,27 @@ const shellStyles = `
           transform: translateY(-50%);
           color: rgba(255, 255, 255, 0.45);
           pointer-events: none;
+        }
+
+        .send-code-button {
+          position: absolute;
+          top: 50%;
+          right: 8px;
+          transform: translateY(-50%);
+          border: none;
+          border-radius: 10px;
+          background: rgba(216,160,92,0.18);
+          color: #f7cc8f;
+          padding: 6px 10px;
+          font-size: 12px;
+          font-weight: 700;
+          cursor: pointer;
+          white-space: nowrap;
+        }
+
+        .send-code-button:disabled {
+          opacity: 0.5;
+          cursor: not-allowed;
         }
 
         .icon-button {
