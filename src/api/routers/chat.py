@@ -147,8 +147,10 @@ async def stream_chat(
         db_query_export_streamed = False
 
         # 收集 process_query 执行期间的中间事件（status 等）
-        # 每 15 秒发送 keepalive 事件帧，防止 Nginx/浏览器因空闲超时断开连接
-        _HEARTBEAT_INTERVAL = 15.0
+        # 每 10 秒发送 keepalive 事件帧，防止代理/浏览器空闲超时断开；
+        # 单轮 LLM 思考可能长达 30-40s，更短的心跳间隔配合前端 liveness 阈值
+        # 能避免静默期误判断连。
+        _HEARTBEAT_INTERVAL = 10.0
         while True:
             try:
                 item = await asyncio.wait_for(queue.get(), timeout=_HEARTBEAT_INTERVAL)

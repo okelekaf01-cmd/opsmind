@@ -6,7 +6,7 @@ import { flushSync } from 'react-dom'
 import { useAppContext }                  from '@/lib/context'
 import { extractResponseBlocks }          from '@/lib/responseBlocks'
 import { useSSE }                         from '@/lib/useSSE'
-import type { AgentTraceEntry, ChartItem, PreprocessingIssues, TableItem, ToolCall } from '@/types'
+import type { AgentTraceEntry, ChartItem, DBQueryExport, PreprocessingIssues, TableItem, ToolCall } from '@/types'
 import { ChatPanel }                      from '@/components/chat/ChatPanel'
 import { MessageInput }                   from '@/components/chat/MessageInput'
 import { StatusBar }                      from '@/components/chat/StatusBar'
@@ -257,6 +257,13 @@ export default function ChatPage() {
               }
             }
 
+            if ((msg.event as string) === 'db_query_export') {
+              return {
+                ...prev,
+                dbQueryExport: msg.data as unknown as DBQueryExport,
+              }
+            }
+
             return prev
           })
         },
@@ -302,7 +309,8 @@ export default function ChatPage() {
       prev.tables.length > 0 ||
       tools.length > 0 ||
       prev.agentTrace.length > 0 ||
-      hasPreprocessingIssues(prev.preprocessingIssues)
+      hasPreprocessingIssues(prev.preprocessingIssues) ||
+      Boolean(prev.dbQueryExport)
 
     if (!hasRenderableResult) {
       flushSync(() => commitStreaming(null))
@@ -333,6 +341,7 @@ export default function ChatPage() {
         preprocessingIssues: hasPreprocessingIssues(prev.preprocessingIssues)
           ? prev.preprocessingIssues
           : undefined,
+        dbQueryExport: prev.dbQueryExport,
       },
     })
     dispatch({ type: 'SET_STREAMING', isStreaming: false })

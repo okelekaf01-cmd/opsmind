@@ -936,8 +936,16 @@ class OpsMindCore:
         return meta.get("table_config")
 
     def _get_session_metadata(self, session_id: str, user_id: Optional[str] = None) -> Dict[str, Any]:
-        session_meta = self.context_manager.db.get_session(session_id, user_id=user_id)
-        return dict((session_meta or {}).get("metadata") or {})
+        session_row = self.context_manager.db.get_session(session_id, user_id=user_id)
+        meta = dict((session_row or {}).get("metadata") or {})
+        # 数据仓库模式字段存储在 sessions 行上，需注入给下游 agent 使用
+        if session_row:
+            session_mode = session_row.get("session_mode") or "file"
+            meta.setdefault("session_mode", session_mode)
+            db_config = session_row.get("db_config")
+            if db_config:
+                meta.setdefault("db_config", db_config)
+        return meta
 
     def _get_session_preprocess_config(self, session_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         config = self._get_session_metadata(session_id, user_id=user_id).get("preprocess_config")
@@ -2231,6 +2239,14 @@ class OpsMindCore:
                     self.context_manager.auto_title_from_first_message(session_id)
                     self._maybe_refresh_context_summary(session_id, user_id=user_id)
                     return result
+
+            # 数据仓库模式：除纯聊天/知识库外的查询强制走 Agent，以便调用 db_* 工具
+            is_db_mode = (
+                str(session_metadata.get("session_mode") or "").lower() == "db"
+                and bool(session_metadata.get("db_config"))
+            )
+            if is_db_mode and dispatch_intent not in (IntentType.CHAT, IntentType.RAG):
+                dispatch_intent = IntentType.DATA
 
             if dispatch_intent == IntentType.CHAT and not force_agent_for_visual_memory:
                 result = self._handle_chat_query(
