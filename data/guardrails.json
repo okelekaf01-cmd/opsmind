@@ -1,0 +1,17 @@
+{
+  "sql": {
+    "readonly_only": true,
+    "max_rows": 5000,
+    "timeout_sec": 30,
+    "require_partition_filter": true,
+    "partition_tables": [],
+    "cardinality_threshold": 10
+  },
+  "sandbox": {
+    "allow_data_egress": false,
+    "max_execution_sec": 90
+  },
+  "export": {
+    "max_file_size_mb": 50
+  }
+}

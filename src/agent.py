@@ -215,6 +215,35 @@ TOOLS: List[Dict] = [
             }
         }
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "export_to_excel",
+            "description": (
+                "将当前分析结果或指定数据导出为格式化 Excel 文件（.xlsx）。"
+                "表头带主题色背景，数字列自动千位分隔符，末行自动加 SUM 公式。"
+                "返回可下载的文件路径。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "file_path": {
+                        "type": "string",
+                        "description": "要导出的数据文件路径（.xlsx / .csv / .parquet）"
+                    },
+                    "sheet_name": {
+                        "type": "string",
+                        "description": "Sheet 名称，默认「数据」"
+                    },
+                    "add_sum": {
+                        "type": "boolean",
+                        "description": "是否在最后一行添加 SUM 公式，默认 true"
+                    }
+                },
+                "required": ["file_path"]
+            }
+        }
+    },
 ]
 
 # 快速模式工具列表：去掉 run_code（沙箱），只保留标准分析三件套 + 知识库
@@ -1387,6 +1416,16 @@ class OpsMindAgent:
                     agent_trace=agent_trace,
                 )
 
+            elif name == "export_to_excel":
+                fp = args.get("file_path") or file_path or db_exported_fp
+                if not fp:
+                    return json.dumps({"error": "未提供文件路径"}, ensure_ascii=False)
+                return self._handle_export_to_excel(
+                    file_path=fp,
+                    sheet_name=args.get("sheet_name", "数据"),
+                    add_sum=bool(args.get("add_sum", True)),
+                )
+
             # ── 数据仓库模式工具 ───────────────────────────────────────────────
             elif name == "db_list_tables":
                 return self._handle_db_list_tables(session_metadata)
@@ -2421,6 +2460,40 @@ tr:hover{{background:#eff6ff}}
             raise RuntimeError("会话未绑定数据库连接，请先通过前端配置连接")
         from src.services.db_engine import get_or_create_connector  # lazy import
         return get_or_create_connector(cfg)
+
+    def _handle_export_to_excel(
+        self,
+        file_path: str,
+        sheet_name: str = "数据",
+        add_sum: bool = True,
+    ) -> str:
+        try:
+            from src.services.excel_exporter import export_dataframe
+            import pandas as pd
+            from pathlib import Path
+
+            ext = Path(file_path).suffix.lower()
+            if ext == ".parquet":
+                df = pd.read_parquet(file_path)
+            elif ext == ".csv":
+                df = pd.read_csv(file_path)
+            else:
+                df = pd.read_excel(file_path)
+
+            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            out_path = str(Path(self.charts_path) / f"export_{ts}.xlsx")
+            export_dataframe(df, out_path, sheet_name=sheet_name, add_sum=add_sum)
+
+            return json.dumps({
+                "success": True,
+                "file_path": out_path,
+                "rows": len(df),
+                "columns": len(df.columns),
+                "download_hint": f"文件已生成，用户可通过下载接口获取：{Path(out_path).name}",
+            }, ensure_ascii=False)
+        except Exception as exc:
+            logger.warning("[Agent] export_to_excel failed: %s", exc)
+            return json.dumps({"success": False, "error": str(exc)}, ensure_ascii=False)
 
     def _handle_db_list_tables(
         self,

@@ -94,3 +94,24 @@ def update_charts_path(
         raise HTTPException(status_code=500, detail=f"路径设置失败: {e}")
 
     return ChartsPathResponse(success=True, path=raw)
+
+
+@router.get("/settings/guardrails")
+def get_guardrails(
+    current_user=Depends(get_current_admin_user),
+):
+    from src.services.guardrails import get_policy
+    return get_policy()
+
+
+@router.patch("/settings/guardrails")
+def update_guardrails(
+    body: dict,
+    current_user=Depends(get_current_admin_user),
+):
+    from src.services.guardrails import update_policy
+    try:
+        updated = update_policy(body)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"策略更新失败: {exc}")
+    return updated

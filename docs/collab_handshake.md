@@ -92,14 +92,31 @@ B 最晚什么时候能提供 mock 实现（即使只写入内存/临时表也�
 
 ### A（全栈）
 
-- [x] Week 1：DB 引擎 + 双链路分发 + 前端侧边栏 — PR `feat/nl2sql-agent-and-sse-keepalive` 已提交
-- [ ] Week 2：Verified 判定 + Explain Panel + Drill-down 前端
+- [x] Week 1：DB 引擎 + 双链路分发 + 前端侧边栏 — PR `feat/nl2sql-agent-and-sse-keepalive` 已合并
+- [ ] Week 2：Verified 判定（调用 `EvidencePack.create()`）+ Explain Panel + Drill-down 前端
 - [ ] Week 3：Drill-down API + Feature Flags + Demo
+
+**[B → A] Week 2 新增调用约定：**
+
+A 在 `_handle_db_execute_sql()` 执行 SQL 前，建议调用 B 的 `guardrails.validate_sql()` 做策略预检：
+
+```python
+from src.services.guardrails import validate_sql as guardrail_validate
+result = guardrail_validate(sql, table_hints=available_tables,
+                            session_id=session_id, user_id=user_id)
+if not result.passed:
+    return json.dumps({"success": False, "error": result.errors[0]}, ensure_ascii=False)
+# 继续原有 SQLValidator + connector.execute_sql() 流程
+```
+
+- `table_hints` 传 `available_tables`（你已有这个变量）
+- 拦截时会自动写 `guardrail_blocked` event，无需额外处理
+- Guardrail 策略由管理员通过 `PATCH /api/settings/guardrails` 热更新，不需重启
 
 ### B（全栈）
 
-- [ ] Week 1：Evidence Pack schema + SQLite 建表 + 写入/读取 API + Metric Registry 三层灌入
-- [ ] Week 2：Guardrail 增强 + Events 埋点 + 格式化 Excel 导出
+- [x] Week 1：Evidence Pack schema + SQLite 建表 + 写入/读取 API + Metric Registry 三层灌入
+- [x] Week 2：Guardrail 策略层 + events 埋点 + 格式化 Excel 导出 + `export_to_excel` tool
 - [ ] Week 3：飞书推送 + Metric CRUD + Demo 配合
 
 ---
