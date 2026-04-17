@@ -157,6 +157,8 @@ class ChatDatabase:
             self._ensure_users_table(cursor)
             self._ensure_kb_documents_table(cursor)
             self._ensure_app_settings_table(cursor)
+            self._ensure_evidence_packs_table(cursor)
+            self._ensure_events_table(cursor)
 
             cursor.execute(
                 """
@@ -261,6 +263,66 @@ class ChatDatabase:
                 updated_at TEXT NOT NULL,
                 updated_by TEXT
             )
+            """
+        )
+
+    def _ensure_evidence_packs_table(self, cursor: sqlite3.Cursor) -> None:
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS evidence_packs (
+                pack_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                message_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                verified INTEGER NOT NULL DEFAULT 0,
+                execution_mode TEXT NOT NULL,
+                tool_calls_log TEXT NOT NULL DEFAULT '[]',
+                artifacts TEXT NOT NULL DEFAULT '{"charts":[],"tables":[],"downloads":[]}',
+                model_version TEXT NOT NULL DEFAULT '',
+                data_fingerprint TEXT,
+                error_info TEXT,
+                FOREIGN KEY (session_id) REFERENCES sessions(session_id)
+            )
+            """
+        )
+        cursor.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_ep_session_created
+            ON evidence_packs(session_id, created_at DESC)
+            """
+        )
+        cursor.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_ep_message
+            ON evidence_packs(message_id)
+            """
+        )
+
+    def _ensure_events_table(self, cursor: sqlite3.Cursor) -> None:
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_type TEXT NOT NULL,
+                session_id TEXT,
+                user_id TEXT,
+                pack_id TEXT,
+                metadata TEXT DEFAULT '{}',
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        cursor.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_events_type_created
+            ON events(event_type, created_at DESC)
+            """
+        )
+        cursor.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_events_session
+            ON events(session_id, created_at DESC)
             """
         )
 

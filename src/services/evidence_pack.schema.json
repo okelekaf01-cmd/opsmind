@@ -1,0 +1,448 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "EvidencePack",
+  "description": "AI 回答可信凭证包，记录每次回答的执行过程、产物和验证状态",
+  "type": "object",
+  "required": [
+    "pack_id", "session_id", "message_id", "user_id",
+    "created_at", "verified", "execution_mode",
+    "tool_calls_log", "artifacts", "model_version"
+  ],
+  "properties": {
+    "pack_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Evidence Pack 唯一标识"
+    },
+    "session_id": {
+      "type": "string",
+      "description": "所属会话 ID"
+    },
+    "message_id": {
+      "type": "string",
+      "description": "对应 AI 回答的消息 ID"
+    },
+    "user_id": {
+      "type": "string",
+      "description": "发起查询的用户 ID"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ISO 8601 创建时间"
+    },
+    "verified": {
+      "type": "boolean",
+      "description": "是否通过可信验证（execute_analysis/run_code/db_query 成功返回）"
+    },
+    "execution_mode": {
+      "type": "string",
+      "enum": ["sandbox", "analysis", "db_query", "rag", "chat"],
+      "description": "本次回答的执行模式"
+    },
+    "tool_calls_log": {
+      "type": "array",
+      "description": "Agent 工具调用记录列表",
+      "items": {
+        "type": "object",
+        "required": ["tool_name", "status", "duration_ms"],
+        "properties": {
+          "tool_name": { "type": "string" },
+          "args_summary": { "type": "string" },
+          "status": { "type": "string", "enum": ["success", "error", "skipped"] },
+          "duration_ms": { "type": "integer", "minimum": 0 },
+          "error": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "artifacts": {
+      "type": "object",
+      "description": "本次回答生成的产物",
+      "required": ["charts", "tables", "downloads"],
+      "properties": {
+        "charts": {
+          "type": "array",
+          "items": { "type": "string", "description": "图表文件路径或 URL" }
+        },
+        "tables": {
+          "type": "array",
+          "items": { "type": "string", "description": "表格文件路径" }
+        },
+        "downloads": {
+          "type": "array",
+          "items": { "type": "string", "description": "可下载文件路径" }
+        }
+      }
+    },
+    "model_version": {
+      "type": "string",
+      "description": "使用的 LLM 模型版本"
+    },
+    "data_fingerprint": {
+      "type": ["string", "null"],
+      "description": "数据来源指纹（文件 MD5 或 SQL hash），用于结论可重现性追踪"
+    },
+    "error_info": {
+      "type": ["object", "null"],
+      "description": "失败时的错误详情",
+      "properties": {
+        "code": { "type": "string" },
+        "message": { "type": "string" },
+        "tool": { "type": "string" }
+      }
+    }
+  },
+  "examples": [
+    {
+      "pack_id": "a1b2c3d4-0001-0000-0000-000000000001",
+      "session_id": "sess_001",
+      "message_id": "msg_001",
+      "user_id": "user_001",
+      "created_at": "2026-04-17T10:00:00Z",
+      "verified": true,
+      "execution_mode": "analysis",
+      "tool_calls_log": [
+        {"tool_name": "get_data_info", "args_summary": "file=sales.csv", "status": "success", "duration_ms": 320, "error": null},
+        {"tool_name": "plan_analysis", "args_summary": "query=月度趋势", "status": "success", "duration_ms": 1500, "error": null},
+        {"tool_name": "execute_analysis", "args_summary": "charts=3,tables=1", "status": "success", "duration_ms": 4200, "error": null}
+      ],
+      "artifacts": {"charts": ["line_chart.html", "bar_chart.html"], "tables": ["summary.html"], "downloads": []},
+      "model_version": "deepseek-chat",
+      "data_fingerprint": "md5:abc123",
+      "error_info": null
+    },
+    {
+      "pack_id": "a1b2c3d4-0002-0000-0000-000000000002",
+      "session_id": "sess_002",
+      "message_id": "msg_002",
+      "user_id": "user_001",
+      "created_at": "2026-04-17T10:05:00Z",
+      "verified": false,
+      "execution_mode": "analysis",
+      "tool_calls_log": [
+        {"tool_name": "get_data_info", "args_summary": "file=broken.csv", "status": "error", "duration_ms": 120, "error": "文件解析失败：编码错误"}
+      ],
+      "artifacts": {"charts": [], "tables": [], "downloads": []},
+      "model_version": "deepseek-chat",
+      "data_fingerprint": null,
+      "error_info": {"code": "FILE_PARSE_ERROR", "message": "文件解析失败：编码错误", "tool": "get_data_info"}
+    },
+    {
+      "pack_id": "a1b2c3d4-0003-0000-0000-000000000003",
+      "session_id": "sess_003",
+      "message_id": "msg_003",
+      "user_id": "user_002",
+      "created_at": "2026-04-17T10:10:00Z",
+      "verified": true,
+      "execution_mode": "db_query",
+      "tool_calls_log": [
+        {"tool_name": "db_list_tables", "args_summary": "", "status": "success", "duration_ms": 210, "error": null},
+        {"tool_name": "db_describe_table", "args_summary": "table=dw_trd_ord_di", "status": "success", "duration_ms": 180, "error": null},
+        {"tool_name": "db_execute_sql", "args_summary": "SELECT mj_profit FROM dw_trd_ord_di LIMIT 5000", "status": "success", "duration_ms": 2800, "error": null},
+        {"tool_name": "plan_analysis", "args_summary": "query=利润趋势", "status": "success", "duration_ms": 1200, "error": null},
+        {"tool_name": "execute_analysis", "args_summary": "charts=2,tables=1", "status": "success", "duration_ms": 3900, "error": null}
+      ],
+      "artifacts": {"charts": ["trend.html"], "tables": ["pivot.html"], "downloads": ["query_result.parquet"]},
+      "model_version": "deepseek-chat",
+      "data_fingerprint": "sql:sha256:def456",
+      "error_info": null
+    },
+    {
+      "pack_id": "a1b2c3d4-0004-0000-0000-000000000004",
+      "session_id": "sess_003",
+      "message_id": "msg_004",
+      "user_id": "user_002",
+      "created_at": "2026-04-17T10:20:00Z",
+      "verified": false,
+      "execution_mode": "db_query",
+      "tool_calls_log": [
+        {"tool_name": "db_execute_sql", "args_summary": "SELECT * FROM dw_trd_ord_di", "status": "error", "duration_ms": 30001, "error": "查询超时（30s）：缺少分区过滤条件"}
+      ],
+      "artifacts": {"charts": [], "tables": [], "downloads": []},
+      "model_version": "deepseek-chat",
+      "data_fingerprint": null,
+      "error_info": {"code": "QUERY_TIMEOUT", "message": "查询超时（30s）：缺少分区过滤条件", "tool": "db_execute_sql"}
+    },
+    {
+      "pack_id": "a1b2c3d4-0005-0000-0000-000000000005",
+      "session_id": "sess_004",
+      "message_id": "msg_005",
+      "user_id": "user_003",
+      "created_at": "2026-04-17T10:25:00Z",
+      "verified": true,
+      "execution_mode": "sandbox",
+      "tool_calls_log": [
+        {"tool_name": "get_data_info", "args_summary": "file=orders.xlsx", "status": "success", "duration_ms": 450, "error": null},
+        {"tool_name": "run_code", "args_summary": "自定义预处理", "status": "success", "duration_ms": 2100, "error": null},
+        {"tool_name": "plan_analysis", "args_summary": "query=地区分布", "status": "success", "duration_ms": 980, "error": null},
+        {"tool_name": "execute_analysis", "args_summary": "charts=4", "status": "success", "duration_ms": 5100, "error": null}
+      ],
+      "artifacts": {"charts": ["choropleth.html", "bar.html", "pie.html", "scatter.html"], "tables": [], "downloads": ["result.xlsx"]},
+      "model_version": "deepseek-chat",
+      "data_fingerprint": "md5:ghi789",
+      "error_info": null
+    },
+    {
+      "pack_id": "a1b2c3d4-0006-0000-0000-000000000006",
+      "session_id": "sess_005",
+      "message_id": "msg_006",
+      "user_id": "user_001",
+      "created_at": "2026-04-17T10:30:00Z",
+      "verified": true,
+      "execution_mode": "rag",
+      "tool_calls_log": [
+        {"tool_name": "query_knowledge_base", "args_summary": "query=卖家利润口径", "status": "success", "duration_ms": 650, "error": null}
+      ],
+      "artifacts": {"charts": [], "tables": [], "downloads": []},
+      "model_version": "deepseek-chat",
+      "data_fingerprint": null,
+      "error_info": null
+    },
+    {
+      "pack_id": "a1b2c3d4-0007-0000-0000-000000000007",
+      "session_id": "sess_006",
+      "message_id": "msg_007",
+      "user_id": "user_004",
+      "created_at": "2026-04-17T10:35:00Z",
+      "verified": false,
+      "execution_mode": "db_query",
+      "tool_calls_log": [
+        {"tool_name": "db_execute_sql", "args_summary": "DROP TABLE users", "status": "error", "duration_ms": 5, "error": "Guardrail 拦截：非 SELECT 语句禁止执行"}
+      ],
+      "artifacts": {"charts": [], "tables": [], "downloads": []},
+      "model_version": "deepseek-chat",
+      "data_fingerprint": null,
+      "error_info": {"code": "GUARDRAIL_BLOCKED", "message": "非 SELECT 语句禁止执行", "tool": "db_execute_sql"}
+    },
+    {
+      "pack_id": "a1b2c3d4-0008-0000-0000-000000000008",
+      "session_id": "sess_007",
+      "message_id": "msg_008",
+      "user_id": "user_001",
+      "created_at": "2026-04-17T10:40:00Z",
+      "verified": true,
+      "execution_mode": "analysis",
+      "tool_calls_log": [
+        {"tool_name": "get_data_info", "args_summary": "file=inventory.csv", "status": "success", "duration_ms": 280, "error": null},
+        {"tool_name": "plan_analysis", "args_summary": "query=库存分布", "status": "success", "duration_ms": 1100, "error": null},
+        {"tool_name": "execute_analysis", "args_summary": "charts=2,tables=2", "status": "success", "duration_ms": 3800, "error": null}
+      ],
+      "artifacts": {"charts": ["treemap.html", "boxplot.html"], "tables": ["stats.html", "groupby.html"], "downloads": ["inventory_analysis.xlsx"]},
+      "model_version": "deepseek-chat",
+      "data_fingerprint": "md5:jkl012",
+      "error_info": null
+    },
+    {
+      "pack_id": "a1b2c3d4-0009-0000-0000-000000000009",
+      "session_id": "sess_008",
+      "message_id": "msg_009",
+      "user_id": "user_002",
+      "created_at": "2026-04-17T10:45:00Z",
+      "verified": false,
+      "execution_mode": "analysis",
+      "tool_calls_log": [
+        {"tool_name": "get_data_info", "args_summary": "file=sales_q1.csv", "status": "success", "duration_ms": 310, "error": null},
+        {"tool_name": "plan_analysis", "args_summary": "query=季度对比", "status": "success", "duration_ms": 1300, "error": null},
+        {"tool_name": "execute_analysis", "args_summary": "charts=3", "status": "error", "duration_ms": 8900, "error": "图表渲染失败：列 `region` 不存在"}
+      ],
+      "artifacts": {"charts": [], "tables": [], "downloads": []},
+      "model_version": "deepseek-chat",
+      "data_fingerprint": "md5:mno345",
+      "error_info": {"code": "CHART_RENDER_ERROR", "message": "图表渲染失败：列 `region` 不存在", "tool": "execute_analysis"}
+    },
+    {
+      "pack_id": "a1b2c3d4-0010-0000-0000-000000000010",
+      "session_id": "sess_009",
+      "message_id": "msg_010",
+      "user_id": "user_003",
+      "created_at": "2026-04-17T10:50:00Z",
+      "verified": true,
+      "execution_mode": "db_query",
+      "tool_calls_log": [
+        {"tool_name": "db_list_tables", "args_summary": "", "status": "success", "duration_ms": 190, "error": null},
+        {"tool_name": "db_describe_table", "args_summary": "table=dim_region", "status": "success", "duration_ms": 160, "error": null},
+        {"tool_name": "db_execute_sql", "args_summary": "SELECT r.region_name, SUM(o.mj_profit) FROM dw_trd_ord_di o JOIN dim_region r ON o.region_id=r.id WHERE ds>='2026-01-01' GROUP BY r.region_name LIMIT 5000", "status": "success", "duration_ms": 3100, "error": null},
+        {"tool_name": "plan_analysis", "args_summary": "query=华东区利润", "status": "success", "duration_ms": 1050, "error": null},
+        {"tool_name": "execute_analysis", "args_summary": "charts=2", "status": "success", "duration_ms": 3600, "error": null}
+      ],
+      "artifacts": {"charts": ["bar.html", "pie.html"], "tables": [], "downloads": ["region_profit.parquet"]},
+      "model_version": "deepseek-chat",
+      "data_fingerprint": "sql:sha256:pqr678",
+      "error_info": null
+    },
+    {
+      "pack_id": "a1b2c3d4-0011-0000-0000-000000000011",
+      "session_id": "sess_010",
+      "message_id": "msg_011",
+      "user_id": "user_001",
+      "created_at": "2026-04-17T11:00:00Z",
+      "verified": true,
+      "execution_mode": "chat",
+      "tool_calls_log": [],
+      "artifacts": {"charts": [], "tables": [], "downloads": []},
+      "model_version": "deepseek-chat",
+      "data_fingerprint": null,
+      "error_info": null
+    },
+    {
+      "pack_id": "a1b2c3d4-0012-0000-0000-000000000012",
+      "session_id": "sess_011",
+      "message_id": "msg_012",
+      "user_id": "user_002",
+      "created_at": "2026-04-17T11:05:00Z",
+      "verified": false,
+      "execution_mode": "sandbox",
+      "tool_calls_log": [
+        {"tool_name": "run_code", "args_summary": "自定义清洗脚本", "status": "error", "duration_ms": 90001, "error": "沙箱执行超时（90s）"}
+      ],
+      "artifacts": {"charts": [], "tables": [], "downloads": []},
+      "model_version": "deepseek-chat",
+      "data_fingerprint": null,
+      "error_info": {"code": "SANDBOX_TIMEOUT", "message": "沙箱执行超时（90s）", "tool": "run_code"}
+    },
+    {
+      "pack_id": "a1b2c3d4-0013-0000-0000-000000000013",
+      "session_id": "sess_012",
+      "message_id": "msg_013",
+      "user_id": "user_004",
+      "created_at": "2026-04-17T11:10:00Z",
+      "verified": true,
+      "execution_mode": "analysis",
+      "tool_calls_log": [
+        {"tool_name": "get_data_info", "args_summary": "file=returns.xlsx", "status": "success", "duration_ms": 400, "error": null},
+        {"tool_name": "plan_analysis", "args_summary": "query=退货分析", "status": "success", "duration_ms": 1400, "error": null},
+        {"tool_name": "execute_analysis", "args_summary": "charts=3,tables=2", "status": "success", "duration_ms": 5500, "error": null}
+      ],
+      "artifacts": {"charts": ["funnel.html", "pareto.html", "bar.html"], "tables": ["stats.html", "crosstab.html"], "downloads": []},
+      "model_version": "deepseek-chat",
+      "data_fingerprint": "md5:stu901",
+      "error_info": null
+    },
+    {
+      "pack_id": "a1b2c3d4-0014-0000-0000-000000000014",
+      "session_id": "sess_013",
+      "message_id": "msg_014",
+      "user_id": "user_003",
+      "created_at": "2026-04-17T11:15:00Z",
+      "verified": false,
+      "execution_mode": "db_query",
+      "tool_calls_log": [
+        {"tool_name": "db_execute_sql", "args_summary": "SELECT * FROM orders JOIN items ON orders.id=items.order_id LIMIT 5000", "status": "success", "duration_ms": 4200, "error": null},
+        {"tool_name": "plan_analysis", "args_summary": "query=订单明细", "status": "success", "duration_ms": 980, "error": null},
+        {"tool_name": "execute_analysis", "args_summary": "charts=1", "status": "error", "duration_ms": 2100, "error": "基数异常：结果 48000 行，超预期 10 倍，疑似 JOIN 膨胀"}
+      ],
+      "artifacts": {"charts": [], "tables": [], "downloads": []},
+      "model_version": "deepseek-chat",
+      "data_fingerprint": null,
+      "error_info": {"code": "CARDINALITY_ANOMALY", "message": "基数异常：结果 48000 行，超预期 10 倍，疑似 JOIN 膨胀", "tool": "execute_analysis"}
+    },
+    {
+      "pack_id": "a1b2c3d4-0015-0000-0000-000000000015",
+      "session_id": "sess_014",
+      "message_id": "msg_015",
+      "user_id": "user_001",
+      "created_at": "2026-04-17T11:20:00Z",
+      "verified": true,
+      "execution_mode": "analysis",
+      "tool_calls_log": [
+        {"tool_name": "get_data_info", "args_summary": "file=users.csv", "status": "success", "duration_ms": 260, "error": null},
+        {"tool_name": "plan_analysis", "args_summary": "query=用户留存", "status": "success", "duration_ms": 1600, "error": null},
+        {"tool_name": "execute_analysis", "args_summary": "charts=2,tables=1", "status": "success", "duration_ms": 4100, "error": null}
+      ],
+      "artifacts": {"charts": ["line.html", "grouped_bar.html"], "tables": ["trend.html"], "downloads": ["retention.xlsx"]},
+      "model_version": "deepseek-chat",
+      "data_fingerprint": "md5:vwx234",
+      "error_info": null
+    },
+    {
+      "pack_id": "a1b2c3d4-0016-0000-0000-000000000016",
+      "session_id": "sess_015",
+      "message_id": "msg_016",
+      "user_id": "user_002",
+      "created_at": "2026-04-17T11:25:00Z",
+      "verified": true,
+      "execution_mode": "db_query",
+      "tool_calls_log": [
+        {"tool_name": "db_list_tables", "args_summary": "", "status": "success", "duration_ms": 200, "error": null},
+        {"tool_name": "db_describe_table", "args_summary": "table=dw_trd_ord_di", "status": "success", "duration_ms": 170, "error": null},
+        {"tool_name": "query_knowledge_base", "args_summary": "query=order_status 枚举", "status": "success", "duration_ms": 720, "error": null},
+        {"tool_name": "db_execute_sql", "args_summary": "SELECT * FROM dw_trd_ord_di WHERE order_status=4 AND ds>='2026-01-01' LIMIT 5000", "status": "success", "duration_ms": 2600, "error": null},
+        {"tool_name": "execute_analysis", "args_summary": "charts=3", "status": "success", "duration_ms": 4400, "error": null}
+      ],
+      "artifacts": {"charts": ["line.html", "bar.html", "scatter.html"], "tables": [], "downloads": ["completed_orders.parquet"]},
+      "model_version": "deepseek-chat",
+      "data_fingerprint": "sql:sha256:yz0123",
+      "error_info": null
+    },
+    {
+      "pack_id": "a1b2c3d4-0017-0000-0000-000000000017",
+      "session_id": "sess_016",
+      "message_id": "msg_017",
+      "user_id": "user_003",
+      "created_at": "2026-04-17T11:30:00Z",
+      "verified": false,
+      "execution_mode": "analysis",
+      "tool_calls_log": [
+        {"tool_name": "get_data_info", "args_summary": "file=large_table.csv", "status": "error", "duration_ms": 60010, "error": "文件读取超时（60s），文件过大"}
+      ],
+      "artifacts": {"charts": [], "tables": [], "downloads": []},
+      "model_version": "deepseek-chat",
+      "data_fingerprint": null,
+      "error_info": {"code": "FILE_READ_TIMEOUT", "message": "文件读取超时（60s），文件过大", "tool": "get_data_info"}
+    },
+    {
+      "pack_id": "a1b2c3d4-0018-0000-0000-000000000018",
+      "session_id": "sess_017",
+      "message_id": "msg_018",
+      "user_id": "user_004",
+      "created_at": "2026-04-17T11:35:00Z",
+      "verified": true,
+      "execution_mode": "analysis",
+      "tool_calls_log": [
+        {"tool_name": "get_data_info", "args_summary": "file=kpi.xlsx", "status": "success", "duration_ms": 290, "error": null},
+        {"tool_name": "plan_analysis", "args_summary": "query=KPI 达成", "status": "success", "duration_ms": 1050, "error": null},
+        {"tool_name": "execute_analysis", "args_summary": "charts=3", "status": "success", "duration_ms": 3700, "error": null}
+      ],
+      "artifacts": {"charts": ["bullet.html", "gauge.html", "kpi_card.html"], "tables": [], "downloads": []},
+      "model_version": "deepseek-chat",
+      "data_fingerprint": "md5:abc789",
+      "error_info": null
+    },
+    {
+      "pack_id": "a1b2c3d4-0019-0000-0000-000000000019",
+      "session_id": "sess_018",
+      "message_id": "msg_019",
+      "user_id": "user_001",
+      "created_at": "2026-04-17T11:40:00Z",
+      "verified": true,
+      "execution_mode": "db_query",
+      "tool_calls_log": [
+        {"tool_name": "db_list_tables", "args_summary": "", "status": "success", "duration_ms": 185, "error": null},
+        {"tool_name": "db_execute_sql", "args_summary": "SELECT ds, SUM(mj_profit) FROM dw_trd_ord_di WHERE ds BETWEEN '2025-10-01' AND '2025-12-31' GROUP BY ds LIMIT 5000", "status": "success", "duration_ms": 2900, "error": null},
+        {"tool_name": "plan_analysis", "args_summary": "query=上季度利润趋势", "status": "success", "duration_ms": 1100, "error": null},
+        {"tool_name": "execute_analysis", "args_summary": "charts=2,tables=1", "status": "success", "duration_ms": 3800, "error": null}
+      ],
+      "artifacts": {"charts": ["area.html", "candlestick.html"], "tables": ["trend.html"], "downloads": []},
+      "model_version": "deepseek-chat",
+      "data_fingerprint": "sql:sha256:def234",
+      "error_info": null
+    },
+    {
+      "pack_id": "a1b2c3d4-0020-0000-0000-000000000020",
+      "session_id": "sess_019",
+      "message_id": "msg_020",
+      "user_id": "user_002",
+      "created_at": "2026-04-17T11:45:00Z",
+      "verified": false,
+      "execution_mode": "sandbox",
+      "tool_calls_log": [
+        {"tool_name": "get_data_info", "args_summary": "file=model_output.csv", "status": "success", "duration_ms": 330, "error": null},
+        {"tool_name": "run_code", "args_summary": "import requests; requests.get('http://external.api')", "status": "error", "duration_ms": 150, "error": "沙箱安全拦截：禁止网络出口访问"}
+      ],
+      "artifacts": {"charts": [], "tables": [], "downloads": []},
+      "model_version": "deepseek-chat",
+      "data_fingerprint": null,
+      "error_info": {"code": "SANDBOX_EGRESS_BLOCKED", "message": "沙箱安全拦截：禁止网络出口访问", "tool": "run_code"}
+    }
+  ]
+}
