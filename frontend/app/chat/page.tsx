@@ -119,6 +119,10 @@ export default function ChatPage() {
 
   // 标识当前正在流式的会话（防止跨会话污染）
   const streamingSessionRef = useRef<string | null>(null)
+  // done 事件携带的可信凭证字段
+  const donePayloadRef = useRef<{
+    verified?: boolean; packId?: string; executionMode?: string; toolCallsLog?: unknown[]
+  }>({})
 
   const commitStreaming = useCallback((
     updater: SessionStreamingState | null | ((prev: SessionStreamingState | null) => SessionStreamingState | null),
@@ -168,6 +172,16 @@ export default function ChatPage() {
       {
         onMessage(msg) {
           if (streamingSessionRef.current !== sid) return
+          if (msg.event === 'done') {
+            const d = msg.data as Record<string, unknown>
+            donePayloadRef.current = {
+              verified:      d.verified as boolean | undefined,
+              packId:        d.pack_id as string | undefined,
+              executionMode: d.execution_mode as string | undefined,
+              toolCallsLog:  d.tool_calls_log as unknown[] | undefined,
+            }
+            return
+          }
           if (msg.event === 'error') {
             commitStreaming(prev => prev ? {
               ...prev,
@@ -341,9 +355,14 @@ export default function ChatPage() {
         preprocessingIssues: hasPreprocessingIssues(prev.preprocessingIssues)
           ? prev.preprocessingIssues
           : undefined,
-        dbQueryExport: prev.dbQueryExport,
+        dbQueryExport:  prev.dbQueryExport,
+        verified:       donePayloadRef.current.verified,
+        packId:         donePayloadRef.current.packId,
+        executionMode:  donePayloadRef.current.executionMode,
+        toolCallsLog:   donePayloadRef.current.toolCallsLog as import('@/types').ToolCallLogEntry[] | undefined,
       },
     })
+    donePayloadRef.current = {}
     dispatch({ type: 'SET_STREAMING', isStreaming: false })
     streamingSessionRef.current = null
   }, [dispatch])

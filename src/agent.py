@@ -685,6 +685,8 @@ class OpsMindAgent:
         self._last_sandbox_shadow_result = None
         self._last_db_query_export = None
         self._session_attached_db_file: Optional[str] = None
+        self._current_session_id = session_id
+        self._current_session_metadata = session_metadata or {}
         started_at = monotonic()
 
         plan_role = ModelRole.PLAN if deep_thinking else ModelRole.FAST_PLAN
@@ -3061,7 +3063,97 @@ tr:hover{{background:#eff6ff}}
         if self._last_db_query_export is not None:
             base["db_query_export"] = dict(self._last_db_query_export)
 
+        # ── Verified 判定 + Evidence Pack 写入 ──────────────────────────────
+        verified, execution_mode = self._determine_verified(tools_used, tool_calls_log)
+        base["verified"] = verified
+        base["execution_mode"] = execution_mode
+
+        session_id = getattr(self, "_current_session_id", None)
+        if session_id:
+            try:
+                from src.services.evidence_pack import EvidencePack
+                import uuid as _uuid
+                user_id = (self._current_session_metadata or {}).get("__user_id", "unknown")
+                artifacts = {
+                    "charts": [item.get("url") or item.get("filename", "")
+                               for item in base.get("chart_items", [])],
+                    "tables": [item.get("url") or item.get("filename", "")
+                               for item in base.get("table_items", [])],
+                    "downloads": ([base["db_query_export"].get("download_url", "")]
+                                  if base.get("db_query_export") else []),
+                }
+                normalized_log = [
+                    {
+                        "tool_name": entry.get("name", entry.get("tool_name", "")),
+                        "args_summary": str(entry.get("args", entry.get("args_summary", "")))[:120],
+                        "status": "success" if entry.get("status") in ("done", "success") else "error",
+                        "duration_ms": int(entry.get("duration_ms", 0)),
+                        "error": entry.get("error"),
+                    }
+                    for entry in (tool_calls_log or [])
+                ]
+                pack_id = EvidencePack.create(
+                    session_id=session_id,
+                    message_id=str(_uuid.uuid4()),
+                    user_id=user_id,
+                    verified=verified,
+                    execution_mode=execution_mode,
+                    tool_calls_log=normalized_log,
+                    artifacts=artifacts,
+                    model_version=os.getenv("DEEPSEEK_MODEL", "deepseek-chat"),
+                    error_info=None if verified else {
+                        "code": "EXECUTION_FAILED",
+                        "message": base.get("response", "")[:200],
+                    },
+                )
+                base["pack_id"] = pack_id
+            except Exception as _ep_exc:
+                logger.warning("[Agent] EvidencePack.create failed: %s", _ep_exc)
+
         return base
+
+    def _determine_verified(
+        self,
+        tools_used: List[str],
+        tool_calls_log: List[Dict],
+    ) -> tuple:
+        """判定本次回答是否通过可信验证，返回 (verified: bool, execution_mode: str)。"""
+        tool_names = {e.get("name", e.get("tool_name", "")) for e in tool_calls_log}
+        statuses = {
+            e.get("name", e.get("tool_name", "")): e.get("status", "")
+            for e in tool_calls_log
+        }
+
+        def _ok(name: str) -> bool:
+            return statuses.get(name, "") in ("done", "success")
+
+        # 执行模式判定
+        if "db_execute_sql" in tool_names:
+            execution_mode = "db_query"
+        elif "run_code" in tool_names:
+            execution_mode = "sandbox"
+        elif "execute_analysis" in tool_names:
+            execution_mode = "analysis"
+        elif "query_knowledge_base" in tool_names:
+            execution_mode = "rag"
+        else:
+            execution_mode = "chat"
+
+        # Verified 判定
+        if execution_mode == "analysis":
+            verified = _ok("execute_analysis")
+        elif execution_mode == "sandbox":
+            verified = _ok("run_code")
+        elif execution_mode == "db_query":
+            export = self._last_db_query_export or {}
+            row_count = export.get("row_count", 0) or 0
+            verified = _ok("db_execute_sql") and int(row_count) > 0
+        elif execution_mode == "rag":
+            verified = _ok("query_knowledge_base")
+        else:
+            verified = True  # 纯对话，无需验证
+
+        return verified, execution_mode
 
 
 # ─────────────────────────────────────────────────────────────────────────────

@@ -1,12 +1,15 @@
 'use client'
 
+import { useState } from 'react'
 import type { Message } from '@/types'
 import { AgentTraceCard }   from '@/components/chat/AgentTraceCard'
 import { AssistantResponseBlocks } from '@/components/chat/AssistantResponseBlocks'
 import { DBQueryExportCard } from '@/components/chat/DBQueryExportCard'
+import { ExplainPanel }    from '@/components/chat/ExplainPanel'
 import { IntentBadge }     from '@/components/chat/IntentBadge'
 import { PreprocessingAdvisorCard } from '@/components/chat/PreprocessingAdvisorCard'
 import { ToolCallCard }    from '@/components/chat/ToolCallCard'
+import { VerifiedBadge }   from '@/components/chat/VerifiedBadge'
 import { ChartViewer }     from '@/components/visualization/ChartViewer'
 import { TableViewer }     from '@/components/visualization/TableViewer'
 import { MarkdownContent } from '@/components/chat/MarkdownContent'
@@ -18,6 +21,7 @@ interface MessageBubbleProps {
 }
 
 export function MessageBubble({ message }: MessageBubbleProps) {
+  const [showExplain, setShowExplain] = useState(false)
   const {
     role,
     content,
@@ -31,6 +35,10 @@ export function MessageBubble({ message }: MessageBubbleProps) {
     preprocessingIssues,
     dbQueryExport,
     timestamp,
+    verified,
+    packId,
+    executionMode,
+    toolCallsLog,
   } = message
   const responseBlocks = extractResponseBlocks(message)
   const renderBlocks = responseBlocks.length > 0
@@ -154,6 +162,28 @@ export function MessageBubble({ message }: MessageBubbleProps) {
             </div>
           )}
         </>
+      )}
+
+      {/* Verified Badge + Explain Panel */}
+      {verified !== undefined && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+          <div>
+            <VerifiedBadge
+              verified={verified}
+              executionMode={executionMode}
+              packId={packId}
+              toolCallsLog={toolCallsLog}
+              onShowExplain={toolCallsLog?.length ? () => setShowExplain(v => !v) : undefined}
+            />
+          </div>
+          {(showExplain || toolCallsLog?.some(e => e.status === 'error')) && toolCallsLog?.length && (
+            <ExplainPanel
+              toolCallsLog={toolCallsLog}
+              executionMode={executionMode}
+              verified={verified}
+            />
+          )}
+        </div>
       )}
 
       <span style={{ fontSize: '11px', color: 'var(--text-subtle)' }}>{timestamp}</span>

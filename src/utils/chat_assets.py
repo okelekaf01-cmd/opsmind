@@ -81,6 +81,22 @@ var fig="""
 _PLOTLY_POST = """\
 ;
 Plotly.newPlot("fig",fig.data,fig.layout,{responsive:true});
+document.getElementById("fig").on("plotly_click",function(data){
+  if(!data||!data.points||!data.points.length)return;
+  var pt=data.points[0];
+  window.parent.postMessage({
+    type:"drilldown",
+    chartType:(pt.data&&pt.data.type)||"unknown",
+    pointData:{
+      x:pt.x,y:pt.y,z:pt.z||null,
+      label:pt.label||null,
+      value:pt.value||pt.y||null,
+      seriesName:(pt.data&&pt.data.name)||null,
+      pointIndex:pt.pointIndex,
+      curveNumber:pt.curveNumber
+    }
+  },"*");
+});
 })();
 </script>
 </body>

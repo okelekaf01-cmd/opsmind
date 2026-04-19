@@ -228,7 +228,13 @@ async def stream_chat(
                 if isinstance(trace, dict):
                     yield _sse("agent_trace", trace)
 
-        yield _sse("done", {"session_id": body.session_id})
+        yield _sse("done", {
+            "session_id": body.session_id,
+            "verified": result.get("verified"),
+            "pack_id": result.get("pack_id"),
+            "execution_mode": result.get("execution_mode"),
+            "tool_calls_log": result.get("tool_calls_log", []),
+        })
 
     return StreamingResponse(
         event_generator(),

@@ -9,6 +9,20 @@ interface ChartViewerProps {
   height?: number
 }
 
+interface DrilldownPoint {
+  chartType: string
+  pointData: {
+    x?: unknown
+    y?: unknown
+    z?: unknown
+    label?: string | null
+    value?: unknown
+    seriesName?: string | null
+    pointIndex?: number
+    curveNumber?: number
+  }
+}
+
 const actionButtonStyle: CSSProperties = {
   position: 'absolute',
   top: '10px',
@@ -24,10 +38,25 @@ const actionButtonStyle: CSSProperties = {
   textDecoration: 'none',
 }
 
+const panelStyle: CSSProperties = {
+  position: 'absolute',
+  bottom: 0,
+  left: 0,
+  right: 0,
+  background: 'var(--surface-high)',
+  borderTop: '1px solid var(--border)',
+  padding: '10px 14px',
+  fontSize: '12px',
+  zIndex: 20,
+  maxHeight: '140px',
+  overflowY: 'auto',
+}
+
 export function ChartViewer({ chart, height = 420 }: ChartViewerProps) {
   const [isLoaded, setIsLoaded] = useState(false)
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [hasError, setHasError] = useState(false)
+  const [drilldown, setDrilldown] = useState<DrilldownPoint | null>(null)
   const iframeRef = useRef<HTMLIFrameElement>(null)
 
   useEffect(() => {
@@ -42,7 +71,23 @@ export function ChartViewer({ chart, height = 420 }: ChartViewerProps) {
   useEffect(() => {
     setIsLoaded(false)
     setHasError(false)
+    setDrilldown(null)
   }, [chart.filename, chart.url])
+
+  // 监听 iframe 发来的 drilldown postMessage
+  useEffect(() => {
+    const handler = (event: MessageEvent) => {
+      if (!event.data || event.data.type !== 'drilldown') return
+      const iframe = iframeRef.current
+      if (!iframe) return
+      setDrilldown({
+        chartType: event.data.chartType,
+        pointData: event.data.pointData,
+      })
+    }
+    window.addEventListener('message', handler)
+    return () => window.removeEventListener('message', handler)
+  }, [])
 
   const src = resolveApiUrl(chart.url)
   const downloadUrl = resolveApiUrl(chart.download_url ?? chart.url)
@@ -139,6 +184,36 @@ export function ChartViewer({ chart, height = 420 }: ChartViewerProps) {
       >
         {isFullscreen ? '退出' : '全屏'}
       </button>
+
+      {drilldown && (
+        <div style={panelStyle}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px' }}>
+            <span style={{ fontWeight: 600, color: 'var(--text)' }}>
+              数据点详情 · {drilldown.chartType}
+            </span>
+            <button
+              onClick={() => setDrilldown(null)}
+              style={{ background: 'none', border: 'none', cursor: 'pointer',
+                       color: 'var(--text-muted)', fontSize: '14px', padding: 0 }}
+            >
+              ✕
+            </button>
+          </div>
+          <table style={{ borderCollapse: 'collapse', width: '100%' }}>
+            <tbody>
+              {Object.entries(drilldown.pointData)
+                .filter(([, v]) => v !== null && v !== undefined)
+                .map(([k, v]) => (
+                  <tr key={k}>
+                    <td style={{ color: 'var(--text-muted)', paddingRight: '12px',
+                                 paddingBottom: '2px', whiteSpace: 'nowrap' }}>{k}</td>
+                    <td style={{ color: 'var(--text)', fontWeight: 500 }}>{String(v)}</td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   )
 }

@@ -193,6 +193,19 @@ export interface Message {
   error?:      boolean                      // 断线/失败态
   metadata?:   Record<string, unknown>
   dbQueryExport?: DBQueryExport
+  // Evidence Pack
+  verified?:       boolean
+  packId?:         string
+  executionMode?:  string
+  toolCallsLog?:   ToolCallLogEntry[]
+}
+
+export interface ToolCallLogEntry {
+  tool_name:    string
+  args_summary?: string
+  status:       'success' | 'error' | 'skipped'
+  duration_ms:  number
+  error?:       string | null
 }
 
 // ── API 响应 ─────────────────────────────────────────────────
