@@ -64,10 +64,12 @@ PROJECT_STRUCTURE.md
 # Sandbox 日志
 sandbox/*.log
 
-# Claude Code 本地配置
+# Claude Code 本地配置（任意目录层级）
 .claude/
 CLAUDE.md
 AGENTS.md
+**/CLAUDE.md
+**/AGENTS.md
 
 # SSH 密钥（严禁提交）
 ssh/
