@@ -13,5 +13,11 @@
   },
   "export": {
     "max_file_size_mb": 50
+  },
+  "features": {
+    "enable_explain_panel": true,
+    "enable_export": true,
+    "enable_db_connect": true,
+    "enable_drilldown": true
   }
 }

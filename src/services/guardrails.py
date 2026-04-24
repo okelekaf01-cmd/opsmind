@@ -37,6 +37,12 @@ _DEFAULT_POLICY: Dict[str, Any] = {
     "export": {
         "max_file_size_mb": 50,
     },
+    "features": {
+        "enable_explain_panel": True,
+        "enable_export": True,
+        "enable_db_connect": True,
+        "enable_drilldown": True,
+    },
 }
 
 _POLICY_PATH = os.path.join(
@@ -100,6 +106,11 @@ def update_policy(patch: Dict[str, Any]) -> Dict[str, Any]:
             _cached_mtime = time.time()
         logger.info("[Guardrails] policy updated: %s", list(patch.keys()))
         return current.copy()
+
+
+def check_feature(flag: str) -> bool:
+    """返回功能开关状态，未找到时默认开启。"""
+    return bool(get_policy().get("features", {}).get(flag, True))
 
 
 # ─────────────────────────────────────────────────────────────────────────────

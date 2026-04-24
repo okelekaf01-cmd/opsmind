@@ -41,6 +41,12 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+def _require_db_connect():
+    from src.services.guardrails import check_feature
+    if not check_feature("enable_db_connect"):
+        raise HTTPException(status_code=403, detail="数据库连接功能已关闭")
+
+
 def _session_or_404(core: OpsMindCore, session_id: str, user_id: str) -> Dict[str, Any]:
     session = core.context_manager.db.get_session(session_id, user_id=user_id)
     if session is None:
@@ -76,6 +82,7 @@ def _build_connection_info(session: Dict[str, Any]) -> DBConnectionInfo:
 def test_connection(
     body: DBConnectionTestRequest,
     current_user=Depends(get_current_user),
+    _=Depends(_require_db_connect),
 ):
     config = body.config.model_dump(exclude_none=True)
     try:
@@ -109,6 +116,7 @@ def save_connection(
     body: DBConnectionSaveRequest,
     core: OpsMindCore = Depends(get_opsmind_core),
     current_user=Depends(get_current_user),
+    _=Depends(_require_db_connect),
 ):
     _session_or_404(core, session_id, current_user["id"])
     config = body.config.model_dump(exclude_none=True)
@@ -153,6 +161,7 @@ def get_connection(
     session_id: str,
     core: OpsMindCore = Depends(get_opsmind_core),
     current_user=Depends(get_current_user),
+    _=Depends(_require_db_connect),
 ):
     session = _session_or_404(core, session_id, current_user["id"])
     return _build_connection_info(session)
@@ -168,6 +177,7 @@ def disconnect(
     session_id: str,
     core: OpsMindCore = Depends(get_opsmind_core),
     current_user=Depends(get_current_user),
+    _=Depends(_require_db_connect),
 ):
     session = _session_or_404(core, session_id, current_user["id"])
     config = session.get("db_config") or {}
@@ -196,6 +206,7 @@ def get_schema(
     session_id: str,
     core: OpsMindCore = Depends(get_opsmind_core),
     current_user=Depends(get_current_user),
+    _=Depends(_require_db_connect),
 ):
     session = _session_or_404(core, session_id, current_user["id"])
     config = session.get("db_config") or {}
@@ -224,6 +235,7 @@ def set_mode(
     body: SessionModeUpdateRequest,
     core: OpsMindCore = Depends(get_opsmind_core),
     current_user=Depends(get_current_user),
+    _=Depends(_require_db_connect),
 ):
     session = _session_or_404(core, session_id, current_user["id"])
     target = body.mode

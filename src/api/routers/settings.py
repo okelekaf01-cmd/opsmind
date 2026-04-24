@@ -115,3 +115,24 @@ def update_guardrails(
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"策略更新失败: {exc}")
     return updated
+
+
+@router.get("/settings/features")
+def get_features(
+    current_user=Depends(get_current_admin_user),
+):
+    from src.services.guardrails import get_policy
+    return get_policy().get("features", {})
+
+
+@router.patch("/settings/features")
+def update_features(
+    body: dict,
+    current_user=Depends(get_current_admin_user),
+):
+    from src.services.guardrails import update_policy
+    try:
+        updated = update_policy({"features": body})
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"功能开关更新失败: {exc}")
+    return updated.get("features", {})

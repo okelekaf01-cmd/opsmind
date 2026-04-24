@@ -28,7 +28,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from src.api.routers import auth, chat, db_connections, evidence, files, knowledge, sessions, settings, status
+from src.api.routers import auth, chat, db_connections, evidence, files, knowledge, metrics, sessions, settings, status
 
 app = FastAPI(
     title="OpsMind API",
@@ -77,6 +77,7 @@ app.include_router(settings.router, prefix="/api")
 app.include_router(status.router, prefix="/api")
 app.include_router(db_connections.router, prefix="/api")
 app.include_router(evidence.router, prefix="/api")
+app.include_router(metrics.router, prefix="/api")
 
 
 @app.get("/api/health")

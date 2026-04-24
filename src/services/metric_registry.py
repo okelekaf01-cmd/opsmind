@@ -207,6 +207,90 @@ def lookup_enum(field_name: str) -> Optional[Dict[str, str]]:
 # enrich_schema_context — B 提供给 Agent 层的核心接口
 # ─────────────────────────────────────────────────────────────────────────────
 
+def list_all(doc_type: Optional[str] = None) -> List[Dict[str, Any]]:
+    """列出所有 Metric Registry 记录，可按 doc_type 过滤。"""
+    try:
+        engine = _get_engine()
+        where: Optional[Dict] = {"doc_type": {"$eq": doc_type}} if doc_type else None
+        kwargs: Dict[str, Any] = {"include": ["documents", "metadatas"]}
+        if where:
+            kwargs["where"] = where
+        result = engine.collection.get(**kwargs)
+        ids = result.get("ids", [])
+        docs = result.get("documents") or [""] * len(ids)
+        metas = result.get("metadatas") or [{}] * len(ids)
+        return [
+            {"id": i, "document": d, "metadata": m}
+            for i, d, m in zip(ids, docs, metas)
+        ]
+    except Exception as exc:
+        logger.warning("[MetricRegistry] list_all failed: %s", exc)
+        return []
+
+
+def get_by_id(doc_id: str) -> Optional[Dict[str, Any]]:
+    """按 ID 精确获取单条记录。"""
+    try:
+        engine = _get_engine()
+        result = engine.collection.get(ids=[doc_id], include=["documents", "metadatas"])
+        ids = result.get("ids", [])
+        if not ids:
+            return None
+        return {
+            "id": ids[0],
+            "document": (result.get("documents") or [""])[0],
+            "metadata": (result.get("metadatas") or [{}])[0],
+        }
+    except Exception as exc:
+        logger.warning("[MetricRegistry] get_by_id failed: %s", exc)
+        return None
+
+
+def delete_by_id(doc_id: str) -> bool:
+    """删除单条记录，返回是否成功。"""
+    try:
+        engine = _get_engine()
+        engine.collection.delete(ids=[doc_id])
+        logger.info("[MetricRegistry] deleted %s", doc_id)
+        return True
+    except Exception as exc:
+        logger.warning("[MetricRegistry] delete_by_id failed: %s", exc)
+        return False
+
+
+def search(query: str, doc_type: Optional[str] = None, top_k: int = 20) -> List[Dict[str, Any]]:
+    """关键词语义搜索，返回 [{id, document, metadata, distance}]。"""
+    try:
+        engine = _get_engine()
+        if engine.collection.count() == 0:
+            return []
+        embedding = engine._embed(query)
+        where: Optional[Dict] = {"doc_type": {"$eq": doc_type}} if doc_type else None
+        kwargs: Dict[str, Any] = {
+            "query_embeddings": [embedding],
+            "n_results": min(top_k, engine.collection.count()),
+            "include": ["documents", "metadatas", "distances"],
+        }
+        if where:
+            kwargs["where"] = where
+        results = engine.collection.query(**kwargs)
+        ids = results.get("ids", [[]])[0]
+        docs = results.get("documents", [[]])[0]
+        metas = results.get("metadatas", [[]])[0]
+        dists = results.get("distances", [[]])[0]
+        return [
+            {"id": i, "document": d, "metadata": m, "distance": dist}
+            for i, d, m, dist in zip(ids, docs, metas, dists)
+        ]
+    except Exception as exc:
+        logger.warning("[MetricRegistry] search failed: %s", exc)
+        return []
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# enrich_schema_context — B 提供给 Agent 层的核心接口
+# ─────────────────────────────────────────────────────────────────────────────
+
 def enrich_schema_context(skeleton: Dict[str, Any]) -> Dict[str, Any]:
     """
     接收 A 的 SchemaInspector.build_context() 输出，从 Metric Registry 补充语义字段。

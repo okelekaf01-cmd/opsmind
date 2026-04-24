@@ -244,6 +244,44 @@ TOOLS: List[Dict] = [
             }
         }
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "push_to_feishu",
+            "description": (
+                "将分析结果推送到飞书群或飞书多维表格（Bitable）。"
+                "file 模式：上传 Excel 文件到飞书群消息；"
+                "bitable 模式：创建多维表格并批量写入数据记录。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "mode": {
+                        "type": "string",
+                        "enum": ["file", "bitable"],
+                        "description": "推送模式：file=发文件到群，bitable=写多维表格"
+                    },
+                    "file_path": {
+                        "type": "string",
+                        "description": "要推送的文件路径（mode=file 时必填）"
+                    },
+                    "chat_id": {
+                        "type": "string",
+                        "description": "飞书群 chat_id（mode=file 时必填）"
+                    },
+                    "table_name": {
+                        "type": "string",
+                        "description": "多维表格名称（mode=bitable 时必填）"
+                    },
+                    "app_token": {
+                        "type": "string",
+                        "description": "已有 Bitable app token（可选，不填则自动新建）"
+                    }
+                },
+                "required": ["mode"]
+            }
+        }
+    },
 ]
 
 # 快速模式工具列表：去掉 run_code（沙箱），只保留标准分析三件套 + 知识库
@@ -1428,6 +1466,9 @@ class OpsMindAgent:
                     add_sum=bool(args.get("add_sum", True)),
                 )
 
+            elif name == "push_to_feishu":
+                return self._handle_push_to_feishu(args, file_path)
+
             # ── 数据仓库模式工具 ───────────────────────────────────────────────
             elif name == "db_list_tables":
                 return self._handle_db_list_tables(session_metadata)
@@ -2497,6 +2538,42 @@ tr:hover{{background:#eff6ff}}
             logger.warning("[Agent] export_to_excel failed: %s", exc)
             return json.dumps({"success": False, "error": str(exc)}, ensure_ascii=False)
 
+    def _handle_push_to_feishu(
+        self,
+        args: Dict[str, Any],
+        current_file_path: Optional[str],
+    ) -> str:
+        from src.services.feishu_pusher import FeishuPusher
+        pusher = FeishuPusher()
+        mode = args.get("mode", "file")
+        try:
+            if mode == "file":
+                fp = args.get("file_path") or current_file_path
+                if not fp:
+                    return json.dumps({"error": "未提供 file_path"}, ensure_ascii=False)
+                result = pusher.push_file(
+                    file_path=fp,
+                    chat_id=args.get("chat_id", ""),
+                )
+            else:
+                import pandas as pd
+                from pathlib import Path as _Path
+                fp = args.get("file_path") or current_file_path
+                records: list = []
+                if fp and _Path(fp).exists():
+                    ext = _Path(fp).suffix.lower()
+                    df = pd.read_excel(fp) if ext == ".xlsx" else pd.read_csv(fp)
+                    records = df.head(500).to_dict(orient="records")
+                result = pusher.push_bitable(
+                    table_name=args.get("table_name", "分析结果"),
+                    records=records,
+                    app_token=args.get("app_token"),
+                )
+            return json.dumps(result, ensure_ascii=False)
+        except Exception as exc:
+            logger.warning("[Agent] push_to_feishu failed: %s", exc)
+            return json.dumps({"success": False, "error": str(exc)}, ensure_ascii=False)
+
     def _handle_db_list_tables(
         self,
         session_metadata: Optional[Dict[str, Any]],
@@ -2626,6 +2703,14 @@ tr:hover{{background:#eff6ff}}
 
         # ── 保存 DataFrame 到 parquet/csv，挂载为会话数据文件 ──────────────
         df = result.dataframe
+
+        # 写入 session 级 DataFrame 缓存，供 Drilldown API 切片
+        if df is not None and not df.empty and session_id:
+            try:
+                from src.utils.df_cache import store as _df_store
+                _df_store(session_id, df)
+            except Exception:
+                pass
         export_dir = Path(self.charts_path).parent / "db_queries"
         export_dir.mkdir(parents=True, exist_ok=True)
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")

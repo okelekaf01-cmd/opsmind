@@ -250,3 +250,81 @@ async def stream_chat(
 def _sse(event: str, data: dict) -> str:
     """格式化单条 SSE 消息。"""
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+# ── Drilldown API ──────────────────────────────────────────────────────────────
+
+@router.post("/drilldown")
+async def drilldown(
+    request: Request,
+    current_user=Depends(get_current_user),
+):
+    """
+    按点击维度切片 session 最新 SQL 查询结果 DataFrame。
+
+    请求体：
+      {
+        "session_id": "...",
+        "filter_key": "month",          ← 点击的维度列
+        "filter_value": "2024-03",      ← 点击的值
+        "max_rows": 200                 ← 可选，默认 200
+      }
+
+    返回：
+      {"columns": [...], "rows": [...], "total": N, "filter_key": "...", "filter_value": "..."}
+    """
+    from src.services.guardrails import check_feature
+    if not check_feature("enable_drilldown"):
+        return JSONResponse(status_code=403, content={"detail": "Drill-down 功能已关闭"})
+
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=422, content={"detail": "无效的 JSON 请求体"})
+
+    session_id = (body.get("session_id") or "").strip()
+    filter_key = (body.get("filter_key") or "").strip()
+    filter_value = body.get("filter_value")
+    max_rows = int(body.get("max_rows") or 200)
+
+    if not session_id or not filter_key:
+        return JSONResponse(status_code=422, content={"detail": "session_id 和 filter_key 不能为空"})
+
+    from src.utils.df_cache import load as _df_load
+    df = _df_load(session_id)
+
+    if df is None:
+        return JSONResponse(status_code=404, content={"detail": "该会话暂无缓存数据，请先执行查询"})
+
+    if filter_key not in df.columns:
+        return JSONResponse(
+            status_code=422,
+            content={"detail": f"列 '{filter_key}' 不存在，可用列：{list(df.columns)}"},
+        )
+
+    try:
+        col = df[filter_key]
+        if filter_value is not None:
+            try:
+                typed_value = col.dtype.type(filter_value)
+            except (ValueError, TypeError):
+                typed_value = filter_value
+            filtered = df[col == typed_value]
+        else:
+            filtered = df[col.isna()]
+    except Exception as exc:
+        return JSONResponse(status_code=500, content={"detail": f"过滤失败: {exc}"})
+
+    total = len(filtered)
+    subset = filtered.head(max_rows)
+
+    rows = json.loads(subset.to_json(orient="records", force_ascii=False, date_format="iso"))
+
+    return JSONResponse(content={
+        "columns": list(subset.columns),
+        "rows": rows,
+        "total": total,
+        "truncated": total > max_rows,
+        "filter_key": filter_key,
+        "filter_value": filter_value,
+    })
