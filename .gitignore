@@ -66,6 +66,15 @@ sandbox/*.log
 
 # Claude Code 本地配置
 .claude/
+CLAUDE.md
+AGENTS.md
+
+# SSH 密钥（严禁提交）
+ssh/
+
+# 内部文档（不对外公开）
+deploy_debug_blog.md
+PRD_DataSpace_Analytics.md
 
 # 临时文件
 *.tmp
