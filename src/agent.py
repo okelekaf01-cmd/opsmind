@@ -15,11 +15,22 @@ import tempfile
 import threading
 from pathlib import Path
 from time import monotonic
-from typing import Dict, List, Optional, Any, Callable, Union, Tuple
+from typing import Dict, List, Optional, Any, Callable, Union, Tuple, Literal
 from datetime import datetime
 
 from openai import OpenAI
 from dotenv import load_dotenv
+from pydantic import BaseModel, Field
+
+# LangSmith 追踪（可选）：pip install langsmith，并在 .env 设置
+# LANGCHAIN_TRACING_V2=true  LANGCHAIN_API_KEY=<your-key>
+try:
+    from langsmith import traceable as _ls_traceable
+except ImportError:
+    def _ls_traceable(fn=None, **kwargs):  # type: ignore[misc]
+        if callable(fn):
+            return fn
+        return lambda f: f
 
 project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if project_root not in sys.path:
@@ -30,6 +41,7 @@ from src.utils.llm_timeouts import (
     LLM_TIMEOUT_SECONDS,
     MIN_AGENT_FINALIZATION_TIMEOUT_SECONDS,
 )
+from src.utils.json_utils import json_safe_dumps
 from src.utils.model_config import ModelRole, get_model, get_timeout
 from src.utils.chat_assets import (
     build_asset_download_url,
@@ -50,238 +62,181 @@ logger = logging.getLogger(__name__)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Tool Parameter Models（Pydantic → 自动生成 JSON Schema）
+# ─────────────────────────────────────────────────────────────────────────────
+
+class _QueryKBParams(BaseModel):
+    query: str = Field(description="用户的知识类问题")
+
+class _GetDataInfoParams(BaseModel):
+    file_path: str = Field(description="数据文件路径（.xlsx / .xls / .csv）")
+
+class _PlanAnalysisParams(BaseModel):
+    file_path: str = Field(description="数据文件路径（.xlsx / .xls / .csv）")
+    query: str = Field(description="具体的分析需求或问题")
+    domain: Optional[str] = Field(None, description=(
+        "业务领域（可选）。可选值：FINANCE（财务）、GROWTH（增长）、"
+        "HR（人力资源）、GOVT（政务）"
+    ))
+    logic: Optional[str] = Field(None, description=(
+        "分析逻辑模式（可选）。可选值：ACHIEVING、COMPOSITION、FLOW、"
+        "DISTRIBUTION、TREND、CORRELATION、COMPARISON、"
+        "GEOSPATIAL、QUALITY、PROCESS"
+    ))
+
+class _PlanAnalysisDBParams(BaseModel):
+    query: str = Field(description="分析需求")
+    domain: Optional[str] = Field(None)
+    logic: Optional[str] = Field(None)
+
+class _ExecuteAnalysisParams(BaseModel):
+    file_path: str = Field(description="数据文件路径（.xlsx / .xls / .csv）")
+    query: str = Field(description="具体的分析需求或问题")
+    chart_plan: Dict[str, Any] = Field(description="来自 plan_analysis 返回值的 chart_plan 字段，原样传入")
+    table_plan: Dict[str, Any] = Field(description="来自 plan_analysis 返回值的 table_plan 字段，原样传入")
+    domain: Optional[str] = Field(None, description="业务领域（可选，与 plan_analysis 保持一致）")
+    logic: Optional[str] = Field(None, description="分析逻辑模式（可选，与 plan_analysis 保持一致）")
+
+class _ExecuteAnalysisDBParams(BaseModel):
+    query: str = Field(description="分析需求")
+    chart_plan: Dict[str, Any] = Field(description="chart_plan 字段，原样传入")
+    table_plan: Dict[str, Any] = Field(description="table_plan 字段，原样传入")
+    domain: Optional[str] = Field(None)
+    logic: Optional[str] = Field(None)
+
+class _RunCodeParams(BaseModel):
+    code: str = Field(description=(
+        "完整 Python 分析代码。"
+        "不需要读取文件（df 已就绪）；"
+        "优先使用 declare_chart()/declare_table() 输出结果；"
+        "必要时使用 save_plotly() 输出自定义 Plotly 图表；"
+        "不要直接调用 fig.write_html()；"
+        "print() 输出的文字将作为分析结论返回给用户。"
+    ))
+    description: Optional[str] = Field(None, description="本次分析意图，一句话（用于进度展示）")
+
+class _ExportExcelParams(BaseModel):
+    file_path: str = Field(description="要导出的数据文件路径（.xlsx / .csv / .parquet）")
+    sheet_name: Optional[str] = Field(None, description="Sheet 名称，默认「数据」")
+    add_sum: Optional[bool] = Field(None, description="是否在最后一行添加 SUM 公式，默认 true")
+
+class _PushFeishuParams(BaseModel):
+    mode: Literal["file", "bitable"] = Field(description="推送模式：file=发文件到群，bitable=写多维表格")
+    file_path: Optional[str] = Field(None, description="要推送的文件路径（mode=file 时必填）")
+    chat_id: Optional[str] = Field(None, description="飞书群 chat_id（mode=file 时必填）")
+    table_name: Optional[str] = Field(None, description="多维表格名称（mode=bitable 时必填）")
+    app_token: Optional[str] = Field(None, description="已有 Bitable app token（可选，不填则自动新建）")
+
+class _DBListTablesParams(BaseModel):
+    pass
+
+class _DBDescribeTableParams(BaseModel):
+    table: str = Field(description="表名")
+
+class _DBSampleTableParams(BaseModel):
+    table: str = Field(description="表名")
+    limit: Optional[int] = Field(None, description="采样行数，默认 10，最大 100")
+
+class _DBExecuteSQLParams(BaseModel):
+    sql: str = Field(description="只读 SQL（单条 SELECT/WITH）")
+    purpose: Optional[str] = Field(None, description="本次查询的业务目的（一句话）")
+    limit: Optional[int] = Field(None, description="行数上限，默认 1000，最大 10000")
+
+class _PlanOutput(BaseModel):
+    """plan_analysis 工具返回值的结构契约，用于校验数据引擎输出。"""
+    success: bool
+    ok_charts: List[str] = Field(default_factory=list)
+    ok_tables: List[str] = Field(default_factory=list)
+    chart_plan: Dict[str, Any] = Field(default_factory=dict)
+    table_plan: Dict[str, Any] = Field(default_factory=dict)
+
+
+def _make_tool(name: str, description: str, params_cls: type) -> Dict:
+    """从 Pydantic 模型自动生成 OpenAI function-calling 工具 schema。"""
+    schema = params_cls.model_json_schema()
+    schema.pop("title", None)
+    if "properties" in schema:
+        cleaned: Dict[str, Any] = {}
+        for k, prop in schema["properties"].items():
+            prop = dict(prop)
+            prop.pop("title", None)
+            # 将 anyOf([X, null]) 简化为 X，兼容 OpenAI schema 格式
+            if "anyOf" in prop:
+                non_null = [t for t in prop["anyOf"] if t.get("type") != "null"]
+                if len(non_null) == 1:
+                    desc = prop.get("description")
+                    prop = dict(non_null[0])
+                    prop.pop("title", None)
+                    if desc:
+                        prop["description"] = desc
+            cleaned[k] = prop
+        schema["properties"] = cleaned
+    return {
+        "type": "function",
+        "function": {"name": name, "description": description, "parameters": schema},
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Tool Schemas（DeepSeek function calling 格式）
 # ─────────────────────────────────────────────────────────────────────────────
 
 TOOLS: List[Dict] = [
-    {
-        "type": "function",
-        "function": {
-            "name": "query_knowledge_base",
-            "description": (
-                "查询企业知识库，适用于政策/制度/规范/流程等知识类问题。"
-                "例如：请假流程、费用报销规定、考勤制度、安全规范等。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {
-                        "type": "string",
-                        "description": "用户的知识类问题"
-                    }
-                },
-                "required": ["query"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_data_info",
-            "description": (
-                "获取数据文件的基本信息（列名、数据类型、行数、前3行样本）。"
-                "在执行数据分析前调用，帮助了解数据结构，以便更准确地进行后续分析。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "file_path": {
-                        "type": "string",
-                        "description": "数据文件路径（.xlsx / .xls / .csv）"
-                    }
-                },
-                "required": ["file_path"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "plan_analysis",
-            "description": (
-                "制定数据分析计划：确定需要生成的图表/表格类型及列映射配置。"
-                "返回 chart_plan 和 table_plan，不渲染任何图表。"
-                "调用前请先调用 get_data_info 了解数据结构。"
-                "若 skip_charts 非空，说明部分图表因列映射失败被跳过，"
-                "可修改 chart_plan 后再调用 execute_analysis。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "file_path": {
-                        "type": "string",
-                        "description": "数据文件路径（.xlsx / .xls / .csv）"
-                    },
-                    "query": {
-                        "type": "string",
-                        "description": "具体的分析需求或问题"
-                    },
-                    "domain": {
-                        "type": "string",
-                        "description": (
-                            "业务领域（可选）。可选值：FINANCE（财务）、GROWTH（增长）、"
-                            "HR（人力资源）、GOVT（政务）"
-                        )
-                    },
-                    "logic": {
-                        "type": "string",
-                        "description": (
-                            "分析逻辑模式（可选）。可选值：ACHIEVING、COMPOSITION、FLOW、"
-                            "DISTRIBUTION、TREND、CORRELATION、COMPARISON、"
-                            "GEOSPATIAL、QUALITY、PROCESS"
-                        )
-                    }
-                },
-                "required": ["file_path", "query"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "execute_analysis",
-            "description": (
-                "执行数据分析：根据 plan_analysis 返回的计划渲染图表、生成表格、撰写洞察。"
-                "必须先调用 plan_analysis 获得 chart_plan 和 table_plan，再调用此工具。"
-                "此阶段不再做规划决策，直接执行并返回完整分析结果。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "file_path": {
-                        "type": "string",
-                        "description": "数据文件路径（.xlsx / .xls / .csv）"
-                    },
-                    "query": {
-                        "type": "string",
-                        "description": "具体的分析需求或问题"
-                    },
-                    "chart_plan": {
-                        "type": "object",
-                        "description": "来自 plan_analysis 返回值的 chart_plan 字段，原样传入"
-                    },
-                    "table_plan": {
-                        "type": "object",
-                        "description": "来自 plan_analysis 返回值的 table_plan 字段，原样传入"
-                    },
-                    "domain": {
-                        "type": "string",
-                        "description": "业务领域（可选，与 plan_analysis 保持一致）"
-                    },
-                    "logic": {
-                        "type": "string",
-                        "description": "分析逻辑模式（可选，与 plan_analysis 保持一致）"
-                    }
-                },
-                "required": ["file_path", "query", "chart_plan", "table_plan"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "run_code",
-            "description": (
-                "在安全隔离沙箱中执行 Python 数据分析代码。"
-                "沙箱已预加载：df（当前数据文件的 DataFrame）、OUTPUT_DIR（图表输出目录）。"
-                "优先使用 declare_chart(df, chart_type, title='', **config) 和 "
-                "declare_table(df, table_type='sorted', title='', **config) 声明图表和表格。"
-                "仅当主路径无法覆盖时，才使用 save_plotly(fig, filename, chart_type, title) 作为逃生通道。"
-                "严禁直接调用 fig.write_html()。"
-                "分析结论用 print() 输出（支持内联图表标记 [[chart_ref:bar]]）。"
-                "若执行失败，返回值包含 stderr 和 available_columns，可据此修正代码后重试。"
-                "调用前请先通过 get_data_info 确认列名，避免 KeyError。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "code": {
-                        "type": "string",
-                        "description": (
-                            "完整 Python 分析代码。"
-                            "不需要读取文件（df 已就绪）；"
-                            "优先使用 declare_chart()/declare_table() 输出结果；"
-                            "必要时使用 save_plotly() 输出自定义 Plotly 图表；"
-                            "不要直接调用 fig.write_html()；"
-                            "print() 输出的文字将作为分析结论返回给用户。"
-                        )
-                    },
-                    "description": {
-                        "type": "string",
-                        "description": "本次分析意图，一句话（用于进度展示）"
-                    }
-                },
-                "required": ["code"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "export_to_excel",
-            "description": (
-                "将当前分析结果或指定数据导出为格式化 Excel 文件（.xlsx）。"
-                "表头带主题色背景，数字列自动千位分隔符，末行自动加 SUM 公式。"
-                "返回可下载的文件路径。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "file_path": {
-                        "type": "string",
-                        "description": "要导出的数据文件路径（.xlsx / .csv / .parquet）"
-                    },
-                    "sheet_name": {
-                        "type": "string",
-                        "description": "Sheet 名称，默认「数据」"
-                    },
-                    "add_sum": {
-                        "type": "boolean",
-                        "description": "是否在最后一行添加 SUM 公式，默认 true"
-                    }
-                },
-                "required": ["file_path"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "push_to_feishu",
-            "description": (
-                "将分析结果推送到飞书群或飞书多维表格（Bitable）。"
-                "file 模式：上传 Excel 文件到飞书群消息；"
-                "bitable 模式：创建多维表格并批量写入数据记录。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "mode": {
-                        "type": "string",
-                        "enum": ["file", "bitable"],
-                        "description": "推送模式：file=发文件到群，bitable=写多维表格"
-                    },
-                    "file_path": {
-                        "type": "string",
-                        "description": "要推送的文件路径（mode=file 时必填）"
-                    },
-                    "chat_id": {
-                        "type": "string",
-                        "description": "飞书群 chat_id（mode=file 时必填）"
-                    },
-                    "table_name": {
-                        "type": "string",
-                        "description": "多维表格名称（mode=bitable 时必填）"
-                    },
-                    "app_token": {
-                        "type": "string",
-                        "description": "已有 Bitable app token（可选，不填则自动新建）"
-                    }
-                },
-                "required": ["mode"]
-            }
-        }
-    },
+    _make_tool(
+        "query_knowledge_base",
+        "查询企业知识库，适用于政策/制度/规范/流程等知识类问题。"
+        "例如：请假流程、费用报销规定、考勤制度、安全规范等。",
+        _QueryKBParams,
+    ),
+    _make_tool(
+        "get_data_info",
+        "获取数据文件的基本信息（列名、数据类型、行数、前3行样本）。"
+        "在执行数据分析前调用，帮助了解数据结构，以便更准确地进行后续分析。",
+        _GetDataInfoParams,
+    ),
+    _make_tool(
+        "plan_analysis",
+        "制定数据分析计划：确定需要生成的图表/表格类型及列映射配置。"
+        "返回 chart_plan 和 table_plan，不渲染任何图表。"
+        "调用前请先调用 get_data_info 了解数据结构。"
+        "若 skip_charts 非空，说明部分图表因列映射失败被跳过，"
+        "可修改 chart_plan 后再调用 execute_analysis。",
+        _PlanAnalysisParams,
+    ),
+    _make_tool(
+        "execute_analysis",
+        "执行数据分析：根据 plan_analysis 返回的计划渲染图表、生成表格、撰写洞察。"
+        "必须先调用 plan_analysis 获得 chart_plan 和 table_plan，再调用此工具。"
+        "此阶段不再做规划决策，直接执行并返回完整分析结果。",
+        _ExecuteAnalysisParams,
+    ),
+    _make_tool(
+        "run_code",
+        "在安全隔离沙箱中执行 Python 数据分析代码。"
+        "沙箱已预加载：df（当前数据文件的 DataFrame）、OUTPUT_DIR（图表输出目录）。"
+        "优先使用 declare_chart(df, chart_type, title='', **config) 和 "
+        "declare_table(df, table_type='sorted', title='', **config) 声明图表和表格。"
+        "仅当主路径无法覆盖时，才使用 save_plotly(fig, filename, chart_type, title) 作为逃生通道。"
+        "严禁直接调用 fig.write_html()。"
+        "分析结论用 print() 输出（支持内联图表标记 [[chart_ref:bar]]）。"
+        "若执行失败，返回值包含 stderr 和 available_columns，可据此修正代码后重试。"
+        "调用前请先通过 get_data_info 确认列名，避免 KeyError。",
+        _RunCodeParams,
+    ),
+    _make_tool(
+        "export_to_excel",
+        "将当前分析结果或指定数据导出为格式化 Excel 文件（.xlsx）。"
+        "表头带主题色背景，数字列自动千位分隔符，末行自动加 SUM 公式。"
+        "返回可下载的文件路径。",
+        _ExportExcelParams,
+    ),
+    _make_tool(
+        "push_to_feishu",
+        "将分析结果推送到飞书群或飞书多维表格（Bitable）。"
+        "file 模式：上传 Excel 文件到飞书群消息；"
+        "bitable 模式：创建多维表格并批量写入数据记录。",
+        _PushFeishuParams,
+    ),
 ]
 
 # 快速模式工具列表：去掉 run_code（沙箱），只保留标准分析三件套 + 知识库
@@ -564,7 +519,7 @@ class OpsMindAgent:
                 )
             )
         sample = data_info.get("sample", []) or []
-        sample_text = json.dumps(sample[:3], ensure_ascii=False, default=str) if sample else "[]"
+        sample_text = json_safe_dumps(sample[:3], ensure_ascii=False) if sample else "[]"
         return (
             f"行数: {data_info.get('rows', 0)}\n"
             f"列数: {data_info.get('columns', 0)}\n"
@@ -700,6 +655,7 @@ class OpsMindAgent:
     # 公开入口
     # ─────────────────────────────────────────────────────────────────────────
 
+    @_ls_traceable(name="OpsMind Agent Run")
     def run(self,
             query: str,
             file_path: Optional[str] = None,
@@ -999,6 +955,10 @@ class OpsMindAgent:
         # ── 构建初始 messages ────────────────────────────────────────────────
         session_metadata = dict(session_metadata or {})
         system_prompt = self._build_system_prompt(file_path, session_metadata, plan_role=plan_role)
+        # Priority 2: Skill 注入 — 按 query 关键词匹配并加载相关分析规范
+        skill_text = self._load_relevant_skills(query)
+        if skill_text:
+            system_prompt = skill_text + system_prompt
         raw_history = (session_messages or [])[-10:]
         self._analysis_memory_snapshot = self._extract_recent_analysis_memory(raw_history, file_path)
         analysis_memory_message = self._build_analysis_memory_message(self._analysis_memory_snapshot)
@@ -1096,6 +1056,7 @@ class OpsMindAgent:
             # ── 执行所有工具调用 ─────────────────────────────────────────────
             failed_tool_reflections: List[str] = []
             terminal_analysis_succeeded = False
+            plan_succeeded_this_round = False  # Priority 3: 阶段防火墙跟踪
             for tc in msg.tool_calls:
                 tool_name = tc.function.name
                 try:
@@ -1161,16 +1122,29 @@ class OpsMindAgent:
                         ensure_ascii=False
                     )
                 else:
-                    call_fingerprints.add(fingerprint)
-                    tool_result = self._execute_tool(
-                        tool_name,
-                        args,
-                        file_path,
-                        session_id=session_id,
-                        session_metadata=session_metadata,
-                        progress_callback=progress_callback,
-                        agent_trace=agent_trace,
-                    )
+                    # Priority 1: Pre-tool Hook 硬约束拦截（代码层，优先于实际执行）
+                    hook_result = self._pre_tool_hook(tool_name, args)
+                    if hook_result is not None:
+                        logger.warning("[Agent] Hook 拦截: %s", tool_name)
+                        self._record_trace(
+                            agent_trace,
+                            progress_callback,
+                            f"硬约束拦截 `{tool_name}`：参数验证未通过，已阻断执行。",
+                            phase="guardrail",
+                            level="warning",
+                        )
+                        tool_result = hook_result
+                    else:
+                        call_fingerprints.add(fingerprint)
+                        tool_result = self._execute_tool(
+                            tool_name,
+                            args,
+                            file_path,
+                            session_id=session_id,
+                            session_metadata=session_metadata,
+                            progress_callback=progress_callback,
+                            agent_trace=agent_trace,
+                        )
 
                 # 方案 B：修复 status 判断，兼容 {"success": false} 和 {"error": ...} 两种格式
                 try:
@@ -1212,6 +1186,9 @@ class OpsMindAgent:
                     )
                 if (not _is_error) and self._is_terminal_analysis_tool_success(tool_name, _rd):
                     terminal_analysis_succeeded = True
+                # Priority 3: 记录 plan_analysis 成功，供阶段防火墙使用
+                if (not _is_error) and tool_name == "plan_analysis":
+                    plan_succeeded_this_round = True
                 self._emit_progress(progress_callback, "tool", tool_event)
 
                 # 追加 tool result 消息
@@ -1220,6 +1197,11 @@ class OpsMindAgent:
                     "tool_call_id": tc.id,
                     "content": tool_result
                 })
+
+            # Priority 3: 阶段防火墙 — plan 成功后压缩规划上下文，为执行阶段释放 context
+            if plan_succeeded_this_round and not terminal_analysis_succeeded:
+                messages = OpsMindAgent._compress_planning_phase(messages)
+                logger.info("[Agent] 阶段防火墙：规划阶段上下文已压缩，进入执行阶段")
 
             if terminal_analysis_succeeded:
                 """
@@ -1502,6 +1484,69 @@ class OpsMindAgent:
             logger.error(f"[Agent] 工具 {name} 执行异常: {e}", exc_info=True)
             return json.dumps({"error": str(e)}, ensure_ascii=False)
 
+    # ─────────────────────────────────────────────────────────────────────────
+    # Priority 1: Pre-tool Hook 硬约束拦截层
+    # 借鉴 Harness Engineering：将约束从 prompt 软指令移到代码执行层（100% 执行）
+    # ─────────────────────────────────────────────────────────────────────────
+
+    _DML_RE = re.compile(
+        r"^\s*(DROP|DELETE|TRUNCATE|INSERT|UPDATE|ALTER|CREATE|REPLACE|MERGE)\b",
+        re.IGNORECASE,
+    )
+    _RUN_CODE_DANGER_PATTERNS = [
+        (r"os\.system\s*\(", "os.system()"),
+        (r"\bsubprocess\b", "subprocess"),
+        (r"__import__\s*\(", "__import__()"),
+        (r"open\s*\([^)]*['\"]w['\"]", "open()写文件"),
+        (r"shutil\.(rmtree|move)\s*\(", "shutil文件操作"),
+        (r"\beval\s*\(", "eval()"),
+        (r"\bexec\s*\(", "exec()"),
+    ]
+    _REQUIRED_PARAMS: Dict[str, List[str]] = {
+        "plan_analysis": ["query"],
+        "execute_analysis": ["chart_plan", "table_plan"],
+        "db_execute_sql": ["sql"],
+        "run_code": ["code"],
+    }
+
+    def _pre_tool_hook(self, tool_name: str, args: Dict) -> Optional[str]:
+        """
+        工具调用前同步拦截（Harness Engineering 硬约束层）。
+        返回 None 表示放行；返回 JSON 字符串表示拦截并以此作为工具返回值。
+        代码层约束，不依赖 LLM 自律，100% 执行。
+        """
+        # ── db_execute_sql：阻断 DML/DDL ──────────────────────────────────
+        if tool_name == "db_execute_sql":
+            sql = str(args.get("sql", "")).strip()
+            m = self._DML_RE.search(sql)
+            if m:
+                keyword = m.group(1).upper()
+                return json.dumps(
+                    {"error": f"硬约束拦截：禁止 {keyword} 等破坏性 SQL，只允许 SELECT/WITH 只读查询"},
+                    ensure_ascii=False,
+                )
+
+        # ── run_code：阻断危险系统调用 ────────────────────────────────────
+        if tool_name == "run_code":
+            code = str(args.get("code", ""))
+            for pattern, label in self._RUN_CODE_DANGER_PATTERNS:
+                if re.search(pattern, code):
+                    return json.dumps(
+                        {"error": f"硬约束拦截：run_code 检测到危险操作 {label}，禁止执行"},
+                        ensure_ascii=False,
+                    )
+
+        # ── 通用：必填参数非空验证 ────────────────────────────────────────
+        for param in self._REQUIRED_PARAMS.get(tool_name, []):
+            val = args.get(param)
+            if val is None or val == "" or val == {} or val == []:
+                return json.dumps(
+                    {"error": f"硬约束拦截：{tool_name} 必填参数 '{param}' 为空，请补充后重试"},
+                    ensure_ascii=False,
+                )
+
+        return None  # 放行
+
     def _emit_progress(
         self,
         progress_callback: Optional[Callable[[str, Dict[str, Any]], None]],
@@ -1595,6 +1640,89 @@ class OpsMindAgent:
                 result.append({**msg, "content": compressed})
             else:
                 result.append(msg)
+        return result
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # Priority 2: Skill 文件加载（借鉴 Hermes Agent GEPA 机制）
+    # Priority 3: 阶段防火墙压缩（借鉴 CAAF Atomic Decomposition）
+    # ─────────────────────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _load_relevant_skills(query: str) -> str:
+        """
+        按 query 关键词匹配 data/skills/*.md 技能文件并加载内容。
+        每个技能文件首行格式：# keywords: kw1, kw2, ...
+        匹配命中的技能注入 ReAct 循环的 system prompt，减少 LLM 推理负担。
+        """
+        skills_dir = Path(project_root) / "data" / "skills"
+        if not skills_dir.is_dir():
+            return ""
+
+        q = query.lower()
+        matched: List[str] = []
+
+        for skill_file in sorted(skills_dir.glob("*.md")):
+            try:
+                text = skill_file.read_text(encoding="utf-8")
+            except Exception:
+                continue
+
+            first_line = text.split("\n")[0].strip()
+            if not first_line.startswith("# keywords:"):
+                continue
+
+            keywords = [kw.strip() for kw in first_line[len("# keywords:"):].split(",")]
+            if not any(kw and kw in q for kw in keywords):
+                continue
+
+            body = "\n".join(text.split("\n")[1:]).strip()
+            if len(body) > 1200:
+                body = body[:1200] + "…"
+            matched.append(f"### 相关分析技能：{skill_file.stem}\n{body}")
+
+        if not matched:
+            return ""
+
+        return (
+            "【智能技能库 — 根据本次问题自动加载的分析规范，请优先遵循】\n"
+            + "\n\n".join(matched)
+            + "\n---\n"
+        )
+
+    @staticmethod
+    def _compress_planning_phase(messages: List[Dict]) -> List[Dict]:
+        """
+        上下文防火墙（CAAF Atomic Decomposition）：
+        plan_analysis 成功后调用，将 get_data_info 的 tool 结果
+        压缩为仅含列名和行数的精简摘要，防止规划阶段数据污染执行阶段决策。
+        """
+        result: List[Dict] = []
+        for msg in messages:
+            if msg.get("role") != "tool":
+                result.append(msg)
+                continue
+            try:
+                content = json.loads(msg.get("content", "{}"))
+            except json.JSONDecodeError:
+                result.append(msg)
+                continue
+
+            # 压缩 get_data_info 的成功结果（column_info 是唯一标识符）
+            if content.get("success") and "column_info" in content:
+                col_names = [
+                    c.get("name") for c in content.get("column_info", []) if c.get("name")
+                ]
+                slim = {
+                    "success": True,
+                    "rows": content.get("rows"),
+                    "columns": content.get("columns"),
+                    "col_names": col_names,
+                    "_firewall": "phase_boundary_compressed",
+                }
+                result.append({**msg, "content": json.dumps(slim, ensure_ascii=False)})
+            else:
+                result.append(msg)
+
         return result
 
     @staticmethod
@@ -2123,6 +2251,10 @@ class OpsMindAgent:
             f"[Agent] plan_analysis 完成: ok_charts={payload['ok_charts']}, "
             f"skip={list(payload['skip_charts'].keys())}, ok_tables={payload['ok_tables']}"
         )
+        try:
+            _PlanOutput(**payload)
+        except Exception as _ve:
+            logger.warning(f"[Agent] plan_analysis 输出字段校验失败: {_ve}")
         return json.dumps(payload, ensure_ascii=False)
 
     def _handle_execute_analysis(self,
@@ -2583,7 +2715,7 @@ tr:hover{{background:#eff6ff}}
             tables = connector.list_tables()
         except Exception as exc:  # noqa: BLE001
             return json.dumps({"success": False, "error": str(exc)}, ensure_ascii=False)
-        return json.dumps(
+        return json_safe_dumps(
             {
                 "success": True,
                 "dialect": connector.dialect,
@@ -2608,7 +2740,7 @@ tr:hover{{background:#eff6ff}}
         except Exception as exc:  # noqa: BLE001
             return json.dumps({"success": False, "error": str(exc)}, ensure_ascii=False)
         desc["success"] = True
-        return json.dumps(desc, ensure_ascii=False, default=str)
+        return json_safe_dumps(desc, ensure_ascii=False)
 
     def _handle_db_sample_table(
         self,
@@ -2625,8 +2757,8 @@ tr:hover{{background:#eff6ff}}
         except Exception as exc:  # noqa: BLE001
             return json.dumps({"success": False, "error": str(exc)}, ensure_ascii=False)
         if not result.success:
-            return json.dumps({"success": False, "error": result.error}, ensure_ascii=False)
-        return json.dumps(
+            return json_safe_dumps({"success": False, "error": result.error}, ensure_ascii=False)
+        return json_safe_dumps(
             {
                 "success": True,
                 "table": table,
@@ -2699,7 +2831,7 @@ tr:hover{{background:#eff6ff}}
                     "risk_level": result.validation.risk_level if result.validation else "high",
                 } if result.validation else None,
             }
-            return json.dumps(payload, ensure_ascii=False)
+            return json_safe_dumps(payload, ensure_ascii=False)
 
         # ── 保存 DataFrame 到 parquet/csv，挂载为会话数据文件 ──────────────
         df = result.dataframe
@@ -2774,7 +2906,7 @@ tr:hover{{background:#eff6ff}}
             ),
         }
 
-        return json.dumps(
+        return json_safe_dumps(
             {
                 "success": True,
                 "row_count": result.row_count,
@@ -2788,7 +2920,6 @@ tr:hover{{background:#eff6ff}}
                 "message": self._last_db_query_export["message"],
             },
             ensure_ascii=False,
-            default=str,
         )
 
     def _build_system_prompt(

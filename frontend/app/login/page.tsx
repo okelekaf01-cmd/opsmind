@@ -348,6 +348,10 @@ export default function LoginPage() {
           <UserPlus size={16} />
           {heading.switchText}
         </button>
+
+        <a href="/" className="back-home">
+          ← 返回首页
+        </a>
       </form>
 
       <style jsx>{shellStyles}</style>
@@ -568,6 +572,19 @@ const shellStyles = `
           padding: 12px 16px;
           font-weight: 700;
           cursor: pointer;
+        }
+
+        .back-home {
+          display: block;
+          text-align: center;
+          font-size: 13px;
+          color: rgba(255, 255, 255, 0.38);
+          text-decoration: none;
+          padding: 4px 0;
+        }
+
+        .back-home:hover {
+          color: rgba(255, 255, 255, 0.65);
         }
 
         @keyframes loginRise {
