@@ -49,6 +49,8 @@ logs/
 data/**
 !data/**/
 !data/**/.gitkeep
+# 分析技能文件（代码相关，需跟踪）
+!data/skills/**
 
 # 测试文件
 tests/
