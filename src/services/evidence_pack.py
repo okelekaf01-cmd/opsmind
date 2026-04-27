@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from src.utils.database import ChatDatabase
+from src.utils.json_utils import json_safe_dumps
 
 _db: Optional[ChatDatabase] = None
 
@@ -65,14 +66,14 @@ class EvidencePack:
                     _now_iso(),
                     1 if verified else 0,
                     execution_mode,
-                    json.dumps(tool_calls_log, ensure_ascii=False),
-                    json.dumps(
+                    json_safe_dumps(tool_calls_log, ensure_ascii=False),
+                    json_safe_dumps(
                         artifacts if artifacts else {"charts": [], "tables": [], "downloads": []},
                         ensure_ascii=False,
                     ),
                     model_version or "",
                     data_fingerprint,
-                    json.dumps(error_info, ensure_ascii=False) if error_info else None,
+                    json_safe_dumps(error_info, ensure_ascii=False) if error_info else None,
                 ),
             )
             conn.commit()
@@ -131,7 +132,7 @@ class EvidencePack:
                     session_id,
                     user_id,
                     pack_id,
-                    json.dumps(metadata or {}, ensure_ascii=False),
+                    json_safe_dumps(metadata or {}, ensure_ascii=False),
                     _now_iso(),
                 ),
             )

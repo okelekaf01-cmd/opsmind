@@ -35,6 +35,7 @@ from src.api.deps import get_opsmind_core
 from src.api.schemas import ChatRequest
 from src.main_workflow import OpsMindCore
 from src.utils.chat_assets import build_chart_items, build_table_items
+from src.utils.json_utils import json_safe_dumps
 from src.utils.llm_timeouts import API_REQUEST_TIMEOUT_SECONDS
 
 router = APIRouter()
@@ -249,7 +250,7 @@ async def stream_chat(
 
 def _sse(event: str, data: dict) -> str:
     """格式化单条 SSE 消息。"""
-    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+    return f"event: {event}\ndata: {json_safe_dumps(data, ensure_ascii=False)}\n\n"
 
 
 # ── Drilldown API ──────────────────────────────────────────────────────────────
