@@ -1,24 +1,30 @@
-"""OpsMind 多表 AI 知识库构建 CLI —— 阶段零·周期 1 交付物。
+"""OpsMind 多表 AI 知识库构建 CLI —— 阶段零·周期 1+2 交付物。
 
 PRD 阶段零要点（严格对齐）：
   - 任意 CSV 数仓通过**显式导入流程**加载进 DuckDB（真 SQL，非 pandas 伪 SQL）
   - Agent 运行时对 DATA_DICTIONARY 不可见：**本脚本严禁接收或读取任何字典文件路径**
-  - 导入成功后立即触发知识库四层构建的上游素材（周期 2 再消费）
+  - 导入成功后立即触发知识库四层构建的上游素材
   - 工具本身数据集无关；CloudWork 仅作为首个验证场景
 
 命令：
-  # 1. 导入 + profiling + 导出报告
+  # 1. 导入 + profiling + 导出报告（周期 1）
   python -m scripts.build_kb ingest \\
       --csv-dir <path-to-csv-dir> \\
       --db-path data/dataspaces/<space_id>.duckdb \\
       --report-path data/dataspaces/<space_id>.import_report.json
 
-  # 2. 对已导入 DB 做 schema 快照（复用 SchemaInspector）
+  # 2. 对已导入 DB 做 schema 快照（周期 1，复用 SchemaInspector）
   python -m scripts.build_kb describe \\
       --db-path data/dataspaces/<space_id>.duckdb \\
       --schema-path data/dataspaces/<space_id>.schema_context.json
 
-周期 1 交付目标：能回答"库里有哪些表"。阶段交付品即 ingest + describe 两个命令跑通。
+  # 3. 构建 KB 三层（周期 2 末新增）
+  python -m scripts.build_kb build \\
+      --space-id <space_id> \\
+      --report data/dataspaces/<space_id>.import_report.json \\
+      [--llm]                  # 启用真实 DeepSeek LLM 推断（需 .env 中 DEEPSEEK_API_KEY）
+      [--force-rebuild]        # 忽略已存在的 KB 记录全部重建
+      [--batch-size 8] [--workers 4]
 """
 from __future__ import annotations
 
@@ -32,6 +38,13 @@ from pathlib import Path
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
+
+# 加载项目根目录 .env（DEEPSEEK_API_KEY 等）
+try:
+    from dotenv import load_dotenv
+    load_dotenv(dotenv_path=_PROJECT_ROOT / ".env")
+except Exception:  # noqa: BLE001
+    pass
 
 from src.services.dataset_ingestor import DatasetIngestor, write_report_json
 
@@ -130,6 +143,95 @@ def cmd_describe(args: argparse.Namespace) -> int:
     return 0
 
 
+# ── 子命令：build（周期 2 末新增） ──────────────────────────────────────────
+
+
+def _make_deepseek_callable():
+    """构造一个调用 DeepSeek Chat 的 llm_callable，期望返回 JSON 字符串。"""
+    import os
+    from openai import OpenAI
+
+    api_key = os.getenv("DEEPSEEK_API_KEY")
+    api_base = os.getenv("DEEPSEEK_API_BASE")
+    if not api_key:
+        raise RuntimeError("DEEPSEEK_API_KEY 未设置；无法启用 --llm")
+    model = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
+    client = OpenAI(api_key=api_key, base_url=api_base)
+    logger.info("[build_kb] DeepSeek llm_callable 就绪 model=%s", model)
+
+    # 用闭包记录最近一次 prompt + response 样本，写到 sample 文件供调优
+    last_sample: dict = {"prompt": None, "response": None}
+
+    def call(prompt: str) -> str:
+        try:
+            resp = client.chat.completions.create(
+                model=model,
+                messages=[{"role": "user", "content": prompt}],
+                temperature=0.1,
+                response_format={"type": "json_object"},
+                timeout=60,
+            )
+            content = resp.choices[0].message.content or ""
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[build_kb] DeepSeek 调用失败: %s", exc)
+            raise
+        last_sample["prompt"] = prompt
+        last_sample["response"] = content
+        return content
+
+    call._last_sample = last_sample  # type: ignore[attr-defined]
+    return call
+
+
+def cmd_build(args: argparse.Namespace) -> int:
+    space_id = args.space_id.strip()
+    report_path = Path(args.report).resolve()
+    if not report_path.exists():
+        logger.error("import_report 不存在: %s", report_path)
+        return 2
+
+    from src.services.dataspace import DataSpace
+    from src.services.knowledge_base import build_kb_for_dataspace
+
+    # 直接构造 DataSpace 对象，让 KB 文件用人类可读的 space-id（如 cloudwork-real）
+    # 而非 registry 自动生成的 32 位 hex。Registry 注册留给 main_workflow 周期 3 接入。
+    space = DataSpace(
+        id=space_id,
+        name=space_id,
+        db_path="",
+        ingest_report_path=str(report_path),
+    )
+
+    llm_callable = None
+    if args.llm:
+        llm_callable = _make_deepseek_callable()
+
+    summary = build_kb_for_dataspace(
+        space,
+        ingest_report_path=str(report_path),
+        llm_callable=llm_callable,
+        batch_size=int(args.batch_size),
+        max_workers=int(args.workers),
+        force_rebuild=bool(args.force_rebuild),
+    )
+
+    _print_ascii(f"[OK] KB built for dataspace_id={space.id} (name={space.name})")
+    _print_ascii(json.dumps(summary, ensure_ascii=False, indent=2))
+
+    # 抓一个 prompt+response 样本写盘，方便调 prompt
+    if llm_callable is not None and getattr(llm_callable, "_last_sample", {}).get("prompt"):
+        sample_path = Path(args.sample_out) if args.sample_out else (
+            report_path.parent / f"{space.id}.llm_sample.json"
+        )
+        sample_path.write_text(
+            json.dumps(llm_callable._last_sample, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        _print_ascii(f"[OK] LLM sample (last batch) -> {sample_path}")
+
+    return 0
+
+
 # ── main ─────────────────────────────────────────────────────────────────────
 
 
@@ -162,6 +264,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_desc.add_argument("--max-tables", type=int, default=100,
                         help="最多输出多少张表（默认 100）")
     p_desc.set_defaults(func=cmd_describe)
+
+    # build（KB 三层构建，周期 2 末新增）
+    p_build = sub.add_parser(
+        "build",
+        help="构建 KB 三层（SemanticStore + RelationGraph + QualityProfile）",
+    )
+    p_build.add_argument("--space-id", required=True,
+                         help="DataSpace name；不存在则自动注册")
+    p_build.add_argument("--report", required=True,
+                         help="import_report.json 路径（来自 ingest 子命令）")
+    p_build.add_argument("--llm", action="store_true",
+                         help="启用 DeepSeek LLM 推断；不传则走 profile-only 兜底")
+    p_build.add_argument("--force-rebuild", action="store_true",
+                         help="忽略已有 KB 记录全量重建")
+    p_build.add_argument("--batch-size", type=int, default=8,
+                         help="单次 LLM 调用塞几张表（默认 8）")
+    p_build.add_argument("--workers", type=int, default=4,
+                         help="并发 batch 数（默认 4）")
+    p_build.add_argument("--sample-out", default=None,
+                         help="保存最后一次 LLM prompt+response 到此 JSON 文件；"
+                              "默认 <report_dir>/<space_id>.llm_sample.json")
+    p_build.set_defaults(func=cmd_build)
 
     return p
 

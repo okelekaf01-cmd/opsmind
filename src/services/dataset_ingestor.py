@@ -53,6 +53,10 @@ class TableProfile:
     row_count: int
     columns: List[ColumnProfile] = field(default_factory=list)
     pk_candidates: List[str] = field(default_factory=list)
+    # 复合 PK 候选（周期 2 末新增）：每项是一组列名，例如
+    # [["tenant_id", "snapshot_date"], ["tenant_id", "feature_key"]]
+    # 当 pk_candidates 已有单列 PK 时，本字段通常为空（避免冗余）。
+    composite_pk_candidates: List[List[str]] = field(default_factory=list)
     load_errors: List[str] = field(default_factory=list)
 
 
@@ -122,12 +126,23 @@ class DatasetIngestor:
         sample_size_for_profile: int = 5,
         fk_overlap_sample: int = 500,
         overwrite_tables: bool = True,
+        # 复合 PK 检测参数（周期 2 末新增）
+        composite_pk_max_combos: int = 2,            # 默认 2 列；fact_ 表自动扩到 3
+        composite_pk_max_combos_fact: int = 3,
+        composite_pk_max_columns: int = 12,           # 候选列数上限，超出按 distinct_count 截断
+        composite_pk_probe_limit: int = 200_000,      # 抽样行数；表小于此值时全表探测
     ) -> None:
         self.csv_dir = Path(csv_dir).resolve()
         self.db_path = Path(db_path).resolve()
         self.sample_size_for_profile = max(1, int(sample_size_for_profile))
         self.fk_overlap_sample = max(50, int(fk_overlap_sample))
         self.overwrite_tables = overwrite_tables
+        self.composite_pk_max_combos = max(2, int(composite_pk_max_combos))
+        self.composite_pk_max_combos_fact = max(
+            self.composite_pk_max_combos, int(composite_pk_max_combos_fact),
+        )
+        self.composite_pk_max_columns = max(2, int(composite_pk_max_columns))
+        self.composite_pk_probe_limit = max(1000, int(composite_pk_probe_limit))
 
     # ── 入口 ──────────────────────────────────────────────────────────────────
 
@@ -169,6 +184,17 @@ class DatasetIngestor:
                     continue
 
                 profile = self._profile_table(conn, table_name, csv_path)
+                # 复合 PK 探测（仅当尚无单列 PK 时执行，避免冗余）
+                if not profile.pk_candidates and profile.row_count > 0:
+                    try:
+                        profile.composite_pk_candidates = (
+                            self._detect_composite_pk_candidates(conn, profile)
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning(
+                            "[Ingestor] %s composite PK 检测异常: %s",
+                            profile.table, exc,
+                        )
                 report.tables.append(profile)
 
             # 阶段 2：跨表 FK 候选识别
@@ -286,6 +312,89 @@ class DatasetIngestor:
             else:
                 out.append(str(v))
         return out
+
+    # ── 复合 PK 检测（周期 2 末新增） ─────────────────────────────────────────
+
+    def _detect_composite_pk_candidates(
+        self,
+        conn: Any,
+        profile: TableProfile,
+    ) -> List[List[str]]:
+        """从 0%null + 非浮点列里枚举组合，COUNT(*)==COUNT(DISTINCT combo) 即为复合 PK。
+
+        - 已是单列 PK 候选的列不参与（避免冗余）
+        - max_combos：dim_/普通表 = 2，fact_ 表 = 3
+        - 候选列数 > composite_pk_max_columns 时按 distinct_count 降序截断
+        - 子集剪枝：发现 (a,b) 后跳过 (a,b,c)
+        - 行数 > probe_limit 时对 SAMPLE 子集探测（标注为抽样）
+        """
+        from itertools import combinations
+
+        cands = [
+            c for c in profile.columns
+            if c.null_pct == 0.0
+            and c.unique_pct < 0.999  # 单列已 unique 不参与
+            and "DOUBLE" not in (c.dtype or "").upper()
+            and "FLOAT" not in (c.dtype or "").upper()
+        ]
+        if len(cands) < 2:
+            return []
+
+        if len(cands) > self.composite_pk_max_columns:
+            cands = sorted(cands, key=lambda c: -c.distinct_count)[: self.composite_pk_max_columns]
+
+        is_fact = profile.table.lower().startswith("fact_")
+        max_combos = self.composite_pk_max_combos_fact if is_fact else self.composite_pk_max_combos
+        max_combos = min(max_combos, len(cands))
+
+        # 是否需要抽样：如果行数过大，构造 sample 子查询，否则全表探测
+        probe_target: str
+        if profile.row_count > self.composite_pk_probe_limit:
+            probe_target = (
+                f'(SELECT * FROM "{profile.table}" '
+                f'USING SAMPLE {self.composite_pk_probe_limit} ROWS) sub'
+            )
+            sampled = True
+        else:
+            probe_target = f'"{profile.table}"'
+            sampled = False
+
+        composite_pks: List[List[str]] = []
+        found_keys: List[set[str]] = []  # 已确认的复合 PK，作为子集剪枝依据
+
+        for combo_size in range(2, max_combos + 1):
+            for combo in combinations(cands, combo_size):
+                col_set = set(c.name for c in combo)
+                # 子集剪枝：若已发现的某个 PK 是当前组合子集，跳过
+                if any(prev.issubset(col_set) for prev in found_keys):
+                    continue
+                col_names_sorted = sorted(col_set)
+                cols_quoted = ", ".join(f'"{n}"' for n in col_names_sorted)
+                # COUNT(*) == COUNT(DISTINCT (col_a, col_b, ...))
+                # DuckDB 支持 ROW(...) / 元组语法
+                q = (
+                    f"SELECT COUNT(*) - COUNT(DISTINCT ({cols_quoted})) "
+                    f"FROM {probe_target}"
+                )
+                try:
+                    row = conn.execute(q).fetchone()
+                    dup = int(row[0] or 0) if row else 1
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug(
+                        "[Ingestor] composite PK probe %s%s failed: %s",
+                        profile.table, col_names_sorted, exc,
+                    )
+                    continue
+                if dup == 0:
+                    composite_pks.append(col_names_sorted)
+                    found_keys.append(col_set)
+
+        if sampled and composite_pks:
+            logger.info(
+                "[Ingestor] %s composite PK 走抽样 %d 行确认 %d 条候选",
+                profile.table, self.composite_pk_probe_limit, len(composite_pks),
+            )
+        return composite_pks
 
     # ── FK 候选识别 ──────────────────────────────────────────────────────────
 
