@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { BookOpenText, MessageSquareText, Settings, Sparkles } from 'lucide-react'
+import { BookOpenText, Database, MessageSquareText, Settings, Sparkles } from 'lucide-react'
 import { usePathname, useRouter } from 'next/navigation'
 import { getSessions, getFileInfo } from '@/lib/api'
 import { useAppContext } from '@/lib/context'
@@ -25,6 +25,7 @@ export function Sidebar({ onClose }: SidebarProps = {}) {
 
   const navItems = [
     { href: '/chat', label: '聊天工作台', icon: MessageSquareText },
+    { href: '/dataspaces', label: '数据空间', icon: Database },
     { href: '/knowledge', label: '知识库', icon: BookOpenText },
     { href: '/settings', label: '系统设置', icon: Settings },
   ]

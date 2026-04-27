@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from 'framer-motion'
 import { Activity, SlidersHorizontal } from 'lucide-react'
 import { SidebarChartSettings } from '@/components/sidebar/SidebarChartSettings'
 import { SidebarDBConnection } from '@/components/sidebar/SidebarDBConnection'
+import { SidebarDataspaceAttach } from '@/components/sidebar/SidebarDataspaceAttach'
 import { SidebarSessionTools } from '@/components/sidebar/SidebarSessionTools'
 import { SidebarSystemStatus } from '@/components/sidebar/SidebarSystemStatus'
 
@@ -174,6 +175,7 @@ export function WorkspaceToolbar({
                   {activePanel === 'tools' && (
                     <>
                       <SidebarSessionTools defaultOpen />
+                      <SidebarDataspaceAttach />
                       <SidebarDBConnection defaultOpen />
                       <SidebarChartSettings defaultOpen />
                     </>

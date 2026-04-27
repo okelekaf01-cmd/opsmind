@@ -1,0 +1,664 @@
+"""DataSpace 数据上传与 KB 构建产品入口（任务方案 v3 T1 + T2）。
+
+端点：
+  POST   /api/dataspaces                                 创建空 DataSpace
+  GET    /api/dataspaces                                 列出当前用户全部
+  GET    /api/dataspaces/{id}                            详情 + IngestReport 摘要
+  PATCH  /api/dataspaces/{id}                            重命名 / 改描述
+  DELETE /api/dataspaces/{id}?drop_db=true|false         删除（可选删 DuckDB 文件）
+  POST   /api/dataspaces/{id}/ingest                     上传 CSV 包 + 异步链 ingest+build_kb
+  GET    /api/dataspaces/{id}/ingest_status?task_id=...  轮询任务状态
+  POST   /api/dataspaces/{id}/build_kb                   可选：失败重试，强制重建 KB
+
+设计约束（任务方案 v3 反过设计红线）：
+  - 严禁新增 schema/list/describe/SQL 端点：复用 db-connection 路由 + db_engine
+  - DataSpace 仅是 db_config(dialect=duckdb, file=...) 的产生器
+  - 严禁修改 dataspace.py / dataset_ingestor.py / knowledge_base/ / db_engine.py
+  - 严禁引入 Celery/Redis 等新依赖：异步走 FastAPI BackgroundTasks
+"""
+from __future__ import annotations
+
+import json
+import logging
+import shutil
+import threading
+import uuid
+import zipfile
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    HTTPException,
+    Query,
+    UploadFile,
+)
+
+from src.api.dependencies import get_current_user
+from src.api.deps import get_opsmind_core
+from src.api.schemas import (
+    DataSpaceBuildKBResponse,
+    DataSpaceCreateRequest,
+    DataSpaceDeleteResponse,
+    DataSpaceDetailResponse,
+    DataSpaceFKSummary,
+    DataSpaceIngestResponse,
+    DataSpaceIngestSummary,
+    DataSpaceInfo,
+    DataSpaceListResponse,
+    DataSpaceTableSummary,
+    DataSpaceTaskInfo,
+    DataSpaceUpdateRequest,
+)
+from src.main_workflow import OpsMindCore
+from src.services.dataset_ingestor import DatasetIngestor, write_report_json
+from src.services.dataspace import DataSpace, DataSpaceRegistry
+from src.services.knowledge_base import build_kb_for_dataspace
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 上传/异步任务相关常量（先用 module 默认；guardrails.json 覆盖留给后续 polish）
+# ─────────────────────────────────────────────────────────────────────────────
+
+_UPLOAD_ROOT = Path("./data/dataspaces/_uploads")
+_REGISTRY_SINGLETON: Optional[DataSpaceRegistry] = None
+_REGISTRY_LOCK = threading.Lock()
+
+_MAX_SINGLE_FILE_BYTES = 200 * 1024 * 1024     # 单文件 200 MB
+_MAX_BATCH_TOTAL_BYTES = 1024 * 1024 * 1024    # 单批总计 1 GB
+_MAX_BATCH_FILE_COUNT = 200                    # 单批最多 200 个 CSV
+
+_ALLOWED_CSV_EXT = ".csv"
+_ALLOWED_ARCHIVE_EXTS = (".zip",)
+
+
+def _registry() -> DataSpaceRegistry:
+    global _REGISTRY_SINGLETON
+    if _REGISTRY_SINGLETON is None:
+        with _REGISTRY_LOCK:
+            if _REGISTRY_SINGLETON is None:
+                _REGISTRY_SINGLETON = DataSpaceRegistry()
+    return _REGISTRY_SINGLETON
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 内部 helper
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _validate_csv_filename(name: str) -> str:
+    """复用 files.py 的同名守卫思路：不允许路径分隔符或 .. 穿越。"""
+    if not name:
+        raise HTTPException(status_code=400, detail="文件名不能为空")
+    safe = Path(name).name
+    if safe != name or ".." in name or "/" in name or "\\" in name:
+        raise HTTPException(status_code=400, detail=f"非法文件名: {name}")
+    if not safe.lower().endswith(_ALLOWED_CSV_EXT):
+        raise HTTPException(
+            status_code=400,
+            detail=f"仅支持 .csv 文件: {safe}",
+        )
+    return safe
+
+
+def _validate_archive_filename(name: str) -> str:
+    if not name:
+        raise HTTPException(status_code=400, detail="archive 文件名不能为空")
+    safe = Path(name).name
+    if safe != name or ".." in name or "/" in name or "\\" in name:
+        raise HTTPException(status_code=400, detail=f"非法 archive 文件名: {name}")
+    ext = Path(safe).suffix.lower()
+    if ext not in _ALLOWED_ARCHIVE_EXTS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"archive 仅支持 .zip: {safe}",
+        )
+    return safe
+
+
+def _space_or_404(space_id: str, user_id: str) -> DataSpace:
+    space = _registry().get(space_id)
+    if space is None:
+        raise HTTPException(status_code=404, detail="DataSpace 不存在")
+    if space.owner_user_id and space.owner_user_id != user_id:
+        # 跨用户访问统一 404，避免泄露存在性
+        raise HTTPException(status_code=404, detail="DataSpace 不存在")
+    return space
+
+
+def _build_info(space: DataSpace, *, latest_task: Optional[Dict[str, Any]] = None) -> DataSpaceInfo:
+    payload = space.to_dict()
+    if latest_task:
+        payload["last_task_id"] = latest_task.get("task_id")
+        payload["last_task_status"] = latest_task.get("status")
+        payload["last_task_finished_at"] = latest_task.get("finished_at")
+        payload["last_task_error"] = latest_task.get("error")
+    return DataSpaceInfo(**payload)
+
+
+def _read_ingest_summary(space: DataSpace) -> Optional[DataSpaceIngestSummary]:
+    if not space.ingest_report_path:
+        return None
+    p = Path(space.ingest_report_path)
+    if not p.exists():
+        return None
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[dataspaces] 读 ingest_report 失败: %s", exc)
+        return None
+
+    tables_payload = raw.get("tables") or []
+    tables: List[DataSpaceTableSummary] = []
+    total_rows = 0
+    for t in tables_payload:
+        if not isinstance(t, dict):
+            continue
+        row_count = int(t.get("row_count") or 0)
+        total_rows += row_count
+        tables.append(DataSpaceTableSummary(
+            table=str(t.get("table") or ""),
+            row_count=row_count,
+            column_count=len(t.get("columns") or []),
+            pk_candidates=list(t.get("pk_candidates") or []),
+            composite_pk_candidates=[
+                list(c) for c in (t.get("composite_pk_candidates") or [])
+                if isinstance(c, list)
+            ],
+        ))
+
+    fks_payload = raw.get("fk_candidates") or []
+    fks: List[DataSpaceFKSummary] = []
+    for fk in fks_payload[:200]:  # 上限保护，避免 1000+ FK 时响应过大
+        if not isinstance(fk, dict):
+            continue
+        fks.append(DataSpaceFKSummary(
+            from_table=str(fk.get("from_table") or ""),
+            from_col=str(fk.get("from_col") or ""),
+            to_table=str(fk.get("to_table") or ""),
+            to_col=str(fk.get("to_col") or ""),
+            overlap_pct=fk.get("overlap_pct"),
+        ))
+
+    return DataSpaceIngestSummary(
+        table_count=len(tables),
+        fk_candidate_count=len(raw.get("fk_candidates") or []),
+        skipped_file_count=len(raw.get("skipped_files") or []),
+        total_row_count=total_rows,
+        tables=tables,
+        fk_candidates=fks,
+    )
+
+
+def _now_iso() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 异步链：ingest + build_kb 串行（BackgroundTasks 调度）
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _run_ingest_chain(
+    task_id: str,
+    space_id: str,
+    owner_user_id: Optional[str],
+    csv_dir: Path,
+    db_path_str: str,
+    report_path_str: str,
+    db_handle: Any = None,
+) -> None:
+    """串行跑 ingest → build_kb；失败时不写 attach + 清脏。
+
+    本函数运行在 FastAPI BackgroundTasks 线程池内，不能直接抛 HTTPException。
+    所有异常都转成 dataspace_tasks.status = '*_failed'。
+
+    db_handle 由 endpoint 注入（保证测试 monkeypatch 能正确路由到测试 db）。
+    """
+    if db_handle is None:
+        from src.api.deps import get_opsmind_core as _get_core  # 延迟 import
+        db_handle = _get_core().context_manager.db
+    db = db_handle
+    reg = _registry()
+
+    try:
+        db.update_dataspace_task(task_id, status="ingesting")
+    except Exception:  # noqa: BLE001
+        logger.error("[ingest_chain:%s] 任务表更新失败", task_id, exc_info=True)
+        return
+
+    db_path = Path(db_path_str)
+    report_path = Path(report_path_str)
+
+    # ── step 1: ingest ──────────────────────────────────────────────────
+    try:
+        ing = DatasetIngestor(csv_dir=csv_dir, db_path=db_path)
+        report = ing.ingest_all()
+        write_report_json(report, report_path)
+        reg.attach_ingest_report(space_id, str(report_path))
+        ingest_summary = {
+            "table_count": len(report.tables),
+            "fk_candidate_count": len(report.fk_candidates),
+            "skipped_file_count": len(report.skipped_files),
+        }
+        db.update_dataspace_task(
+            task_id,
+            status="building_kb",
+            ingest_summary=json.dumps(ingest_summary, ensure_ascii=False),
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("[ingest_chain:%s] ingest 失败", task_id)
+        # 清脏：删可能写出一半的 .duckdb，不写 attach
+        try:
+            if db_path.exists():
+                db_path.unlink()
+        except Exception:  # noqa: BLE001
+            pass
+        db.update_dataspace_task(
+            task_id,
+            status="ingest_failed",
+            finished_at=_now_iso(),
+            error=str(exc)[:1000],
+        )
+        _cleanup_upload_batch(csv_dir, task_id)
+        return
+
+    # ── step 2: build_kb ────────────────────────────────────────────────
+    try:
+        space = reg.get(space_id)
+        if space is None:
+            raise RuntimeError(f"DataSpace {space_id} 在 build_kb 阶段消失")
+        # NOTE(cycle 2 fix): llm_callable=None 走 profile-only 兜底；
+        # 接通 ModelRole.STRUCT_JSON 在单独任务里做。
+        # KB 文件与 DuckDB 落在同目录，保证测试隔离与生产路径一致
+        kb_summary = build_kb_for_dataspace(
+            space,
+            ingest_report_path=str(report_path),
+            llm_callable=None,
+            kb_root=str(Path(space.db_path).parent),
+        )
+        db.update_dataspace_task(
+            task_id,
+            status="done",
+            finished_at=_now_iso(),
+            kb_summary=json.dumps(kb_summary, ensure_ascii=False),
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("[ingest_chain:%s] build_kb 失败", task_id)
+        db.update_dataspace_task(
+            task_id,
+            status="build_kb_failed",
+            finished_at=_now_iso(),
+            error=str(exc)[:1000],
+        )
+
+    _cleanup_upload_batch(csv_dir, task_id)
+
+
+def _run_build_kb_only(
+    task_id: str, space_id: str, db_handle: Any = None,
+) -> None:
+    """可选：仅重建 KB（ingest 已完成、KB 失败重试用）。"""
+    if db_handle is None:
+        from src.api.deps import get_opsmind_core as _get_core
+        db_handle = _get_core().context_manager.db
+    db = db_handle
+    reg = _registry()
+
+    try:
+        db.update_dataspace_task(task_id, status="building_kb")
+        space = reg.get(space_id)
+        if space is None or not space.ingest_report_path:
+            raise RuntimeError("DataSpace 未关联 IngestReport，无法重建 KB")
+        kb_summary = build_kb_for_dataspace(
+            space,
+            ingest_report_path=space.ingest_report_path,
+            llm_callable=None,
+            force_rebuild=True,
+            kb_root=str(Path(space.db_path).parent),
+        )
+        db.update_dataspace_task(
+            task_id,
+            status="done",
+            finished_at=_now_iso(),
+            kb_summary=json.dumps(kb_summary, ensure_ascii=False),
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("[build_kb_only:%s] 失败", task_id)
+        db.update_dataspace_task(
+            task_id,
+            status="build_kb_failed",
+            finished_at=_now_iso(),
+            error=str(exc)[:1000],
+        )
+
+
+def _cleanup_upload_batch(csv_dir: Path, task_id: str) -> None:
+    try:
+        if csv_dir.exists() and csv_dir.is_dir():
+            shutil.rmtree(csv_dir)
+    except Exception:  # noqa: BLE001
+        logger.warning("[ingest_chain:%s] 清理上传目录失败 %s", task_id, csv_dir, exc_info=True)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 端点：DataSpace CRUD
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+@router.post("/dataspaces", response_model=DataSpaceInfo)
+def create_dataspace(
+    body: DataSpaceCreateRequest,
+    current_user=Depends(get_current_user),
+):
+    try:
+        space = _registry().create(
+            name=body.name.strip(),
+            description=(body.description or "").strip(),
+            owner_user_id=current_user["id"],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _build_info(space)
+
+
+@router.get("/dataspaces", response_model=DataSpaceListResponse)
+def list_dataspaces(
+    core: OpsMindCore = Depends(get_opsmind_core),
+    current_user=Depends(get_current_user),
+):
+    spaces = _registry().list(owner_user_id=current_user["id"])
+    db = core.context_manager.db
+    items: List[DataSpaceInfo] = []
+    for s in spaces:
+        items.append(_build_info(
+            s, latest_task=db.get_latest_task_for_space(s.id),
+        ))
+    return DataSpaceListResponse(dataspaces=items)
+
+
+@router.get("/dataspaces/{space_id}", response_model=DataSpaceDetailResponse)
+def get_dataspace(
+    space_id: str,
+    core: OpsMindCore = Depends(get_opsmind_core),
+    current_user=Depends(get_current_user),
+):
+    space = _space_or_404(space_id, current_user["id"])
+    latest_task = core.context_manager.db.get_latest_task_for_space(space.id)
+    info = _build_info(space, latest_task=latest_task)
+    summary = _read_ingest_summary(space)
+    return DataSpaceDetailResponse(**info.model_dump(), ingest_summary=summary)
+
+
+@router.patch("/dataspaces/{space_id}", response_model=DataSpaceInfo)
+def update_dataspace(
+    space_id: str,
+    body: DataSpaceUpdateRequest,
+    core: OpsMindCore = Depends(get_opsmind_core),
+    current_user=Depends(get_current_user),
+):
+    _space_or_404(space_id, current_user["id"])
+    try:
+        updated = _registry().update(
+            space_id,
+            name=body.name,
+            description=body.description,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return _build_info(
+        updated,
+        latest_task=core.context_manager.db.get_latest_task_for_space(updated.id),
+    )
+
+
+@router.delete("/dataspaces/{space_id}", response_model=DataSpaceDeleteResponse)
+def delete_dataspace(
+    space_id: str,
+    drop_db: bool = Query(False, description="True 时连同 DuckDB 物理文件删除"),
+    current_user=Depends(get_current_user),
+):
+    _space_or_404(space_id, current_user["id"])
+    ok = _registry().delete(space_id, drop_db_file=drop_db)
+    if not ok:
+        raise HTTPException(status_code=404, detail="DataSpace 不存在")
+    return DataSpaceDeleteResponse(
+        success=True, space_id=space_id, db_file_dropped=drop_db,
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 端点：上传 + 异步链 ingest+build_kb
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+@router.post("/dataspaces/{space_id}/ingest", response_model=DataSpaceIngestResponse)
+async def ingest_dataspace(
+    space_id: str,
+    background_tasks: BackgroundTasks,
+    files: List[UploadFile] = File(default_factory=list),
+    archive: Optional[UploadFile] = File(default=None),
+    core: OpsMindCore = Depends(get_opsmind_core),
+    current_user=Depends(get_current_user),
+):
+    """上传若干 CSV（或一个 .zip）→ 串行跑 ingest + build_kb。"""
+    space = _space_or_404(space_id, current_user["id"])
+
+    if not files and archive is None:
+        raise HTTPException(status_code=400, detail="必须上传 files 或 archive 之一")
+    if files and archive is not None:
+        raise HTTPException(status_code=400, detail="files 与 archive 互斥，二选一")
+
+    # 落盘到 batch 目录
+    _UPLOAD_ROOT.mkdir(parents=True, exist_ok=True)
+    batch_id = uuid.uuid4().hex
+    batch_dir = _UPLOAD_ROOT / space_id / batch_id
+    batch_dir.mkdir(parents=True, exist_ok=True)
+
+    accepted: List[str] = []
+    total_bytes = 0
+
+    try:
+        if archive is not None:
+            archive_name = _validate_archive_filename(archive.filename or "")
+            archive_path = batch_dir / archive_name
+            total_bytes += await _save_upload(
+                archive, archive_path, _MAX_SINGLE_FILE_BYTES,
+            )
+            extracted = _extract_zip_csvs(archive_path, batch_dir)
+            archive_path.unlink(missing_ok=True)
+            if not extracted:
+                raise HTTPException(
+                    status_code=400,
+                    detail="zip 内未发现 .csv 文件（须扁平结构）",
+                )
+            if len(extracted) > _MAX_BATCH_FILE_COUNT:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"zip 内 CSV 数量 {len(extracted)} 超过上限 {_MAX_BATCH_FILE_COUNT}",
+                )
+            accepted = [p.name for p in extracted]
+            total_bytes = sum(p.stat().st_size for p in extracted)
+            if total_bytes > _MAX_BATCH_TOTAL_BYTES:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"zip 解压总大小 {total_bytes} 超过上限 {_MAX_BATCH_TOTAL_BYTES}",
+                )
+        else:
+            if len(files) > _MAX_BATCH_FILE_COUNT:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"上传文件数 {len(files)} 超过上限 {_MAX_BATCH_FILE_COUNT}",
+                )
+            for f in files:
+                safe_name = _validate_csv_filename(f.filename or "")
+                target = batch_dir / safe_name
+                size = await _save_upload(f, target, _MAX_SINGLE_FILE_BYTES)
+                total_bytes += size
+                if total_bytes > _MAX_BATCH_TOTAL_BYTES:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"上传总大小超过上限 {_MAX_BATCH_TOTAL_BYTES}",
+                    )
+                accepted.append(safe_name)
+
+        if not accepted:
+            raise HTTPException(status_code=400, detail="没有可处理的 CSV 文件")
+    except HTTPException:
+        # 上传阶段失败：立即清掉 batch 目录，不留脏
+        shutil.rmtree(batch_dir, ignore_errors=True)
+        raise
+    except Exception as exc:  # noqa: BLE001
+        shutil.rmtree(batch_dir, ignore_errors=True)
+        raise HTTPException(status_code=500, detail=f"上传失败: {exc}") from exc
+
+    # 创建任务 + 排队 background
+    task_id = uuid.uuid4().hex
+    db = core.context_manager.db
+    db.create_dataspace_task(task_id, space_id, status="pending")
+
+    report_path = Path(space.db_path).parent / f"{space_id}.import_report.json"
+    background_tasks.add_task(
+        _run_ingest_chain,
+        task_id=task_id,
+        space_id=space_id,
+        owner_user_id=current_user["id"],
+        csv_dir=batch_dir,
+        db_path_str=space.db_path,
+        report_path_str=str(report_path),
+        db_handle=db,
+    )
+
+    return DataSpaceIngestResponse(
+        task_id=task_id,
+        space_id=space_id,
+        status="pending",
+        accepted_files=accepted,
+    )
+
+
+@router.get("/dataspaces/{space_id}/ingest_status", response_model=DataSpaceTaskInfo)
+def get_ingest_status(
+    space_id: str,
+    task_id: str = Query(...),
+    core: OpsMindCore = Depends(get_opsmind_core),
+    current_user=Depends(get_current_user),
+):
+    _space_or_404(space_id, current_user["id"])
+    row = core.context_manager.db.get_dataspace_task(task_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    if row.get("space_id") != space_id:
+        raise HTTPException(status_code=404, detail="任务不属于该 DataSpace")
+    return DataSpaceTaskInfo(
+        task_id=row["task_id"],
+        space_id=row["space_id"],
+        status=row["status"],
+        started_at=row["started_at"],
+        finished_at=row.get("finished_at"),
+        error=row.get("error"),
+        ingest_summary=_safe_json_loads(row.get("ingest_summary")),
+        kb_summary=_safe_json_loads(row.get("kb_summary")),
+    )
+
+
+@router.post("/dataspaces/{space_id}/build_kb", response_model=DataSpaceBuildKBResponse)
+def rebuild_kb(
+    space_id: str,
+    background_tasks: BackgroundTasks,
+    core: OpsMindCore = Depends(get_opsmind_core),
+    current_user=Depends(get_current_user),
+):
+    """可选入口：在 ingest 完成后强制重建 KB（KB 失败重试用，非默认链路）。"""
+    space = _space_or_404(space_id, current_user["id"])
+    if not space.ingest_report_path:
+        raise HTTPException(status_code=400, detail="DataSpace 尚未完成 ingest，无法重建 KB")
+
+    task_id = uuid.uuid4().hex
+    db = core.context_manager.db
+    db.create_dataspace_task(task_id, space_id, status="pending")
+    background_tasks.add_task(
+        _run_build_kb_only, task_id=task_id, space_id=space_id, db_handle=db,
+    )
+    return DataSpaceBuildKBResponse(
+        task_id=task_id, space_id=space_id, status="pending",
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 内部工具
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+async def _save_upload(
+    upload: UploadFile, target: Path, max_bytes: int,
+) -> int:
+    """流式落盘，超过 max_bytes 立即拒。返回写入字节数。"""
+    written = 0
+    chunk_size = 1024 * 1024
+    with target.open("wb") as f:
+        while True:
+            chunk = await upload.read(chunk_size)
+            if not chunk:
+                break
+            written += len(chunk)
+            if written > max_bytes:
+                f.close()
+                target.unlink(missing_ok=True)
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"单文件 {target.name} 超过 {max_bytes} 字节",
+                )
+            f.write(chunk)
+    return written
+
+
+def _extract_zip_csvs(archive_path: Path, target_dir: Path) -> List[Path]:
+    """解压 zip，仅保留扁平 .csv 文件。zip slip 防护：拒绝任何 .. / 绝对路径。"""
+    extracted: List[Path] = []
+    with zipfile.ZipFile(archive_path, "r") as zf:
+        for member in zf.infolist():
+            name = member.filename
+            if member.is_dir():
+                continue
+            # zip slip 防护
+            if name.startswith("/") or ".." in name.split("/") or ".." in name.split("\\"):
+                raise HTTPException(status_code=400, detail=f"zip 含非法路径: {name}")
+            base = Path(name).name
+            if not base.lower().endswith(_ALLOWED_CSV_EXT):
+                continue
+            # 拒绝 zip 内有目录嵌套的 csv（v3 要求扁平）
+            if "/" in name or "\\" in name:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"zip 必须扁平，发现嵌套路径: {name}",
+                )
+            try:
+                _validate_csv_filename(base)
+            except HTTPException:
+                raise
+            out_path = target_dir / base
+            with zf.open(member, "r") as src, out_path.open("wb") as dst:
+                shutil.copyfileobj(src, dst)
+            extracted.append(out_path)
+    return extracted
+
+
+def _safe_json_loads(text: Optional[str]) -> Optional[Dict[str, Any]]:
+    if not text:
+        return None
+    try:
+        v = json.loads(text)
+        return v if isinstance(v, dict) else None
+    except Exception:  # noqa: BLE001
+        return None

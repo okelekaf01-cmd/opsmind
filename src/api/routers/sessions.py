@@ -19,6 +19,8 @@ from src.api.schemas import (
     PreprocessFixResponse,
     RenameSessionRequest,
     RenameSessionResponse,
+    SessionAttachDataspaceRequest,
+    SessionAttachDataspaceResponse,
     SessionInfo,
     SessionListResponse,
     TableConfigRequest,
@@ -247,3 +249,75 @@ def rename_session(
     if not success:
         raise HTTPException(status_code=404, detail="会话不存在")
     return RenameSessionResponse(success=True)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# POST /sessions/{id}/attach-dataspace（任务方案 v3 T3）
+# 原子化激活 NL2SQL + KB 双链路：
+#   1) 校验 dataspace 存在 + 跨用户拒
+#   2) 拼出 db_config(dialect=duckdb, file=space.db_path) 复用 db_connection helper
+#   3) 同事务把 dataspace_id 写入 sessions.metadata
+# 传 dataspace_id=null 表示解绑（同时清掉 db_config + metadata.dataspace_id）
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+@router.post(
+    "/sessions/{session_id}/attach-dataspace",
+    response_model=SessionAttachDataspaceResponse,
+)
+def attach_dataspace(
+    session_id: str,
+    body: SessionAttachDataspaceRequest,
+    core: OpsMindCore = Depends(get_opsmind_core),
+    current_user=Depends(get_current_user),
+):
+    # 延迟 import 避免循环依赖
+    from src.api.routers.dataspaces import _registry, _space_or_404
+    from src.api.routers.db_connections import (
+        clear_db_connection_for_session,
+        persist_db_connection_for_session,
+    )
+
+    # 检验会话存在
+    session = core.context_manager.db.get_session(session_id, user_id=current_user["id"])
+    if session is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+
+    # 解绑分支：dataspace_id=None
+    if body.dataspace_id is None:
+        clear_db_connection_for_session(
+            core, session_id, current_user["id"],
+            metadata_keys_to_clear=["dataspace_id"],
+        )
+        return SessionAttachDataspaceResponse(
+            success=True,
+            session_id=session_id,
+            dataspace_id=None,
+            db_connection=None,
+        )
+
+    # 绑定分支
+    space = _space_or_404(body.dataspace_id, current_user["id"])
+    if not space.db_path:
+        raise HTTPException(
+            status_code=400,
+            detail="DataSpace 未绑定 db_path，无法挂载",
+        )
+
+    db_config = {
+        "dialect": "duckdb",
+        "file": space.db_path,
+        "display_name": space.name,
+    }
+    # 一次完成：验证连接 + 持久化 db_config + 切 db 模式 + 写 metadata.dataspace_id
+    info = persist_db_connection_for_session(
+        core, session_id, current_user["id"], db_config,
+        extra_metadata={"dataspace_id": space.id},
+    )
+
+    return SessionAttachDataspaceResponse(
+        success=True,
+        session_id=session_id,
+        dataspace_id=space.id,
+        db_connection=info,
+    )

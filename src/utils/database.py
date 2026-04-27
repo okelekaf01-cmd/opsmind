@@ -14,6 +14,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
+from src.utils.json_utils import json_safe_dumps
+
 logger = logging.getLogger(__name__)
 
 
@@ -22,7 +24,7 @@ def _now_iso() -> str:
 
 
 def _json_dumps(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False)
+    return json_safe_dumps(value, ensure_ascii=False)
 
 
 def _json_loads(value: Optional[str], default: Any) -> Any:
@@ -162,6 +164,7 @@ class ChatDatabase:
             self._ensure_app_settings_table(cursor)
             self._ensure_evidence_packs_table(cursor)
             self._ensure_events_table(cursor)
+            self._ensure_dataspace_tasks_table(cursor)
 
             cursor.execute(
                 """
@@ -328,6 +331,109 @@ class ChatDatabase:
             ON events(session_id, created_at DESC)
             """
         )
+
+    def _ensure_dataspace_tasks_table(self, cursor: sqlite3.Cursor) -> None:
+        """DataSpace 异步任务追踪表（任务方案 v3 T2.1）。
+
+        status 取值：
+          pending          —— 任务已入库未启动
+          ingesting        —— DatasetIngestor 正在跑
+          building_kb      —— ingest 完成，正在 build_kb_for_dataspace
+          done             —— 全部成功
+          ingest_failed    —— ingest 阶段失败
+          build_kb_failed  —— ingest 成功但 build_kb 失败
+          cleanup_failed   —— 清理临时上传目录时失败（罕见，提示位）
+        """
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS dataspace_tasks (
+                task_id          TEXT PRIMARY KEY,
+                space_id         TEXT NOT NULL,
+                status           TEXT NOT NULL,
+                started_at       TEXT NOT NULL,
+                finished_at      TEXT,
+                error            TEXT,
+                ingest_summary   TEXT,
+                kb_summary       TEXT,
+                created_at       TEXT NOT NULL
+            )
+            """
+        )
+        cursor.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_dataspace_tasks_space_started
+            ON dataspace_tasks(space_id, started_at DESC)
+            """
+        )
+
+    # ── DataSpace 任务 CRUD（任务方案 v3 T2.1） ──────────────────────────
+
+    def create_dataspace_task(
+        self,
+        task_id: str,
+        space_id: str,
+        *,
+        status: str = "pending",
+    ) -> None:
+        now = datetime.now().isoformat()
+        with self._connect() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                INSERT INTO dataspace_tasks
+                (task_id, space_id, status, started_at, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (task_id, space_id, status, now, now),
+            )
+            conn.commit()
+
+    def update_dataspace_task(
+        self,
+        task_id: str,
+        **kwargs: Any,
+    ) -> bool:
+        """允许更新 status/finished_at/error/ingest_summary/kb_summary。"""
+        allowed = {"status", "finished_at", "error", "ingest_summary", "kb_summary"}
+        sets: List[str] = []
+        params: List[Any] = []
+        for k, v in kwargs.items():
+            if k not in allowed:
+                continue
+            sets.append(f"{k} = ?")
+            params.append(v)
+        if not sets:
+            return False
+        params.append(task_id)
+        with self._connect() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                f"UPDATE dataspace_tasks SET {', '.join(sets)} WHERE task_id = ?",
+                params,
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def get_dataspace_task(self, task_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM dataspace_tasks WHERE task_id = ?",
+                (task_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def get_latest_task_for_space(self, space_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM dataspace_tasks
+                WHERE space_id = ?
+                ORDER BY started_at DESC
+                LIMIT 1
+                """,
+                (space_id,),
+            ).fetchone()
+        return dict(row) if row else None
 
     def _migrate_orphan_messages(self, cursor: sqlite3.Cursor) -> None:
         row = cursor.execute(

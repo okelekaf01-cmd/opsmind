@@ -74,6 +74,111 @@ def _build_connection_info(session: Dict[str, Any]) -> DBConnectionInfo:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# 复用入口（任务方案 v3 T1.2）：
+# 把 "验证连接 + 持久化到 sessions.db_config + 切换到 db 模式" 抽出来，
+# 让 attach-dataspace 直接 import 复用，不通过 HTTP / Depends。
+# 注意：不修改 save_connection endpoint 本身的签名。
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def persist_db_connection_for_session(
+    core: OpsMindCore,
+    session_id: str,
+    user_id: str,
+    config: Dict[str, Any],
+    *,
+    extra_metadata: "Dict[str, Any] | None" = None,
+) -> DBConnectionInfo:
+    """验证 db_config → 写入 session（含可选附带 metadata）→ 返回脱敏 ConnectionInfo。
+
+    任何 attach-dataspace / save_connection 类入口都应走此 helper，
+    保证 "验证 + 切换 db 模式 + 旧 connector 失效" 的原子性与一致行为。
+
+    Args:
+      extra_metadata: 一并合并写入 sessions.metadata 的字段（如 dataspace_id）。
+                      传 None 时不动 metadata。
+    """
+    session = _session_or_404(core, session_id, user_id)
+
+    # 旧连接器若存在，主动 invalidate（避免连接池脏读）
+    old_cfg = session.get("db_config") or {}
+    if isinstance(old_cfg, dict) and old_cfg.get("dialect"):
+        try:
+            invalidate_connector(old_cfg)
+        except Exception:  # noqa: BLE001
+            logger.debug("[persist_db_connection] invalidate old failed", exc_info=True)
+
+    # 立即验证连接可用 + 抓 table_count
+    with scoped_connector(config) as connector:
+        check = connector.test_connection()
+        if not check.get("success"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"连接失败: {check.get('error') or '未知错误'}",
+            )
+        try:
+            tables = connector.list_tables()
+        except Exception as exc:  # noqa: BLE001
+            tables = []
+            logger.warning("[persist_db_connection] list_tables failed: %s", exc)
+
+    stored = dict(config)
+    stored["table_count"] = len(tables)
+
+    update_kwargs: Dict[str, Any] = {
+        "db_config": stored,
+        "session_mode": "db",
+    }
+    if extra_metadata is not None:
+        merged_meta = dict(session.get("metadata") or {})
+        merged_meta.update(extra_metadata)
+        update_kwargs["metadata"] = merged_meta
+
+    ok = core.context_manager.db.update_session(
+        session_id, user_id=user_id, **update_kwargs,
+    )
+    if not ok:
+        raise HTTPException(status_code=500, detail="保存连接失败")
+
+    refreshed = core.context_manager.db.get_session(session_id, user_id=user_id) or {}
+    return _build_connection_info(refreshed)
+
+
+def clear_db_connection_for_session(
+    core: OpsMindCore,
+    session_id: str,
+    user_id: str,
+    *,
+    metadata_keys_to_clear: "list[str] | None" = None,
+) -> None:
+    """断开连接 + 切回 file 模式 + 可选清掉 metadata 里的字段（如 dataspace_id）。
+
+    与 disconnect endpoint 同行为，但供其他模块（attach-dataspace 解绑场景）复用。
+    """
+    session = _session_or_404(core, session_id, user_id)
+    config = session.get("db_config") or {}
+    if isinstance(config, dict) and config.get("dialect"):
+        try:
+            invalidate_connector(config)
+        except Exception:  # noqa: BLE001
+            logger.debug("[clear_db_connection] invalidate failed", exc_info=True)
+
+    update_kwargs: Dict[str, Any] = {
+        "db_config": None,
+        "session_mode": "file",
+    }
+    if metadata_keys_to_clear:
+        meta = dict(session.get("metadata") or {})
+        for k in metadata_keys_to_clear:
+            meta.pop(k, None)
+        update_kwargs["metadata"] = meta
+
+    core.context_manager.db.update_session(
+        session_id, user_id=user_id, **update_kwargs,
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # POST /db/test  ← 无状态
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -118,37 +223,10 @@ def save_connection(
     current_user=Depends(get_current_user),
     _=Depends(_require_db_connect),
 ):
-    _session_or_404(core, session_id, current_user["id"])
     config = body.config.model_dump(exclude_none=True)
-
-    # 立即验证连接可用
-    with scoped_connector(config) as connector:
-        check = connector.test_connection()
-        if not check.get("success"):
-            raise HTTPException(
-                status_code=400,
-                detail=f"连接失败: {check.get('error') or '未知错误'}",
-            )
-        try:
-            tables = connector.list_tables()
-        except Exception as exc:  # noqa: BLE001
-            tables = []
-            logger.warning("[save_connection] list_tables failed: %s", exc)
-
-    stored = dict(config)
-    stored["table_count"] = len(tables)
-
-    ok = core.context_manager.db.update_session(
-        session_id,
-        user_id=current_user["id"],
-        db_config=stored,
-        session_mode="db",
+    return persist_db_connection_for_session(
+        core, session_id, current_user["id"], config,
     )
-    if not ok:
-        raise HTTPException(status_code=500, detail="保存连接失败")
-
-    session = core.context_manager.db.get_session(session_id, user_id=current_user["id"]) or {}
-    return _build_connection_info(session)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -179,20 +257,7 @@ def disconnect(
     current_user=Depends(get_current_user),
     _=Depends(_require_db_connect),
 ):
-    session = _session_or_404(core, session_id, current_user["id"])
-    config = session.get("db_config") or {}
-    if isinstance(config, dict) and config.get("dialect"):
-        try:
-            invalidate_connector(config)
-        except Exception:  # noqa: BLE001
-            logger.debug("[disconnect] invalidate_connector failed", exc_info=True)
-
-    core.context_manager.db.update_session(
-        session_id,
-        user_id=current_user["id"],
-        db_config=None,
-        session_mode="file",
-    )
+    clear_db_connection_for_session(core, session_id, current_user["id"])
     return SessionModeResponse(success=True, mode="file")
 
 

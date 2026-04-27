@@ -7,6 +7,13 @@ import { clearToken, getToken } from '@/lib/auth'
 import type {
   AdminSettings,
   AuthUser,
+  DataSpaceBuildKBResponse,
+  DataSpaceDeleteResponse,
+  DataSpaceDetailResponse,
+  DataSpaceIngestResponse,
+  DataSpaceInfo,
+  DataSpaceListResponse,
+  DataSpaceTaskInfo,
   DBConnectionConfig,
   DBConnectionInfo,
   DBConnectionTestResponse,
@@ -18,6 +25,7 @@ import type {
   LoginResponse,
   RegisterResponse,
   Session,
+  SessionAttachDataspaceResponse,
   SessionListResponse,
   SessionMode,
   CreateSessionResponse,
@@ -479,5 +487,115 @@ export async function setSessionMode(
     method: 'PATCH',
     body: JSON.stringify({ mode }),
   })
+}
+
+
+// ── DataSpace（任务方案 v3 T4.2） ─────────────────────────────────
+
+
+export async function listDataSpaces(): Promise<DataSpaceListResponse> {
+  return request('/api/dataspaces')
+}
+
+
+export async function createDataSpace(
+  name: string,
+  description?: string,
+): Promise<DataSpaceInfo> {
+  return request('/api/dataspaces', {
+    method: 'POST',
+    body: JSON.stringify({ name, description: description ?? '' }),
+  })
+}
+
+
+export async function getDataSpace(
+  spaceId: string,
+): Promise<DataSpaceDetailResponse> {
+  return request(`/api/dataspaces/${encodeURIComponent(spaceId)}`)
+}
+
+
+export async function updateDataSpace(
+  spaceId: string,
+  patch: { name?: string; description?: string },
+): Promise<DataSpaceInfo> {
+  return request(`/api/dataspaces/${encodeURIComponent(spaceId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  })
+}
+
+
+export async function deleteDataSpace(
+  spaceId: string,
+  options?: { dropDb?: boolean },
+): Promise<DataSpaceDeleteResponse> {
+  const dropDb = options?.dropDb ? 'true' : 'false'
+  return request(`/api/dataspaces/${encodeURIComponent(spaceId)}?drop_db=${dropDb}`, {
+    method: 'DELETE',
+  })
+}
+
+
+export async function ingestDataSpace(
+  spaceId: string,
+  payload: { files?: File[]; archive?: File },
+): Promise<DataSpaceIngestResponse> {
+  const form = new FormData()
+  if (payload.archive) {
+    form.append('archive', payload.archive, payload.archive.name)
+  } else if (payload.files) {
+    for (const f of payload.files) {
+      form.append('files', f, f.name)
+    }
+  }
+  // request() 默认设了 Content-Type: application/json，FormData 不能这样发，
+  // 这里直接走 fetch 并自己拼鉴权头，避开 JSON content-type
+  const headers: Record<string, string> = {}
+  const token = getToken()
+  if (token) headers['Authorization'] = `Bearer ${token}`
+  const res = await fetch(
+    resolveApiUrl(`/api/dataspaces/${encodeURIComponent(spaceId)}/ingest`),
+    { method: 'POST', body: form, headers, credentials: 'include' },
+  )
+  if (!res.ok) {
+    const text = await res.text()
+    throw new Error(text || `上传失败 (HTTP ${res.status})`)
+  }
+  return res.json()
+}
+
+
+export async function getDataSpaceTaskStatus(
+  spaceId: string,
+  taskId: string,
+): Promise<DataSpaceTaskInfo> {
+  return request(
+    `/api/dataspaces/${encodeURIComponent(spaceId)}/ingest_status?task_id=${encodeURIComponent(taskId)}`,
+  )
+}
+
+
+export async function rebuildDataSpaceKB(
+  spaceId: string,
+): Promise<DataSpaceBuildKBResponse> {
+  return request(`/api/dataspaces/${encodeURIComponent(spaceId)}/build_kb`, {
+    method: 'POST',
+  })
+}
+
+
+export async function attachDataSpaceToSession(
+  sessionId: string,
+  dataspaceId: string | null,
+): Promise<SessionAttachDataspaceResponse> {
+  return request(
+    `/api/sessions/${encodeURIComponent(sessionId)}/attach-dataspace`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ dataspace_id: dataspaceId }),
+    },
+  )
 }
 

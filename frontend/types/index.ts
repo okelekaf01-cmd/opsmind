@@ -374,3 +374,101 @@ export interface DBQueryExport {
   warnings?:    string[]
   message?:     string
 }
+
+
+// ── DataSpace（任务方案 v3 T4.1） ───────────────────────────────────
+
+export type DataSpaceTaskStatus =
+  | 'pending'
+  | 'ingesting'
+  | 'building_kb'
+  | 'done'
+  | 'ingest_failed'
+  | 'build_kb_failed'
+  | 'cleanup_failed'
+
+export interface DataSpaceTableSummary {
+  table:                    string
+  row_count:                number
+  column_count:             number
+  pk_candidates:            string[]
+  composite_pk_candidates:  string[][]
+}
+
+export interface DataSpaceFKSummary {
+  from_table:   string
+  from_col:     string
+  to_table:     string
+  to_col:       string
+  overlap_pct?: number | null
+}
+
+export interface DataSpaceIngestSummary {
+  table_count:        number
+  fk_candidate_count: number
+  skipped_file_count: number
+  total_row_count:    number
+  tables:             DataSpaceTableSummary[]
+  fk_candidates:      DataSpaceFKSummary[]
+}
+
+export interface DataSpaceInfo {
+  id:                       string
+  name:                     string
+  description:              string
+  db_path:                  string
+  db_dialect:               string
+  owner_user_id?:           string | null
+  created_at:               string
+  last_active_at:           string
+  ingest_report_path?:      string | null
+  last_task_id?:            string | null
+  last_task_status?:        DataSpaceTaskStatus | string | null
+  last_task_finished_at?:   string | null
+  last_task_error?:         string | null
+}
+
+export interface DataSpaceListResponse {
+  dataspaces: DataSpaceInfo[]
+}
+
+export interface DataSpaceDetailResponse extends DataSpaceInfo {
+  ingest_summary?: DataSpaceIngestSummary | null
+}
+
+export interface DataSpaceTaskInfo {
+  task_id:          string
+  space_id:         string
+  status:           DataSpaceTaskStatus | string
+  started_at:       string
+  finished_at?:     string | null
+  error?:           string | null
+  ingest_summary?:  DataSpaceIngestSummary | null
+  kb_summary?:      Record<string, unknown> | null
+}
+
+export interface DataSpaceIngestResponse {
+  task_id:         string
+  space_id:        string
+  status:          DataSpaceTaskStatus | string
+  accepted_files:  string[]
+}
+
+export interface DataSpaceBuildKBResponse {
+  task_id:  string
+  space_id: string
+  status:   DataSpaceTaskStatus | string
+}
+
+export interface DataSpaceDeleteResponse {
+  success:          boolean
+  space_id:         string
+  db_file_dropped:  boolean
+}
+
+export interface SessionAttachDataspaceResponse {
+  success:        boolean
+  session_id:     string
+  dataspace_id?:  string | null
+  db_connection?: DBConnectionInfo | null
+}

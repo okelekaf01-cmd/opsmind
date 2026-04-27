@@ -430,3 +430,111 @@ class StatusResponse(BaseModel):
     session_title: Optional[str]
     message_count: int
     timestamp: str
+
+
+# ── DataSpace（任务方案 v3） ────────────────────────────────────────────────
+
+
+class DataSpaceCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    description: Optional[str] = Field(default="", max_length=500)
+
+
+class DataSpaceUpdateRequest(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    description: Optional[str] = Field(default=None, max_length=500)
+
+
+class DataSpaceTableSummary(BaseModel):
+    table: str
+    row_count: int
+    column_count: int
+    pk_candidates: List[str] = Field(default_factory=list)
+    composite_pk_candidates: List[List[str]] = Field(default_factory=list)
+
+
+class DataSpaceFKSummary(BaseModel):
+    from_table: str
+    from_col: str
+    to_table: str
+    to_col: str
+    overlap_pct: Optional[float] = None
+
+
+class DataSpaceIngestSummary(BaseModel):
+    """import_report.json 的精简摘要，避免一次性返回全量字段。"""
+    table_count: int = 0
+    fk_candidate_count: int = 0
+    skipped_file_count: int = 0
+    total_row_count: int = 0
+    tables: List[DataSpaceTableSummary] = Field(default_factory=list)
+    fk_candidates: List[DataSpaceFKSummary] = Field(default_factory=list)
+
+
+class DataSpaceInfo(BaseModel):
+    id: str
+    name: str
+    description: str = ""
+    db_path: str
+    db_dialect: str = "duckdb"
+    owner_user_id: Optional[str] = None
+    created_at: str
+    last_active_at: str
+    ingest_report_path: Optional[str] = None
+    # 任务表 join 出来的最近一次任务概况；列表页用
+    last_task_id: Optional[str] = None
+    last_task_status: Optional[str] = None
+    last_task_finished_at: Optional[str] = None
+    last_task_error: Optional[str] = None
+
+
+class DataSpaceListResponse(BaseModel):
+    dataspaces: List[DataSpaceInfo] = Field(default_factory=list)
+
+
+class DataSpaceDetailResponse(DataSpaceInfo):
+    ingest_summary: Optional[DataSpaceIngestSummary] = None
+
+
+class DataSpaceTaskInfo(BaseModel):
+    task_id: str
+    space_id: str
+    status: str   # pending|ingesting|building_kb|done|ingest_failed|build_kb_failed|cleanup_failed
+    started_at: str
+    finished_at: Optional[str] = None
+    error: Optional[str] = None
+    ingest_summary: Optional[DataSpaceIngestSummary] = None
+    kb_summary: Optional[Dict[str, Any]] = None
+
+
+class DataSpaceIngestResponse(BaseModel):
+    """POST /dataspaces/{id}/ingest 立即返回的内容。"""
+    task_id: str
+    space_id: str
+    status: str
+    accepted_files: List[str] = Field(default_factory=list)
+
+
+class DataSpaceBuildKBResponse(BaseModel):
+    """POST /dataspaces/{id}/build_kb（可选重建入口）立即返回。"""
+    task_id: str
+    space_id: str
+    status: str
+
+
+class DataSpaceDeleteResponse(BaseModel):
+    success: bool
+    space_id: str
+    db_file_dropped: bool = False
+
+
+class SessionAttachDataspaceRequest(BaseModel):
+    """传 None 表示解绑。"""
+    dataspace_id: Optional[str] = None
+
+
+class SessionAttachDataspaceResponse(BaseModel):
+    success: bool
+    session_id: str
+    dataspace_id: Optional[str] = None
+    db_connection: Optional[DBConnectionInfo] = None
