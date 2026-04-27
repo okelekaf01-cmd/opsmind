@@ -62,6 +62,16 @@ logger = logging.getLogger(__name__)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# 知识库（KB）三层 Store 进程级缓存（周期 2）
+# 多用户单 Agent 实例下，按 dataspace_id 复用同一份 SemanticStore/RelationGraph/
+# QualityProfile；线程安全靠各 Store 内部 lock。
+# ─────────────────────────────────────────────────────────────────────────────
+
+_KB_STORES_CACHE: Dict[str, Tuple[Any, Any, Any]] = {}
+_KB_STORES_CACHE_LOCK = threading.Lock()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Tool Parameter Models（Pydantic → 自动生成 JSON Schema）
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -362,6 +372,72 @@ TOOLS_DB: List[Dict] = [
                     "logic": {"type": "string"},
                 },
                 "required": ["query", "chart_plan", "table_plan"],
+            },
+        },
+    },
+    # ── 知识库（KB）三层工具：仅在 session_metadata.dataspace_id 存在时有效 ──
+    {
+        "type": "function",
+        "function": {
+            "name": "kb_search_tables",
+            "description": (
+                "按自然语言在当前 DataSpace 知识库中检索相关表，返回每张表的"
+                "业务含义/粒度/主键/业务键摘要（不含字段明细，节省 token）。"
+                "字段详情请进一步调用 db_describe_table。"
+                "在写多表 SQL 前先调用此工具，定位涉及哪几张表。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "自然语言关键词或问题"},
+                    "top_k": {"type": "integer", "description": "返回前 N 张表，默认 5，上限 20"},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "kb_find_join_paths",
+            "description": (
+                "给定必须覆盖的表集合（≥2 张），返回候选 JOIN 路径列表，"
+                "每条路径含边序列、整体 cardinality、风险标注（N:N 膨胀、低置信度等）。"
+                "用于多表分析前确定 JOIN 顺序与去重需求；本工具替代 LLM 自行猜测。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "tables": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "必须覆盖的表名列表",
+                    },
+                    "max_hops": {"type": "integer", "description": "单条路径最大边数，默认 3"},
+                    "max_paths": {"type": "integer", "description": "返回路径数上限，默认 5"},
+                },
+                "required": ["tables"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "kb_get_quality_issues",
+            "description": (
+                "查询当前 DataSpace 已记录的数据质量问题。"
+                "可按 table / column / kind / severity 过滤。"
+                "kind 可选：null_ratio / pk_not_unique / type_mismatch / time_anomaly。"
+                "在写 SQL 涉及某列前调用，提前感知 NULL/类型/时间异常等坑。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "table": {"type": "string", "description": "可选，限定表名"},
+                    "column": {"type": "string", "description": "可选，限定列名"},
+                    "kind": {"type": "string", "description": "可选，限定问题类型"},
+                    "severity": {"type": "string", "description": "可选，限定严重等级 info/warn/error"},
+                },
             },
         },
     },
@@ -1474,6 +1550,31 @@ class OpsMindAgent:
                     purpose=args.get("purpose", ""),
                     limit=args.get("limit"),
                     session_id=session_id,
+                    session_metadata=session_metadata,
+                )
+
+            # ── 知识库（KB）三层工具 ───────────────────────────────────────────
+            elif name == "kb_search_tables":
+                return self._handle_kb_search_tables(
+                    query=args.get("query", ""),
+                    top_k=int(args.get("top_k") or 5),
+                    session_metadata=session_metadata,
+                )
+
+            elif name == "kb_find_join_paths":
+                return self._handle_kb_find_join_paths(
+                    tables=args.get("tables") or [],
+                    max_hops=int(args.get("max_hops") or 3),
+                    max_paths=int(args.get("max_paths") or 5),
+                    session_metadata=session_metadata,
+                )
+
+            elif name == "kb_get_quality_issues":
+                return self._handle_kb_get_quality_issues(
+                    table=args.get("table"),
+                    column=args.get("column"),
+                    kind=args.get("kind"),
+                    severity=args.get("severity"),
                     session_metadata=session_metadata,
                 )
 
@@ -2922,6 +3023,192 @@ tr:hover{{background:#eff6ff}}
             ensure_ascii=False,
         )
 
+    # ── 知识库（KB）三层工具 handler（周期 2） ────────────────────────────────
+
+    @staticmethod
+    def _dataspace_id_from_metadata(
+        session_metadata: Optional[Dict[str, Any]],
+    ) -> Optional[str]:
+        if not isinstance(session_metadata, dict):
+            return None
+        sid = session_metadata.get("dataspace_id")
+        if isinstance(sid, str) and sid.strip():
+            return sid.strip()
+        return None
+
+    def _resolve_kb_stores(
+        self,
+        session_metadata: Optional[Dict[str, Any]],
+    ) -> Tuple[Any, Any, Any]:
+        """从 session_metadata.dataspace_id 取出 KB 三层 Store 实例（进程级缓存）。
+
+        多用户共享 Agent 实例时，按 space_id 复用同一份 Store；不同 user 不污染。
+        未提供 dataspace_id 时 raise，调用方应转 JSON error 返回给 LLM。
+        """
+        space_id = self._dataspace_id_from_metadata(session_metadata)
+        if not space_id:
+            raise RuntimeError(
+                "当前会话未绑定 dataspace_id；请前端在 session_metadata 中传入"
+            )
+        with _KB_STORES_CACHE_LOCK:
+            cached = _KB_STORES_CACHE.get(space_id)
+            if cached is not None:
+                return cached
+            from src.services.knowledge_base import (
+                QualityProfile,
+                RelationGraph,
+                SemanticStore,
+            )
+            stores = (
+                SemanticStore(space_id),
+                RelationGraph(space_id),
+                QualityProfile(space_id),
+            )
+            _KB_STORES_CACHE[space_id] = stores
+            return stores
+
+    def _handle_kb_search_tables(
+        self,
+        query: str,
+        top_k: int,
+        *,
+        session_metadata: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        if not query or not str(query).strip():
+            return json.dumps(
+                {"success": False, "error": "query 参数不能为空"}, ensure_ascii=False,
+            )
+        try:
+            sem, _rel, _qp = self._resolve_kb_stores(session_metadata)
+        except Exception as exc:  # noqa: BLE001
+            return json.dumps({"success": False, "error": str(exc)}, ensure_ascii=False)
+
+        top_k = max(1, min(int(top_k or 5), 20))
+        try:
+            results = sem.search_tables(query, top_k=top_k)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[Agent] kb_search_tables failed: %s", exc, exc_info=True)
+            return json.dumps({"success": False, "error": str(exc)}, ensure_ascii=False)
+
+        # 仅返回表级摘要（不含字段明细），节省 token
+        items = [
+            {
+                "table": r.name,
+                "business_meaning": r.business_meaning,
+                "grain": r.grain,
+                "primary_keys": r.primary_keys,
+                "business_keys": r.business_keys,
+                "row_count": r.row_count,
+                "source_confidence": round(float(r.source_confidence or 0.0), 3),
+            }
+            for r in results
+        ]
+        return json_safe_dumps(
+            {
+                "success": True,
+                "query": query,
+                "result_count": len(items),
+                "results": items,
+                "next_step_hint": (
+                    "如需字段明细请对感兴趣的表调用 db_describe_table；"
+                    "如需 JOIN 关系请调用 kb_find_join_paths"
+                ),
+            },
+            ensure_ascii=False,
+        )
+
+    def _handle_kb_find_join_paths(
+        self,
+        tables: List[str],
+        max_hops: int,
+        max_paths: int,
+        *,
+        session_metadata: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        if not isinstance(tables, list) or not tables:
+            return json.dumps(
+                {"success": False, "error": "tables 必须是非空列表"}, ensure_ascii=False,
+            )
+        try:
+            _sem, rel, _qp = self._resolve_kb_stores(session_metadata)
+        except Exception as exc:  # noqa: BLE001
+            return json.dumps({"success": False, "error": str(exc)}, ensure_ascii=False)
+
+        max_hops = max(1, min(int(max_hops or 3), 6))
+        max_paths = max(1, min(int(max_paths or 5), 10))
+        try:
+            paths = rel.find_join_paths(
+                [str(t) for t in tables if t],
+                max_hops=max_hops,
+                max_paths=max_paths,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[Agent] kb_find_join_paths failed: %s", exc, exc_info=True)
+            return json.dumps({"success": False, "error": str(exc)}, ensure_ascii=False)
+
+        items = [p.to_dict() for p in paths]
+        return json_safe_dumps(
+            {
+                "success": True,
+                "tables": tables,
+                "path_count": len(items),
+                "paths": items,
+                "next_step_hint": (
+                    "选择置信度高且 cardinality 非 N:N 的路径优先使用；"
+                    "如必须用 1:N 路径，SUM/COUNT 前需去重或子查询预聚合"
+                ),
+            },
+            ensure_ascii=False,
+        )
+
+    def _handle_kb_get_quality_issues(
+        self,
+        table: Optional[str],
+        column: Optional[str],
+        kind: Optional[str],
+        severity: Optional[str],
+        *,
+        session_metadata: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        try:
+            _sem, _rel, qp = self._resolve_kb_stores(session_metadata)
+        except Exception as exc:  # noqa: BLE001
+            return json.dumps({"success": False, "error": str(exc)}, ensure_ascii=False)
+
+        try:
+            issues = qp.issues_of(
+                table=(table or None),
+                column=(column or None),
+                kind=(kind or None),
+                severity=(severity or None),
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[Agent] kb_get_quality_issues failed: %s", exc, exc_info=True)
+            return json.dumps({"success": False, "error": str(exc)}, ensure_ascii=False)
+
+        items = [
+            {
+                "table": it.table,
+                "column": it.column,
+                "kind": it.kind,
+                "severity": it.severity,
+                "description": it.description,
+                "metric": it.metric,
+                "suggested_action": it.suggested_action,
+                "sample_values": it.sample_values[:5] if it.sample_values else [],
+            }
+            for it in issues
+        ]
+        return json_safe_dumps(
+            {
+                "success": True,
+                "filter": {"table": table, "column": column, "kind": kind, "severity": severity},
+                "issue_count": len(items),
+                "issues": items,
+            },
+            ensure_ascii=False,
+        )
+
     def _build_system_prompt(
         self,
         file_path: Optional[str],
@@ -2952,6 +3239,28 @@ tr:hover{{background:#eff6ff}}
                 deep_extra = (
                     "- run_code：已拿到查询结果后，可用于在沙箱中做进阶计算（yoy/rfm/cohort 等）\n"
                 )
+
+            # ── DataSpace 知识库增强（仅当 dataspace_id 存在时启用） ──────
+            kb_space_id = self._dataspace_id_from_metadata(session_metadata)
+            if kb_space_id:
+                kb_tools_block = (
+                    "8. kb_search_tables：在当前 DataSpace 知识库中按自然语言检索相关表"
+                    "（仅返回表级摘要，字段详情仍走 db_describe_table）\n"
+                    "9. kb_find_join_paths：给定多张表，查询候选 JOIN 路径与膨胀风险（多表分析必经）\n"
+                    "10. kb_get_quality_issues：查询数据质量问题"
+                    "（null_ratio / pk_not_unique / type_mismatch / time_anomaly）\n"
+                )
+                kb_workflow_extra = (
+                    f"\n【已绑定 DataSpace：{kb_space_id}】写多表 SQL 前的推荐流程：\n"
+                    "  kb_search_tables（定位涉及表）→ kb_find_join_paths（确定 JOIN 路径） →\n"
+                    "  对关键列调用 kb_get_quality_issues 提前感知 NULL/类型/时间异常 →\n"
+                    "  再写 SQL；如此可减少 db_execute_sql 失败重试。\n"
+                    "  KB 工具失败（提示无 dataspace_id 等）时，回退到 db_list_tables 流程即可。\n"
+                )
+            else:
+                kb_tools_block = ""
+                kb_workflow_extra = ""
+
             return (
                 base
                 + "【当前模式：数据仓库 / NL2SQL】\n"
@@ -2974,11 +3283,13 @@ tr:hover{{background:#eff6ff}}
                 + "5. plan_analysis：基于最近一次查询结果制定图表/表格计划\n"
                 + "6. execute_analysis：按 plan_analysis 结果生成图表与洞察\n"
                 + "7. query_knowledge_base：企业知识库问答\n"
+                + kb_tools_block
                 + deep_extra
                 + "\n工作流典型路径：\n"
                 + "  用户提问 → db_list_tables（如陌生库）→ db_describe_table(s) → 编写 SQL →\n"
-                + "  db_execute_sql → plan_analysis → execute_analysis → 结合数据事实给出洞察。\n\n"
-                + "输出要求：回答里必须体现 (1) 所用 SQL（或其要点）(2) 行数与 LIMIT 说明\n"
+                + "  db_execute_sql → plan_analysis → execute_analysis → 结合数据事实给出洞察。\n"
+                + kb_workflow_extra
+                + "\n输出要求：回答里必须体现 (1) 所用 SQL（或其要点）(2) 行数与 LIMIT 说明\n"
                 + "(3) 关键数字用 Markdown 表格或小结列出，(4) 图表/表格由工具产出，你只做业务解释。\n"
             )
 
