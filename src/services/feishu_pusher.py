@@ -61,6 +61,34 @@ class FeishuPusher:
 
         return self._real_push_file(file_path, chat_id, message)
 
+    def push_text(
+        self,
+        chat_id: str,
+        text: str,
+    ) -> Dict[str, Any]:
+        """
+        发送纯文本消息到飞书群/单聊。
+
+        周期 5 — 飞书 Bot 接收侧的回复通道。
+        飞书 text 消息有 30000 字符上限；本方法不做截断，由调用方按需降级到 push_file。
+
+        返回：
+          {"success": True/False, "message_id": "...", "mock": True/False}
+        """
+        if _mock_mode():
+            logger.info(
+                "[FeishuPusher] mock push_text: chat=%s len=%d",
+                chat_id, len(text or ""),
+            )
+            return {
+                "success": True,
+                "mock": True,
+                "message_id": f"mock_msg_{uuid.uuid4().hex[:8]}",
+                "chat_id": chat_id,
+                "text_length": len(text or ""),
+            }
+        return self._real_push_text(chat_id, text)
+
     def push_bitable(
         self,
         table_name: str,
@@ -103,6 +131,34 @@ class FeishuPusher:
         if data.get("code") != 0:
             raise RuntimeError(f"获取飞书 token 失败: {data.get('msg')}")
         return data["tenant_access_token"]
+
+    def _real_push_text(
+        self,
+        chat_id: str,
+        text: str,
+    ) -> Dict[str, Any]:
+        import json as _json
+        import requests
+        token = self._get_tenant_token()
+        send_resp = requests.post(
+            "https://open.feishu.cn/open-apis/im/v1/messages",
+            headers={"Authorization": f"Bearer {token}"},
+            params={"receive_id_type": "chat_id"},
+            json={
+                "receive_id": chat_id,
+                "msg_type": "text",
+                # 飞书 text 内容须为 JSON 字符串：{"text": "..."}
+                "content": _json.dumps({"text": text or ""}, ensure_ascii=False),
+            },
+            timeout=15,
+        ).json()
+        if send_resp.get("code") != 0:
+            return {"success": False, "error": send_resp.get("msg")}
+        return {
+            "success": True,
+            "mock": False,
+            "message_id": send_resp["data"]["message_id"],
+        }
 
     def _real_push_file(
         self,
