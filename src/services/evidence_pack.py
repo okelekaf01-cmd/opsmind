@@ -45,8 +45,14 @@ class EvidencePack:
         model_version: str,
         error_info: Optional[dict] = None,
         data_fingerprint: Optional[str] = None,
+        sql_lineage: Optional[dict] = None,
     ) -> str:
-        """写入一条 Evidence Pack，返回 pack_id。"""
+        """写入一条 Evidence Pack，返回 pack_id。
+
+        周期 4 — `sql_lineage`（可选）：SQL → 表/字段血缘，复用本表而非新建模块。
+            结构示例：{"sql": "...", "referenced_tables": [...],
+                      "join_path": {...}, "execution_mode": "db_query"}
+        """
         pack_id = str(uuid.uuid4())
         db = _get_db()
         with db._connect() as conn:
@@ -55,8 +61,8 @@ class EvidencePack:
                 INSERT INTO evidence_packs (
                     pack_id, session_id, message_id, user_id, created_at,
                     verified, execution_mode, tool_calls_log, artifacts,
-                    model_version, data_fingerprint, error_info
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    model_version, data_fingerprint, error_info, sql_lineage
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     pack_id,
@@ -74,6 +80,7 @@ class EvidencePack:
                     model_version or "",
                     data_fingerprint,
                     json_safe_dumps(error_info, ensure_ascii=False) if error_info else None,
+                    json_safe_dumps(sql_lineage, ensure_ascii=False) if sql_lineage else None,
                 ),
             )
             conn.commit()
@@ -170,7 +177,7 @@ class EvidencePack:
 def _row_to_dict(row) -> Dict[str, Any]:
     d = dict(row)
     d["verified"] = bool(d.get("verified"))
-    for field in ("tool_calls_log", "artifacts", "error_info"):
+    for field in ("tool_calls_log", "artifacts", "error_info", "sql_lineage"):
         raw = d.get(field)
         if isinstance(raw, str):
             try:

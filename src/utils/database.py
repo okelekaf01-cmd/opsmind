@@ -288,10 +288,14 @@ class ChatDatabase:
                 model_version TEXT NOT NULL DEFAULT '',
                 data_fingerprint TEXT,
                 error_info TEXT,
+                sql_lineage TEXT,
                 FOREIGN KEY (session_id) REFERENCES sessions(session_id)
             )
             """
         )
+        # 周期 4 — Lineage 字段（PRD 红线："不新建表"，仅扩展字段）
+        # 形如：{"sql": "...", "referenced_tables": [...], "join_path": {...}, "execution_mode": "..."}
+        self._ensure_column(cursor, "evidence_packs", "sql_lineage", "TEXT")
         cursor.execute(
             """
             CREATE INDEX IF NOT EXISTS idx_ep_session_created

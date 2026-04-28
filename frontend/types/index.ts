@@ -360,6 +360,31 @@ export interface DBSchemaResponse {
   tables:       DBSchemaTable[]
 }
 
+export interface RepairStep {
+  stage:        string  // classify | rule_repair | llm_repair | retry_execute
+  success:      boolean
+  reason?:      string
+  before_sql?:  string | null
+  after_sql?:   string | null
+  elapsed_ms?:  number
+  extra?:       Record<string, unknown>
+}
+
+export interface SanityIssue {
+  kind:               string  // result_empty | join_inflation_suspected | missing_filter_hint | ...
+  severity:           'info' | 'warn' | 'error' | string
+  description:        string
+  suggested_action?:  string
+  metric?:            Record<string, unknown>
+}
+
+export interface SQLLineage {
+  sql?:                 string
+  referenced_tables?:   string[]
+  join_path?:           Record<string, unknown> | null
+  execution_mode?:      string
+}
+
 export interface DBQueryExport {
   mode?:        string
   filename?:    string
@@ -373,6 +398,12 @@ export interface DBQueryExport {
   risk_level?:  string
   warnings?:    string[]
   message?:     string
+  // 周期 3/4 新增字段
+  auto_repaired?:        boolean
+  auto_repair_category?: string | null
+  repair_history?:       RepairStep[]
+  sanity_issues?:        SanityIssue[]
+  sql_lineage?:          SQLLineage | null
 }
 
 

@@ -15,6 +15,48 @@ function getToneColor(level?: AgentTraceEntry['level']) {
   return 'var(--text-muted)'
 }
 
+// 周期 4 — AgentPhase 颜色映射（与后端 src/utils/agent_phases.py 的 StrEnum 值对齐）
+const PHASE_BG: Record<string, string> = {
+  // 周期 4 阶段化协调相关
+  kb_retrieve:       'color-mix(in srgb, var(--brand) 14%, transparent)',
+  relation_discover: 'color-mix(in srgb, var(--brand) 14%, transparent)',
+  sql_generate:      'color-mix(in srgb, #8b5cf6 14%, transparent)',
+  sql_execute:       'color-mix(in srgb, #8b5cf6 14%, transparent)',
+  repair:            'rgba(251,191,36,0.16)',
+  validate:          'rgba(56,189,248,0.16)',
+  output:            'color-mix(in srgb, var(--brand) 14%, transparent)',
+  // 既有 phase
+  agent_loop:        'var(--surface-high)',
+  tool_dispatch:     'var(--surface-high)',
+  tool_result:       'var(--surface-high)',
+  guardrail:         'rgba(248,113,113,0.14)',
+  finalize:          'var(--surface-high)',
+  direct_analysis:   'var(--surface-high)',
+  sandbox_exec:      'color-mix(in srgb, #8b5cf6 14%, transparent)',
+  plan_analysis:     'var(--surface-high)',
+  execute_analysis:  'var(--surface-high)',
+}
+
+const PHASE_COLOR: Record<string, string> = {
+  repair:    '#b45309',
+  validate:  '#0369a1',
+  guardrail: 'var(--error)',
+}
+
+function phaseStyle(phase?: string): React.CSSProperties {
+  const bg = phase && PHASE_BG[phase] ? PHASE_BG[phase] : 'var(--surface-high)'
+  const color = phase && PHASE_COLOR[phase] ? PHASE_COLOR[phase] : 'var(--text-subtle)'
+  return {
+    display: 'inline-block',
+    padding: '0 6px',
+    borderRadius: '999px',
+    background: bg,
+    color,
+    fontWeight: 600,
+    fontSize: '10px',
+  }
+}
+
 export function AgentTraceCard({ traces, streamDone }: AgentTraceCardProps) {
   const safeTraces = traces.filter(trace => trace?.message?.trim())
   const [latest] = safeTraces.slice(-1)
@@ -73,7 +115,7 @@ export function AgentTraceCard({ traces, streamDone }: AgentTraceCardProps) {
                   fontSize: '11px',
                 }}
               >
-                {trace.phase && <span>{trace.phase}</span>}
+                {trace.phase && <span style={phaseStyle(trace.phase)}>{trace.phase}</span>}
                 {trace.timestamp && <span>{trace.timestamp}</span>}
               </div>
             )}

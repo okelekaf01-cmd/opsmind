@@ -43,6 +43,7 @@ from src.utils.llm_timeouts import (
 )
 from src.utils.json_utils import json_safe_dumps
 from src.utils.model_config import ModelRole, get_model, get_timeout
+from src.utils.agent_phases import AgentPhase
 from src.utils.chat_assets import (
     build_asset_download_url,
     build_chart_asset_url,
@@ -1551,6 +1552,8 @@ class OpsMindAgent:
                     limit=args.get("limit"),
                     session_id=session_id,
                     session_metadata=session_metadata,
+                    progress_callback=progress_callback,
+                    agent_trace=agent_trace,
                 )
 
             # ── 知识库（KB）三层工具 ───────────────────────────────────────────
@@ -2878,8 +2881,20 @@ tr:hover{{background:#eff6ff}}
         limit: Optional[int],
         session_id: Optional[str],
         session_metadata: Optional[Dict[str, Any]],
+        *,
+        progress_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+        agent_trace: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
-        """执行只读 SQL，自动落盘 parquet 并挂载为会话数据文件。"""
+        """执行只读 SQL，自动落盘 parquet 并挂载为会话数据文件。
+
+        周期 3 升级：失败时进入 RepairOrchestrator 一轮自修复（规则 + LLM + KB 证据），
+        修复成功则透明返回结果 + auto_repaired 标记；修复失败仍返回原错误 + repair_history。
+
+        周期 4 升级：成功执行后进入 ResultSanityChecker；JOIN 膨胀疑似时再触发一轮
+        自修复（与 cycle 3 互斥，硬上限 1 次）；missing_filter 仅提示不修复；
+        sanity 通过 + row_count>0 时 upsert 到 ExperienceStore；写 sql_lineage
+        供后续 EvidencePack.create 串到 evidence_packs 表。
+        """
         from src.services.db_engine import RequestGuard  # lazy import
         import uuid as _uuid
 
@@ -2905,34 +2920,251 @@ tr:hover{{background:#eff6ff}}
 
         result = connector.execute_sql(sql, limit=limit)
 
-        # 构造 available_tables / available_columns 供 agent 反思修复
+        # 构造 available_tables 供 agent 反思修复
         available_tables: List[str] = []
-        available_columns: List[str] = []
         try:
             available_tables = connector.list_tables()[:100]
         except Exception:  # noqa: BLE001
             pass
 
+        # ── 周期 3：失败时进入一轮自修复编排 ──────────────────────────────────
+        auto_repaired = False
+        repair_history: List[Dict[str, Any]] = []
+        repair_category: Optional[str] = None
+
         if not result.success:
-            # 为 agent 下一轮决策补充 schema 提示 & 可重试信号
-            payload = {
-                "success": False,
-                "error": result.error or "SQL 执行失败",
-                "attempted_sql": sql,
-                "retryable": True,
-                "retry_hint": (
-                    "SQL 执行失败，请根据 error 定位原因（列名/表名拼写、子查询字段引用、UNION/JOIN 结构等），"
-                    "生成修正后的新 SQL 再次调用 db_execute_sql。"
-                    "修正后的 SQL 文本与原 SQL 不同，不会被视为重复调用。"
-                ),
-                "available_tables": available_tables,
-                "validation": {
-                    "issues": result.validation.issues if result.validation else [],
-                    "warnings": result.validation.warnings if result.validation else [],
-                    "risk_level": result.validation.risk_level if result.validation else "high",
-                } if result.validation else None,
-            }
-            return json_safe_dumps(payload, ensure_ascii=False)
+            try:
+                from src.services.repair_orchestrator import RepairOrchestrator
+
+                # 仅对引用到的表拉列名，避免每次失败都全表 describe（成本可控）
+                referenced_tables = self._extract_referenced_tables(sql, available_tables)
+                available_columns: List[str] = []
+                for tbl in referenced_tables[:5]:
+                    try:
+                        desc = connector.describe_table(tbl)
+                        for col in desc.get("columns", []) or []:
+                            cname = col.get("name") if isinstance(col, dict) else None
+                            if cname:
+                                available_columns.append(cname)
+                    except Exception:  # noqa: BLE001
+                        pass
+                available_columns = list(dict.fromkeys(available_columns))[:300]
+
+                kb_provider = self._build_kb_repair_context_provider(
+                    session_metadata=session_metadata,
+                    available_tables=available_tables,
+                )
+                llm_repair = self._build_sql_repair_llm_callable()
+
+                orch = RepairOrchestrator(
+                    connector=connector,
+                    available_tables=available_tables,
+                    available_columns=available_columns,
+                    llm_callable=llm_repair,
+                    kb_context_provider=kb_provider,
+                )
+                outcome = orch.repair_and_retry(
+                    sql=sql,
+                    error_message=result.error or "",
+                    limit=limit,
+                )
+                repair_history = outcome.to_history_dicts()
+                repair_category = outcome.category
+
+                if outcome.success and outcome.final_result and outcome.final_sql:
+                    # 修复成功 → 用修复后的 result + sql 走通常 success 流程
+                    auto_repaired = True
+                    result = outcome.final_result
+                    sql = outcome.final_sql
+                else:
+                    # 修复失败 → 返回原错误 + 修复轨迹，让 LLM 看到尝试过哪些路径
+                    payload = {
+                        "success": False,
+                        "error": result.error or "SQL 执行失败",
+                        "attempted_sql": sql,
+                        "auto_repair_attempted": True,
+                        "auto_repair_category": repair_category,
+                        "repair_history": repair_history,
+                        "retryable": True,
+                        "retry_hint": (
+                            "自动修复未成功（已尝试规则修复 + LLM 修复）。"
+                            "请基于 error 与 repair_history 分析失败原因，"
+                            "给出新的 SQL 再次调用 db_execute_sql。"
+                        ),
+                        "available_tables": available_tables,
+                        "validation": {
+                            "issues": result.validation.issues if result.validation else [],
+                            "warnings": result.validation.warnings if result.validation else [],
+                            "risk_level": result.validation.risk_level if result.validation else "high",
+                        } if result.validation else None,
+                    }
+                    return json_safe_dumps(payload, ensure_ascii=False)
+            except Exception as exc:  # noqa: BLE001
+                # 修复管线本身崩溃 → 退回到无修复的原失败分支，保证向后兼容
+                logger.warning(
+                    "[Agent] auto-repair pipeline crashed: %s", exc, exc_info=True,
+                )
+                payload = {
+                    "success": False,
+                    "error": result.error or "SQL 执行失败",
+                    "attempted_sql": sql,
+                    "retryable": True,
+                    "retry_hint": (
+                        "SQL 执行失败，请根据 error 定位原因（列名/表名拼写、子查询字段引用、UNION/JOIN 结构等），"
+                        "生成修正后的新 SQL 再次调用 db_execute_sql。"
+                        "修正后的 SQL 文本与原 SQL 不同，不会被视为重复调用。"
+                    ),
+                    "available_tables": available_tables,
+                    "validation": {
+                        "issues": result.validation.issues if result.validation else [],
+                        "warnings": result.validation.warnings if result.validation else [],
+                        "risk_level": result.validation.risk_level if result.validation else "high",
+                    } if result.validation else None,
+                }
+                return json_safe_dumps(payload, ensure_ascii=False)
+
+        # ── 周期 4：结果合理性校验 + JOIN 膨胀场景的二次修复（硬上限 1 次） ───
+        sanity_issues_payload: List[Dict[str, Any]] = []
+        sanity_repaired = False
+        kb_join_path_for_lineage: Optional[Dict[str, Any]] = None
+        try:
+            from src.services.result_sanity import (
+                ResultSanityChecker,
+                KIND_JOIN_INFLATION,
+            )
+
+            # 拉 KB join_path（用于 sanity rule 2 + lineage 写入）
+            referenced_tables_for_sanity = self._extract_referenced_tables(
+                sql, available_tables,
+            )
+            try:
+                _sem, rel, _qp = self._resolve_kb_stores(session_metadata)
+                if len(referenced_tables_for_sanity) >= 2:
+                    paths = rel.find_join_paths(
+                        referenced_tables_for_sanity,
+                        max_hops=3, max_paths=1,
+                    )
+                    if paths:
+                        kb_join_path_for_lineage = paths[0].to_dict()
+            except Exception:  # noqa: BLE001
+                # KB 不可用时不阻断主流程
+                kb_join_path_for_lineage = None
+
+            checker = ResultSanityChecker()
+            report = checker.check(
+                sql=sql,
+                row_count=result.row_count,
+                join_path=kb_join_path_for_lineage,
+                original_query=purpose or "",
+            )
+            sanity_issues_payload = report.to_dict_list()
+            self._record_trace(
+                agent_trace, progress_callback,
+                f"结果合理性校验：发现 {len(sanity_issues_payload)} 项",
+                phase=AgentPhase.VALIDATE,
+            )
+
+            # 仅 join_inflation_suspected 触发二次修复（用户决策 1）
+            # 且与 cycle 3 的失败修复互斥（已 auto_repaired 时不再叠加，避免无限循环）
+            trigger = report.trigger_issue() if report.has_repair_trigger else None
+            if trigger and not auto_repaired:
+                self._record_trace(
+                    agent_trace, progress_callback,
+                    "检测到 JOIN 膨胀疑似，启动一轮 sanity 自修复",
+                    phase=AgentPhase.REPAIR,
+                )
+                try:
+                    from src.services.repair_orchestrator import (
+                        RepairOrchestrator,
+                        CATEGORY_JOIN_INFLATION,
+                    )
+
+                    # 拉 referenced 列名给修复器（与 cycle 3 失败分支同模式）
+                    available_columns_sanity: List[str] = []
+                    for tbl in referenced_tables_for_sanity[:5]:
+                        try:
+                            desc = connector.describe_table(tbl)
+                            for col in desc.get("columns", []) or []:
+                                cname = col.get("name") if isinstance(col, dict) else None
+                                if cname:
+                                    available_columns_sanity.append(cname)
+                        except Exception:  # noqa: BLE001
+                            pass
+                    available_columns_sanity = list(
+                        dict.fromkeys(available_columns_sanity)
+                    )[:300]
+
+                    sanity_orch = RepairOrchestrator(
+                        connector=connector,
+                        available_tables=available_tables,
+                        available_columns=available_columns_sanity,
+                        llm_callable=self._build_sql_repair_llm_callable(),
+                        kb_context_provider=self._build_kb_repair_context_provider(
+                            session_metadata=session_metadata,
+                            available_tables=available_tables,
+                        ),
+                    )
+                    sanity_outcome = sanity_orch.repair_and_retry(
+                        sql=sql,
+                        error_message=(
+                            f"SANITY[{trigger.kind}]: {trigger.description} "
+                            f"(action: {trigger.suggested_action})"
+                        ),
+                        limit=limit,
+                        forced_category=CATEGORY_JOIN_INFLATION,
+                        skip_rule_repair=True,
+                    )
+                    if sanity_outcome.success and sanity_outcome.final_result and sanity_outcome.final_sql:
+                        # 重新校验：必须确认膨胀已消除才接受新结果
+                        new_report = checker.check(
+                            sql=sanity_outcome.final_sql,
+                            row_count=sanity_outcome.final_result.row_count,
+                            join_path=kb_join_path_for_lineage,
+                            original_query=purpose or "",
+                        )
+                        new_inflation = any(
+                            i.kind == KIND_JOIN_INFLATION
+                            for i in new_report.issues
+                        )
+                        if not new_inflation:
+                            sanity_repaired = True
+                            result = sanity_outcome.final_result
+                            sql = sanity_outcome.final_sql
+                            sanity_issues_payload = new_report.to_dict_list()
+                            repair_history = (repair_history or []) + sanity_outcome.to_history_dicts()
+                            repair_category = CATEGORY_JOIN_INFLATION
+                            self._record_trace(
+                                agent_trace, progress_callback,
+                                "JOIN 膨胀已修复，使用修复后的结果",
+                                phase=AgentPhase.REPAIR,
+                            )
+                        else:
+                            # 修复后仍有膨胀风险 → 保留原结果 + 仅记录尝试
+                            sanity_issues_payload.append({
+                                "kind": "sanity_repair_no_effect",
+                                "severity": "info",
+                                "description": "尝试 JOIN 膨胀自修复但二次校验仍判定膨胀，已保留原结果",
+                                "suggested_action": "建议人工确认 SQL 是否需要 DISTINCT 或预聚合",
+                                "metric": {},
+                            })
+                    else:
+                        sanity_issues_payload.append({
+                            "kind": "sanity_repair_failed",
+                            "severity": "info",
+                            "description": "JOIN 膨胀修复未产出有效 SQL（LLM 未给出 patched_sql）",
+                            "suggested_action": "建议人工确认 JOIN 关系或加 DISTINCT",
+                            "metric": {},
+                        })
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "[Agent] sanity-driven repair crashed: %s",
+                        exc, exc_info=True,
+                    )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "[Agent] sanity check pipeline crashed: %s", exc, exc_info=True,
+            )
+            # sanity 管线本身崩溃不影响主流程，issues 保持空
 
         # ── 保存 DataFrame 到 parquet/csv，挂载为会话数据文件 ──────────────
         df = result.dataframe
@@ -2989,6 +3221,18 @@ tr:hover{{background:#eff6ff}}
                 logger.warning("[Agent] attach_data_file 失败: %s", exc, exc_info=True)
 
         preview_rows = result.rows[:50]
+        # 周期 4 — 写 SQL → 表/字段 lineage（复用 evidence_packs.sql_lineage 字段）
+        final_sql_text = result.validation.normalized_sql if result.validation else sql
+        sql_lineage = self._build_sql_lineage(
+            sql=final_sql_text,
+            available_tables=available_tables,
+            join_path=kb_join_path_for_lineage,
+            execution_mode="db_query",
+        )
+
+        # 整体修复状态（cycle 3 失败自修复 ∪ cycle 4 sanity 自修复）
+        any_repaired = bool(auto_repaired or sanity_repaired)
+
         self._last_db_query_export = {
             "mode": "exported" if mounted_path else "inline",
             "filename": Path(mounted_path).name if mounted_path else None,
@@ -2998,30 +3242,70 @@ tr:hover{{background:#eff6ff}}
             "preview_rows": preview_rows,
             "truncated": result.truncated,
             "elapsed_ms": result.elapsed_ms,
-            "sql": result.validation.normalized_sql if result.validation else sql,
+            "sql": final_sql_text,
             "risk_level": result.validation.risk_level if result.validation else "low",
             "warnings": result.validation.warnings if result.validation else [],
             "message": (
                 f"已查询 {result.row_count} 行并导出为 {Path(mounted_path).name}"
                 if mounted_path else f"查询返回 {result.row_count} 行"
             ),
+            "auto_repaired": any_repaired,
+            "repair_history": repair_history if any_repaired else [],
+            "auto_repair_category": repair_category if any_repaired else None,
+            "sanity_issues": sanity_issues_payload,
+            "sql_lineage": sql_lineage,
         }
 
-        return json_safe_dumps(
-            {
-                "success": True,
-                "row_count": result.row_count,
-                "columns": result.columns,
-                "preview_rows": preview_rows,
-                "truncated": result.truncated,
-                "elapsed_ms": result.elapsed_ms,
-                "normalized_sql": result.validation.normalized_sql if result.validation else sql,
-                "file_path": mounted_path,
-                "warnings": result.validation.warnings if result.validation else [],
-                "message": self._last_db_query_export["message"],
-            },
-            ensure_ascii=False,
-        )
+        success_payload: Dict[str, Any] = {
+            "success": True,
+            "row_count": result.row_count,
+            "columns": result.columns,
+            "preview_rows": preview_rows,
+            "truncated": result.truncated,
+            "elapsed_ms": result.elapsed_ms,
+            "normalized_sql": final_sql_text,
+            "file_path": mounted_path,
+            "warnings": result.validation.warnings if result.validation else [],
+            "message": self._last_db_query_export["message"],
+        }
+        if any_repaired:
+            success_payload["auto_repaired"] = True
+            success_payload["auto_repair_category"] = repair_category
+            success_payload["repair_history"] = repair_history
+        if sanity_issues_payload:
+            success_payload["sanity_issues"] = sanity_issues_payload
+
+        # ── 周期 4 — ExperienceStore 经验沉淀（auto_verified） ────────────────
+        # 闸门（用户决策 3）：
+        #   闸 1：sanity 通过 = row_count > 0 且无 join_inflation 残留
+        #   闸 2：去重 = (scenario, normalize(natural_query)) 12h 内只 upsert 一次（store 内置）
+        try:
+            sanity_pass = (
+                result.row_count > 0
+                and not any(
+                    issue.get("kind") == "join_inflation_suspected"
+                    for issue in sanity_issues_payload
+                )
+            )
+            if sanity_pass and purpose:  # purpose 作为 natural_query；空时跳过
+                self._upsert_experience_case(
+                    session_metadata=session_metadata,
+                    natural_query=purpose,
+                    sql=final_sql_text,
+                    referenced_tables=sql_lineage.get("referenced_tables") or [],
+                    join_path=kb_join_path_for_lineage,
+                    pitfalls=[
+                        f"{i.get('kind')}: {i.get('description')}"
+                        for i in sanity_issues_payload
+                        if i.get("severity") in ("warn", "error")
+                    ],
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "[Agent] ExperienceStore upsert failed: %s", exc, exc_info=True,
+            )
+
+        return json_safe_dumps(success_payload, ensure_ascii=False)
 
     # ── 知识库（KB）三层工具 handler（周期 2） ────────────────────────────────
 
@@ -3066,6 +3350,339 @@ tr:hover{{background:#eff6ff}}
             )
             _KB_STORES_CACHE[space_id] = stores
             return stores
+
+    # ─── 周期 3 自修复辅助：表名抽取 + KB 证据 provider + LLM 修复 callable ───
+
+    @staticmethod
+    def _extract_referenced_tables(
+        sql: str,
+        available_tables: List[str],
+    ) -> List[str]:
+        """从 SQL 文本里抽取 FROM/JOIN 后的标识符，与 available_tables 求交。
+
+        - 大小写不敏感；保留 available_tables 中的原始大小写
+        - 支持 schema.table 形式（取尾段比对）
+        - 仅做轻量正则识别，不做完整 AST；周期 4 若需精确 lineage 再升级
+        """
+        if not sql or not available_tables:
+            return []
+        text = sql.lower()
+        avail_lower = {t.lower(): t for t in available_tables if isinstance(t, str)}
+        matches = re.findall(
+            r'(?:from|join)\s+["\'`]?([\w\.]+)["\'`]?',
+            text,
+            flags=re.IGNORECASE,
+        )
+        seen: set = set()
+        out: List[str] = []
+        for m in matches:
+            bare = m.split(".")[-1].lower()
+            if bare in avail_lower and bare not in seen:
+                seen.add(bare)
+                out.append(avail_lower[bare])
+        return out
+
+    def _build_sql_lineage(
+        self,
+        *,
+        sql: str,
+        available_tables: List[str],
+        join_path: Optional[Dict[str, Any]] = None,
+        execution_mode: str = "db_query",
+    ) -> Dict[str, Any]:
+        """构造写入 evidence_packs.sql_lineage 的 dict（周期 4 PRD 红线：不新建表）。
+
+        返回结构：
+          {"sql": "...", "referenced_tables": [...], "join_path": {...}|None,
+           "execution_mode": "db_query"}
+        """
+        return {
+            "sql": sql or "",
+            "referenced_tables": self._extract_referenced_tables(sql, available_tables),
+            "join_path": join_path,  # 来自 RelationGraph.find_join_paths()[0].to_dict()
+            "execution_mode": execution_mode,
+        }
+
+    def _upsert_experience_case(
+        self,
+        *,
+        session_metadata: Optional[Dict[str, Any]],
+        natural_query: str,
+        sql: str,
+        referenced_tables: List[str],
+        join_path: Optional[Dict[str, Any]],
+        pitfalls: List[str],
+    ) -> Optional[Dict[str, Any]]:
+        """成功且 sanity 通过时，把本次经验写入 ExperienceStore（周期 4）。
+
+        无 dataspace_id 或 store 不可用时返回 None，主流程继续。
+        scenario 用 natural_query 截断 + dataspace 命名作为兜底，避免空字符串。
+        """
+        space_id = self._dataspace_id_from_metadata(session_metadata)
+        if not space_id:
+            return None
+        try:
+            from src.services.knowledge_base.experience_store import (
+                ExperienceCase,
+                ExperienceStore,
+                STATUS_AUTO_VERIFIED,
+            )
+        except Exception:  # noqa: BLE001
+            return None
+
+        # 进程级 ExperienceStore 缓存（与 KB 三层 store 解耦，独立缓存）
+        store = self._get_experience_store(space_id)
+        if store is None:
+            return None
+
+        # scenario 用 natural_query 前 30 字（无 LLM 自动打标签时的合理兜底）
+        scenario = (natural_query or "").strip()[:30] or "data_query"
+
+        case = ExperienceCase(
+            case_id=ExperienceStore.make_case_id(),
+            scenario=scenario,
+            natural_query=natural_query,
+            sql=sql,
+            tables_used=list(referenced_tables or []),
+            join_path=([join_path] if join_path else []),
+            status=STATUS_AUTO_VERIFIED,
+            pitfalls_observed=list(pitfalls or []),
+            notes="auto-ingested by db_execute_sql sanity-pass",
+        )
+        try:
+            return store.upsert(case)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "[Agent] ExperienceStore.upsert(%s) failed: %s",
+                space_id, exc,
+            )
+            return None
+
+    def _get_experience_store(self, space_id: str) -> Any:
+        """ExperienceStore 进程级缓存（按 space_id），与 KB 三层 store 共享生命周期。"""
+        cache = getattr(self, "_experience_store_cache", None)
+        if cache is None:
+            cache = {}
+            self._experience_store_cache = cache  # type: ignore[attr-defined]
+        existing = cache.get(space_id)
+        if existing is not None:
+            return existing
+        try:
+            from src.services.knowledge_base.experience_store import ExperienceStore
+            store = ExperienceStore(space_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "[Agent] ExperienceStore init for %s failed: %s",
+                space_id, exc,
+            )
+            return None
+        cache[space_id] = store
+        return store
+
+    def _build_kb_repair_context_provider(
+        self,
+        *,
+        session_metadata: Optional[Dict[str, Any]],
+        available_tables: List[str],
+    ) -> Optional[Callable[[str], Dict[str, Any]]]:
+        """构造给 RepairOrchestrator 用的 KB 证据 provider。
+
+        - 当前会话无 dataspace_id 或 KB Store 加载失败 → 返回 None（编排器跳过 KB 注入）
+        - 返回的 provider 接收 sql，输出 {tables, join_paths, quality_issues}
+        """
+        try:
+            sem, rel, qp = self._resolve_kb_stores(session_metadata)
+        except Exception:  # noqa: BLE001
+            return None
+
+        def _provider(sql_in: str) -> Dict[str, Any]:
+            try:
+                refs = self._extract_referenced_tables(sql_in, available_tables)[:8]
+            except Exception:  # noqa: BLE001
+                refs = []
+            if not refs:
+                return {}
+            ctx: Dict[str, Any] = {
+                "tables": [],
+                "join_paths": [],
+                "quality_issues": [],
+            }
+            # tables semantic
+            for t in refs:
+                try:
+                    ts = sem.get_table(t)
+                except Exception:  # noqa: BLE001
+                    ts = None
+                if not ts:
+                    continue
+                ctx["tables"].append({
+                    "name": ts.name,
+                    "business_meaning": ts.business_meaning,
+                    "grain": ts.grain,
+                    "primary_keys": list(ts.primary_keys or []),
+                    "business_keys": list(ts.business_keys or []),
+                    "columns": [
+                        {
+                            "name": c.name,
+                            "dtype": c.dtype,
+                            "business_meaning": c.business_meaning,
+                        }
+                        for c in (ts.columns or [])[:30]
+                    ],
+                })
+            # join paths（≥2 张表才搜索）
+            if len(refs) >= 2:
+                try:
+                    paths = rel.find_join_paths(refs, max_hops=3, max_paths=3)
+                    ctx["join_paths"] = [p.to_dict() for p in paths]
+                except Exception:  # noqa: BLE001
+                    pass
+            # quality issues（每表至多 5 条，避免 prompt 爆）
+            try:
+                for t in refs:
+                    issues = qp.issues_of(table=t)
+                    for it in issues[:5]:
+                        ctx["quality_issues"].append({
+                            "table": it.table,
+                            "column": it.column,
+                            "kind": it.kind,
+                            "severity": it.severity,
+                            "description": it.description,
+                        })
+            except Exception:  # noqa: BLE001
+                pass
+            return ctx
+
+        return _provider
+
+    def _build_sql_repair_llm_callable(
+        self,
+    ) -> Optional[Callable[..., Optional[Dict[str, str]]]]:
+        """构造 RepairOrchestrator 的 LLM 修复 callable。
+
+        - 无 DEEPSEEK_API_KEY 时返回 None（编排器仅走规则修复）
+        - 调用走 ModelRole.STRUCT_JSON（temperature=0，max_tokens=800）
+        - 输出固定 JSON：{"patched_sql": "...", "reason": "..."}；失败返回 None
+        """
+        if not os.getenv("DEEPSEEK_API_KEY"):
+            return None
+
+        def _llm_repair(
+            *,
+            sql: str,
+            error_message: str,
+            error_category: str,
+            available_tables: List[str],
+            available_columns: List[str],
+            kb_context: Optional[Dict[str, Any]] = None,
+        ) -> Optional[Dict[str, str]]:
+            prompt = self._build_sql_repair_prompt(
+                sql=sql,
+                error_message=error_message,
+                error_category=error_category,
+                available_tables=available_tables,
+                available_columns=available_columns,
+                kb_context=kb_context or {},
+            )
+            try:
+                response = self._get_client().chat.completions.create(
+                    model=get_model(ModelRole.STRUCT_JSON),
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": (
+                                "你是 SQL 修复专家。你的任务是修复一条只读 SELECT/WITH SQL 的执行错误。"
+                                "严格只输出 JSON 对象，不要任何解释文字、不要 markdown 代码块包裹。"
+                            ),
+                        },
+                        {"role": "user", "content": prompt},
+                    ],
+                    temperature=0.0,
+                    max_tokens=800,
+                    timeout=get_timeout(ModelRole.STRUCT_JSON),
+                )
+                raw = response.choices[0].message.content or ""
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[Agent] sql_repair_llm call failed: %s", exc)
+                return None
+
+            data = self._parse_repair_json(raw)
+            if not data:
+                return None
+            patched = str(data.get("patched_sql") or "").strip()
+            reason = str(data.get("reason") or "").strip()
+            if not patched:
+                return None
+            return {"patched_sql": patched, "reason": reason or "LLM patched"}
+
+        return _llm_repair
+
+    @staticmethod
+    def _parse_repair_json(raw: str) -> Optional[Dict[str, Any]]:
+        text = (raw or "").strip()
+        if not text:
+            return None
+        if text.startswith("```"):
+            lines = [ln for ln in text.splitlines() if not ln.strip().startswith("```")]
+            text = "\n".join(lines).strip()
+        l_idx = text.find("{")
+        r_idx = text.rfind("}")
+        if l_idx < 0 or r_idx <= l_idx:
+            return None
+        try:
+            data = json.loads(text[l_idx: r_idx + 1])
+        except Exception:  # noqa: BLE001
+            return None
+        return data if isinstance(data, dict) else None
+
+    @staticmethod
+    def _build_sql_repair_prompt(
+        *,
+        sql: str,
+        error_message: str,
+        error_category: str,
+        available_tables: List[str],
+        available_columns: List[str],
+        kb_context: Dict[str, Any],
+    ) -> str:
+        """生成 SQL 修复 prompt。失败原因 + KB 证据 + 可用 schema 都注入。"""
+        kb_block = ""
+        if kb_context:
+            tables = kb_context.get("tables") or []
+            join_paths = kb_context.get("join_paths") or []
+            quality_issues = kb_context.get("quality_issues") or []
+            tables_brief = json_safe_dumps(tables, ensure_ascii=False)[:3000]
+            join_brief = json_safe_dumps(join_paths, ensure_ascii=False)[:2000]
+            qual_brief = json_safe_dumps(quality_issues, ensure_ascii=False)[:1000]
+            kb_block = (
+                "\n【知识库证据 — 必读后再生成 patched_sql】\n"
+                f"涉及表语义/字段：{tables_brief}\n"
+                f"候选 JOIN 路径（cardinality + risk_notes）：{join_brief}\n"
+                f"已知数据质量问题：{qual_brief}\n"
+                "若 join_paths 中存在 1:N / N:N 关系且原 SQL 做了 SUM/COUNT，"
+                "修复时必须显式去重（DISTINCT）或预聚合（子查询）以避免膨胀。\n"
+            )
+
+        avail_tables_text = ", ".join(available_tables[:80]) if available_tables else "（未列出）"
+        avail_cols_text = ", ".join(available_columns[:200]) if available_columns else "（未列出）"
+
+        return (
+            f"原 SQL：\n{sql}\n\n"
+            f"执行错误：{error_message}\n"
+            f"错误分类（自动识别）：{error_category}\n\n"
+            f"可用表：{avail_tables_text}\n"
+            f"可用列（涉及表的字段）：{avail_cols_text}\n"
+            f"{kb_block}\n"
+            "硬约束：\n"
+            "- 只能输出单条 SELECT 或 WITH 语句；DML/DDL 一律禁止\n"
+            "- 表名 / 列名必须在【可用表/可用列】范围内（含 KB 证据中列出的字段）\n"
+            "- 保持原 SQL 的业务意图，只做修复，不要扩展功能\n"
+            "- 若错误是 JOIN 膨胀风险（来自 KB 提示），用 DISTINCT 或子查询预聚合修复\n"
+            "- 若无法判断如何修复，patched_sql 留空字符串即可，不要瞎猜\n\n"
+            "请只输出一个 JSON 对象：\n"
+            '{"patched_sql": "修复后的 SQL（不要末尾分号；不要 markdown 包裹）",\n'
+            ' "reason": "一句话说明改了什么 + 为什么"}\n'
+        )
 
     def _handle_kb_search_tables(
         self,
@@ -3619,6 +4236,12 @@ tr:hover{{background:#eff6ff}}
                     }
                     for entry in (tool_calls_log or [])
                 ]
+                # 周期 4：sql_lineage 取自最近一次 db 查询导出记录（已含
+                # referenced_tables / join_path / sql / execution_mode）。
+                # 非 db_query 模式（rag/sandbox/analysis/chat）下保持 None。
+                sql_lineage_payload: Optional[Dict[str, Any]] = None
+                if execution_mode == "db_query" and self._last_db_query_export:
+                    sql_lineage_payload = self._last_db_query_export.get("sql_lineage")
                 pack_id = EvidencePack.create(
                     session_id=session_id,
                     message_id=str(_uuid.uuid4()),
@@ -3632,6 +4255,7 @@ tr:hover{{background:#eff6ff}}
                         "code": "EXECUTION_FAILED",
                         "message": base.get("response", "")[:200],
                     },
+                    sql_lineage=sql_lineage_payload,
                 )
                 base["pack_id"] = pack_id
             except Exception as _ep_exc:
@@ -3673,7 +4297,9 @@ tr:hover{{background:#eff6ff}}
             verified = _ok("run_code")
         elif execution_mode == "db_query":
             export = self._last_db_query_export or {}
-            row_count = export.get("row_count", 0) or 0
+            # _last_db_query_export 用 total_rows（与 SSE / 前端字段约定一致）；
+            # 兜底读 row_count 避免历史调用方不一致
+            row_count = export.get("total_rows", export.get("row_count", 0)) or 0
             verified = _ok("db_execute_sql") and int(row_count) > 0
         elif execution_mode == "rag":
             verified = _ok("query_knowledge_base")

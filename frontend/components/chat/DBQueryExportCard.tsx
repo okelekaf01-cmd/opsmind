@@ -28,8 +28,34 @@ function riskTone(level?: string): { label: string; color: string; bg: string } 
   }
 }
 
+function severityTone(sev?: string): { color: string; bg: string; border: string } {
+  switch ((sev ?? '').toLowerCase()) {
+    case 'error':
+      return {
+        color: 'var(--error)',
+        bg: 'rgba(248,113,113,0.10)',
+        border: 'rgba(248,113,113,0.28)',
+      }
+    case 'warn':
+      return {
+        color: '#b45309',
+        bg: 'rgba(251,191,36,0.10)',
+        border: 'rgba(251,191,36,0.30)',
+      }
+    case 'info':
+    default:
+      return {
+        color: 'var(--text)',
+        bg: 'var(--surface-high)',
+        border: 'var(--border)',
+      }
+  }
+}
+
 export function DBQueryExportCard({ data }: DBQueryExportCardProps) {
   const [showSql, setShowSql] = useState(false)
+  const [showRepair, setShowRepair] = useState(false)
+  const [showLineage, setShowLineage] = useState(false)
   const {
     mode,
     filename,
@@ -43,6 +69,11 @@ export function DBQueryExportCard({ data }: DBQueryExportCardProps) {
     risk_level,
     warnings = [],
     message,
+    auto_repaired,
+    auto_repair_category,
+    repair_history = [],
+    sanity_issues = [],
+    sql_lineage,
   } = data
 
   const tone = riskTone(risk_level)
@@ -98,6 +129,26 @@ export function DBQueryExportCard({ data }: DBQueryExportCardProps) {
         {typeof elapsed_ms === 'number' && (
           <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
             {elapsed_ms} ms
+          </span>
+        )}
+        {auto_repaired && (
+          <span
+            title={
+              auto_repair_category
+                ? `自修复分类：${auto_repair_category}`
+                : '自修复已应用'
+            }
+            style={{
+              fontSize: '11px',
+              padding: '1px 8px',
+              borderRadius: '999px',
+              background: 'color-mix(in srgb, var(--brand) 12%, transparent)',
+              color: 'var(--brand)',
+              fontWeight: 600,
+              border: '1px solid color-mix(in srgb, var(--brand) 30%, transparent)',
+            }}
+          >
+            已自修复{auto_repair_category ? ` · ${auto_repair_category}` : ''}
           </span>
         )}
       </div>
@@ -167,6 +218,211 @@ export function DBQueryExportCard({ data }: DBQueryExportCardProps) {
               <li key={i}>{w}</li>
             ))}
           </ul>
+        </div>
+      )}
+
+      {sanity_issues.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+          {sanity_issues.map((issue, i) => {
+            const tone = severityTone(issue.severity)
+            return (
+              <div
+                key={i}
+                style={{
+                  padding: '7px 10px',
+                  borderRadius: 'var(--radius)',
+                  background: tone.bg,
+                  border: `1px solid ${tone.border}`,
+                  color: tone.color,
+                  fontSize: '12px',
+                  lineHeight: 1.55,
+                }}
+              >
+                <div style={{ fontWeight: 600 }}>
+                  [{(issue.severity || 'info').toUpperCase()}] {issue.kind}
+                </div>
+                <div style={{ marginTop: '2px' }}>{issue.description}</div>
+                {issue.suggested_action && (
+                  <div style={{ marginTop: '2px', opacity: 0.85 }}>
+                    建议：{issue.suggested_action}
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      )}
+
+      {repair_history.length > 0 && (
+        <div>
+          <button
+            onClick={() => setShowRepair(p => !p)}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '4px',
+              background: 'transparent',
+              border: 'none',
+              color: 'var(--text-muted)',
+              cursor: 'pointer',
+              fontSize: '12px',
+              padding: 0,
+            }}
+          >
+            <ChevronRight
+              size={12}
+              className={cn('transition-transform', showRepair && 'rotate-90')}
+            />
+            修复轨迹（{repair_history.length} 步）
+          </button>
+          {showRepair && (
+            <ol
+              style={{
+                marginTop: '6px',
+                marginLeft: 0,
+                paddingLeft: '20px',
+                fontSize: '12px',
+                color: 'var(--text)',
+                lineHeight: 1.55,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '6px',
+              }}
+            >
+              {repair_history.map((step, i) => (
+                <li key={i}>
+                  <span
+                    style={{
+                      display: 'inline-block',
+                      padding: '0 6px',
+                      borderRadius: '999px',
+                      fontSize: '11px',
+                      fontWeight: 600,
+                      marginRight: '6px',
+                      background: step.success
+                        ? 'color-mix(in srgb, var(--brand) 12%, transparent)'
+                        : 'rgba(248,113,113,0.10)',
+                      color: step.success ? 'var(--brand)' : 'var(--error)',
+                    }}
+                  >
+                    {step.stage}
+                  </span>
+                  {step.reason ?? (step.success ? '成功' : '失败')}
+                  {typeof step.elapsed_ms === 'number' && step.elapsed_ms > 0 && (
+                    <span style={{ marginLeft: '8px', color: 'var(--text-muted)' }}>
+                      {step.elapsed_ms} ms
+                    </span>
+                  )}
+                  {step.after_sql && step.after_sql !== step.before_sql && (
+                    <pre
+                      style={{
+                        marginTop: '4px',
+                        padding: '6px 10px',
+                        borderRadius: 'var(--radius)',
+                        background: 'var(--surface-high)',
+                        border: '1px solid var(--border)',
+                        fontSize: '11px',
+                        whiteSpace: 'pre-wrap',
+                        wordBreak: 'break-word',
+                        color: 'var(--text-bright)',
+                      }}
+                    >
+                      <code>{step.after_sql}</code>
+                    </pre>
+                  )}
+                </li>
+              ))}
+            </ol>
+          )}
+        </div>
+      )}
+
+      {sql_lineage && (sql_lineage.referenced_tables?.length || sql_lineage.join_path) && (
+        <div>
+          <button
+            onClick={() => setShowLineage(p => !p)}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '4px',
+              background: 'transparent',
+              border: 'none',
+              color: 'var(--text-muted)',
+              cursor: 'pointer',
+              fontSize: '12px',
+              padding: 0,
+            }}
+          >
+            <ChevronRight
+              size={12}
+              className={cn('transition-transform', showLineage && 'rotate-90')}
+            />
+            数据血缘
+          </button>
+          {showLineage && (
+            <div
+              style={{
+                marginTop: '6px',
+                padding: '8px 10px',
+                borderRadius: 'var(--radius)',
+                background: 'var(--surface-high)',
+                border: '1px solid var(--border)',
+                fontSize: '12px',
+                color: 'var(--text)',
+                lineHeight: 1.55,
+              }}
+            >
+              {sql_lineage.referenced_tables && sql_lineage.referenced_tables.length > 0 && (
+                <div>
+                  <span style={{ color: 'var(--text-muted)' }}>涉及表：</span>
+                  {sql_lineage.referenced_tables.map((t, i) => (
+                    <span
+                      key={i}
+                      style={{
+                        display: 'inline-block',
+                        padding: '1px 8px',
+                        borderRadius: '999px',
+                        background: 'color-mix(in srgb, var(--brand) 8%, transparent)',
+                        color: 'var(--brand)',
+                        fontFamily: 'monospace',
+                        fontSize: '11px',
+                        margin: '0 4px 4px 0',
+                      }}
+                    >
+                      {t}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {sql_lineage.join_path && (
+                <details style={{ marginTop: '6px' }}>
+                  <summary style={{ cursor: 'pointer', color: 'var(--text-muted)' }}>
+                    JOIN 路径详情
+                  </summary>
+                  <pre
+                    style={{
+                      marginTop: '4px',
+                      padding: '6px 8px',
+                      borderRadius: 'var(--radius)',
+                      background: 'var(--surface)',
+                      border: '1px solid var(--border)',
+                      fontSize: '11px',
+                      whiteSpace: 'pre-wrap',
+                      wordBreak: 'break-word',
+                      color: 'var(--text-bright)',
+                    }}
+                  >
+                    <code>{JSON.stringify(sql_lineage.join_path, null, 2)}</code>
+                  </pre>
+                </details>
+              )}
+              {sql_lineage.execution_mode && (
+                <div style={{ marginTop: '4px', color: 'var(--text-muted)', fontSize: '11px' }}>
+                  执行模式：{sql_lineage.execution_mode}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
