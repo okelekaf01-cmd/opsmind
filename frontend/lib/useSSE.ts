@@ -139,6 +139,10 @@ export function useSSE() {
         if (eventType === 'done') {
           clearLiveness()
           opts.onDone()
+          // 主动 abort 避免 @microsoft/fetch-event-source 在服务端关闭流后
+          // 自动重连发起第二个 POST（会撞上 _ACTIVE_CHAT_SESSIONS 锁返回 409，
+          // 干扰 finalize 已经写入的 streaming buffer）
+          abortController.abort()
         }
       },
 
