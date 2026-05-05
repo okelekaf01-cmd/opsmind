@@ -64,7 +64,7 @@ function renderChartItem(item: ChartItem) {
     )
   }
 
-  return <ChartViewer chart={item} />
+  return <div style={{ overflowX: 'hidden' }}><ChartViewer chart={item} /></div>
 }
 
 export function AssistantResponseBlocks({

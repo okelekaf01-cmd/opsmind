@@ -1,11 +1,12 @@
 'use client'
 
-import { useCallback, useRef, useState } from 'react'
-import { useRouter } from 'next/navigation'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { flushSync } from 'react-dom'
 import { useAppContext }                  from '@/lib/context'
 import { extractResponseBlocks }          from '@/lib/responseBlocks'
 import { useSSE }                         from '@/lib/useSSE'
+import { attachDataSpaceToSession, createSession } from '@/lib/api'
 import type { AgentTraceEntry, ChartItem, DBQueryExport, PreprocessingIssues, TableItem, ToolCall } from '@/types'
 import { ChatPanel }                      from '@/components/chat/ChatPanel'
 import { MessageInput }                   from '@/components/chat/MessageInput'
@@ -104,6 +105,7 @@ type WorkspacePanel = 'tools' | 'status' | null
 
 export default function ChatPage() {
   const router = useRouter()
+  const searchParams = useSearchParams()
   const { state, dispatch } = useAppContext()
   const { send }            = useSSE()
 
@@ -112,6 +114,36 @@ export default function ChatPage() {
   const [activePanel,   setActivePanel]   = useState<WorkspacePanel>(null)
   const [deepThinking,  setDeepThinking]  = useState(false)
   const abortRef = useRef<AbortController | null>(null)
+  // F8: attach_space URL 参数自动挂载
+  const [attachToast, setAttachToast] = useState<string | null>(null)
+  const attachHandledRef = useRef(false)
+
+  // F8: 检测 ?attach_space=xxx，自动创建新会话并挂载
+  useEffect(() => {
+    const spaceId = searchParams.get('attach_space')
+    if (!spaceId || attachHandledRef.current) return
+    attachHandledRef.current = true
+
+    async function autoAttach() {
+      try {
+        // 创建新会话
+        const res = await createSession('新对话')
+        dispatch({ type: 'ADD_SESSION', session: { id: res.session_id, name: res.name, created_at: new Date().toISOString(), has_file: false } })
+        dispatch({ type: 'SET_ACTIVE_SESSION', id: res.session_id })
+        // 挂载数据空间
+        await attachDataSpaceToSession(res.session_id, spaceId)
+        window.dispatchEvent(new CustomEvent('dataspace-attached'))
+        setAttachToast(`已绑定数据空间`)
+        setTimeout(() => setAttachToast(null), 3000)
+      } catch {
+        // 静默失败，用户可手动挂载
+      }
+      // 清除 URL 参数，避免刷新重复触发
+      router.replace('/chat')
+    }
+    void autoAttach()
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // 镜像 streaming 状态，供 finalize 在 updater 外部同步读取
   const streamingRef = useRef<SessionStreamingState | null>(null)
@@ -444,6 +476,21 @@ export default function ChatPage() {
         onStop={handleStop}
         onOpenKnowledgeBase={handleOpenKnowledgeBase}
       />
+
+      {/* F8: 自动挂载成功 toast */}
+      {attachToast && (
+        <div style={{
+          position: 'fixed', bottom: '28px', right: '28px', zIndex: 9999,
+          background: 'var(--surface-high)', border: '1px solid var(--layer-border)',
+          borderRadius: '14px', padding: '12px 18px',
+          boxShadow: '0 8px 24px rgba(0,0,0,0.28)',
+          display: 'flex', alignItems: 'center', gap: '10px',
+          fontSize: '13px', color: 'var(--text-bright)',
+        }}>
+          <span style={{ color: 'var(--success)' }}>✓</span>
+          {attachToast}
+        </div>
+      )}
     </div>
   )
 }

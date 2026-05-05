@@ -146,7 +146,15 @@ class DatasetIngestor:
 
     # ── 入口 ──────────────────────────────────────────────────────────────────
 
-    def ingest_all(self) -> IngestReport:
+    def ingest_all(
+        self,
+        table_name_overrides: Optional[Dict[str, str]] = None,
+    ) -> IngestReport:
+        """扫描 csv_dir 批量导入 DuckDB。
+
+        table_name_overrides: key 为文件 stem（无扩展名），value 为用户指定的表名。
+        有 override 时直接用指定名，没有时走 _csv_to_table_name 默认逻辑。
+        """
         if not self.csv_dir.exists() or not self.csv_dir.is_dir():
             raise FileNotFoundError(f"csv_dir 不存在或不是目录: {self.csv_dir}")
 
@@ -154,6 +162,7 @@ class DatasetIngestor:
 
         import duckdb  # 延迟导入，避免可选依赖缺失时整个模块 import 失败
 
+        _overrides = table_name_overrides or {}
         report = IngestReport(db_path=str(self.db_path), csv_dir=str(self.csv_dir))
         csv_files = sorted(p for p in self.csv_dir.glob("*.csv") if p.is_file())
 
@@ -165,7 +174,7 @@ class DatasetIngestor:
                 if report.skipped_files and report.skipped_files[-1]["path"] == str(csv_path):
                     continue
 
-                table_name = self._csv_to_table_name(csv_path.stem)
+                table_name = _overrides.get(csv_path.stem) or self._csv_to_table_name(csv_path.stem)
                 if not _TABLE_NAME_RE.match(table_name):
                     report.skipped_files.append({
                         "path": str(csv_path),
@@ -254,10 +263,17 @@ class DatasetIngestor:
                 report.skipped_files.append({"path": str(csv_path), "reason": msg})
                 return
 
+    # 自动剥离的临时文件前缀（按顺序尝试，首次命中即止）
+    _TEMP_PREFIXES = ("tmp_", "temp_", "test_", "bak_", "backup_")
+
     @staticmethod
     def _csv_to_table_name(stem: str) -> str:
-        """将 CSV 文件名转为合法 DuckDB 表名。"""
+        """将 CSV 文件名转为合法 DuckDB 表名，自动剥离常见临时前缀。"""
         cleaned = re.sub(r"\W+", "_", stem).strip("_")
+        for prefix in DatasetIngestor._TEMP_PREFIXES:
+            if cleaned.lower().startswith(prefix) and len(cleaned) > len(prefix):
+                cleaned = cleaned[len(prefix):]
+                break
         if cleaned and cleaned[0].isdigit():
             cleaned = f"t_{cleaned}"
         return cleaned or "unnamed_table"

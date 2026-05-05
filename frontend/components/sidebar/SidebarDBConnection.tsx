@@ -361,7 +361,7 @@ export function SidebarDBConnection({ defaultOpen = false }: { defaultOpen?: boo
                         />
                         <Input
                           type="password"
-                          placeholder="password"
+                          placeholder="请输入密码"
                           value={form.password ?? ''}
                           onChange={e => patch({ password: e.target.value })}
                           className="h-8 border-[var(--border)] bg-[var(--surface)] text-[12px] font-mono"

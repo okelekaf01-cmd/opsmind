@@ -93,9 +93,12 @@ export interface TableItem {
 // ── 工具调用（ToolCallCard 使用）─────────────────────────────
 
 export interface ToolCall {
-  name:      string
-  status:    'running' | 'done' | 'error'
-  errorMsg?: string
+  name:         string
+  status:       'running' | 'done' | 'error'
+  errorMsg?:    string
+  args_summary?: string
+  started_at?:  number
+  duration_ms?: number
 }
 
 export interface AssistantParagraphBlock {

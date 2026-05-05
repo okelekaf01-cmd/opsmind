@@ -33,6 +33,7 @@ from fastapi import (
     BackgroundTasks,
     Depends,
     File,
+    Form,
     HTTPException,
     Query,
     UploadFile,
@@ -215,6 +216,7 @@ def _run_ingest_chain(
     db_path_str: str,
     report_path_str: str,
     db_handle: Any = None,
+    table_name_overrides: Optional[Dict[str, str]] = None,
 ) -> None:
     """串行跑 ingest → build_kb；失败时不写 attach + 清脏。
 
@@ -252,7 +254,7 @@ def _run_ingest_chain(
     # ── step 1: ingest ──────────────────────────────────────────────────
     try:
         ing = DatasetIngestor(csv_dir=csv_dir, db_path=db_path)
-        report = ing.ingest_all()
+        report = ing.ingest_all(table_name_overrides=table_name_overrides or {})
         write_report_json(report, report_path)
         reg.attach_ingest_report(space_id, str(report_path))
         ingest_summary = {
@@ -406,7 +408,11 @@ def get_dataspace(
     latest_task = core.context_manager.db.get_latest_task_for_space(space.id)
     info = _build_info(space, latest_task=latest_task)
     summary = _read_ingest_summary(space)
-    return DataSpaceDetailResponse(**info.model_dump(), ingest_summary=summary)
+    # F4: 脱敏 db_path，只返回文件名避免泄露服务器物理路径
+    info_dict = info.model_dump()
+    if info_dict.get("db_path"):
+        info_dict["db_path"] = Path(info_dict["db_path"]).name
+    return DataSpaceDetailResponse(**info_dict, ingest_summary=summary)
 
 
 @router.patch("/dataspaces/{space_id}", response_model=DataSpaceInfo)
@@ -459,10 +465,22 @@ async def ingest_dataspace(
     background_tasks: BackgroundTasks,
     files: List[UploadFile] = File(default_factory=list),
     archive: Optional[UploadFile] = File(default=None),
+    table_name_overrides_json: Optional[str] = Form(default=None),
     core: OpsMindCore = Depends(get_opsmind_core),
     current_user=Depends(get_current_user),
 ):
-    """上传若干 CSV（或一个 .zip）→ 串行跑 ingest + build_kb。"""
+    """上传若干 CSV（或一个 .zip）→ 串行跑 ingest + build_kb。
+
+    table_name_overrides_json: JSON 字符串，格式 {"文件stem": "目标表名"}，可选。
+    """
+    _table_name_overrides: Dict[str, str] = {}
+    if table_name_overrides_json:
+        try:
+            raw = json.loads(table_name_overrides_json)
+            if isinstance(raw, dict):
+                _table_name_overrides = {str(k): str(v) for k, v in raw.items() if k and v}
+        except Exception:  # noqa: BLE001
+            pass  # 解析失败时忽略 overrides，使用默认逻辑
     space = _space_or_404(space_id, current_user["id"])
 
     if not files and archive is None:
@@ -548,6 +566,7 @@ async def ingest_dataspace(
         db_path_str=space.db_path,
         report_path_str=str(report_path),
         db_handle=db,
+        table_name_overrides=_table_name_overrides,
     )
 
     return DataSpaceIngestResponse(

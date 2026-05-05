@@ -3210,7 +3210,7 @@ class InteractiveChartGenerator:
             filepath = os.path.join(self.export_path, f"{filename}.{format}")
             
             if format == "html":
-                fig.write_html(filepath, include_plotlyjs=True)
+                fig.write_html(filepath, include_plotlyjs=True, config={"responsive": True})
             elif format == "svg":
                 fig.write_image(filepath, engine="kaleido")
             else:

@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { getStatus }           from '@/lib/api'
 import { useAppContext }        from '@/lib/context'
 import type { SystemStatus }   from '@/types'
@@ -40,6 +40,9 @@ export function StatusBar() {
   const [status, setStatus] = useState<SystemStatus | null>(null)
   const [error,  setError]  = useState(false)
 
+  // pollRef 存储当前活跃的 poll 函数，供事件驱动即时刷新使用
+  const pollRef = useRef<(() => void) | null>(null)
+
   useEffect(() => {
     let cancelled = false
     async function poll() {
@@ -51,10 +54,18 @@ export function StatusBar() {
         if (!cancelled) setError(true)
       }
     }
+    pollRef.current = poll
     poll()
     const id = setInterval(poll, POLL_INTERVAL)
-    return () => { cancelled = true; clearInterval(id) }
+    return () => { cancelled = true; clearInterval(id); pollRef.current = null }
   }, [state.activeSessionId])
+
+  // F9: 挂载成功后立即刷新，不等下次轮询
+  useEffect(() => {
+    const handler = () => pollRef.current?.()
+    window.addEventListener('dataspace-attached', handler)
+    return () => window.removeEventListener('dataspace-attached', handler)
+  }, [])
 
   const kbOk   = !error
   const fileOk = status?.has_file || !!activeUploadedFile

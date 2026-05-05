@@ -68,6 +68,16 @@ export function ChartViewer({ chart, height = 420 }: ChartViewerProps) {
     return () => window.removeEventListener('keydown', onKey)
   }, [isFullscreen])
 
+  // F12: 全屏后触发 Plotly 内置响应式重绘，消除右侧黑色空白
+  useEffect(() => {
+    if (!isFullscreen || !iframeRef.current) return
+    const iframe = iframeRef.current
+    const timer = setTimeout(() => {
+      iframe.contentWindow?.dispatchEvent(new Event('resize'))
+    }, 100)
+    return () => clearTimeout(timer)
+  }, [isFullscreen])
+
   useEffect(() => {
     setIsLoaded(false)
     setHasError(false)
@@ -97,7 +107,7 @@ export function ChartViewer({ chart, height = 420 }: ChartViewerProps) {
     ? {
         position: 'fixed',
         inset: 0,
-        zIndex: 50,
+        zIndex: 9999,  // F13: 高于侧边栏，确保真正全屏
         background: 'var(--bg)',
         padding: '16px',
         display: 'flex',

@@ -87,6 +87,8 @@ export function SidebarDataspaceAttach() {
       setBoundId(r.dataspace_id || null)
       const sp = spaces.find(s => s.id === r.dataspace_id)
       setBoundName(sp?.name || '已绑定')
+      // F9: 挂载成功后通知 StatusBar 立即刷新，不等下次轮询
+      window.dispatchEvent(new CustomEvent('dataspace-attached'))
     } catch (err) {
       setError(err instanceof Error ? err.message : '挂载失败')
     } finally {

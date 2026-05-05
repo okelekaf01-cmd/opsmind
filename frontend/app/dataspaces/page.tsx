@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { useEffect, useState, type CSSProperties } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import {
   Database,
   FolderPlus,
@@ -52,6 +52,9 @@ export default function DataSpacesListPage() {
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
+  // F3: 创建成功 toast
+  const [successToast, setSuccessToast] = useState<{ id: string; name: string } | null>(null)
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const refresh = async () => {
     setLoading(true)
@@ -73,7 +76,11 @@ export default function DataSpacesListPage() {
     setCreating(true)
     setError(null)
     try {
-      await createDataSpace(name.trim(), description.trim() || undefined)
+      const created = await createDataSpace(name.trim(), description.trim() || undefined)
+      // F3: 显示带 CTA 的 toast，5 秒后自动消失
+      if (toastTimer.current) clearTimeout(toastTimer.current)
+      setSuccessToast({ id: created.id, name: created.name })
+      toastTimer.current = setTimeout(() => setSuccessToast(null), 5000)
       setName('')
       setDescription('')
       await refresh()
@@ -137,8 +144,16 @@ export default function DataSpacesListPage() {
               <button
                 onClick={handleCreate}
                 disabled={creating || !name.trim()}
-                style={primaryButtonStyle}
+                style={{ ...primaryButtonStyle, display: 'inline-flex', alignItems: 'center', gap: '6px' }}
               >
+                {creating && (
+                  <span style={{
+                    display: 'inline-block', width: '12px', height: '12px',
+                    border: '2px solid rgba(255,255,255,0.3)',
+                    borderTopColor: '#fff', borderRadius: '50%',
+                    animation: 'spin 0.7s linear infinite',
+                  }} />
+                )}
                 {creating ? '创建中…' : '创建'}
               </button>
             </div>
@@ -237,6 +252,42 @@ export default function DataSpacesListPage() {
           </section>
         </div>
       </div>
+      {/* F3: 创建成功 toast */}
+      {successToast && (
+        <div style={{
+          position: 'fixed', bottom: '28px', right: '28px', zIndex: 9999,
+          background: 'var(--surface-high)', border: '1px solid var(--layer-border)',
+          borderRadius: '16px', padding: '14px 18px',
+          boxShadow: '0 8px 32px rgba(0,0,0,0.3)',
+          display: 'flex', alignItems: 'center', gap: '14px',
+          animation: 'slideUp 0.2s ease',
+        }}>
+          <span style={{ color: 'var(--text-bright)', fontSize: '14px' }}>
+            ✓ 「{successToast.name}」已创建
+          </span>
+          <Link
+            href={`/dataspaces/${encodeURIComponent(successToast.id)}`}
+            onClick={() => setSuccessToast(null)}
+            style={{
+              border: 'none', borderRadius: '10px',
+              background: 'var(--brand)', color: '#fff',
+              padding: '6px 12px', fontSize: '13px', fontWeight: 700,
+              cursor: 'pointer', textDecoration: 'none', whiteSpace: 'nowrap',
+            }}
+          >
+            立即上传 →
+          </Link>
+          <button
+            onClick={() => setSuccessToast(null)}
+            style={{ background: 'none', border: 'none', cursor: 'pointer',
+                     color: 'var(--text-muted)', fontSize: '16px', padding: 0 }}
+          >✕</button>
+        </div>
+      )}
+      <style jsx>{`
+        @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+        @keyframes slideUp { from { transform: translateY(12px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+      `}</style>
     </AppShell>
   )
 }

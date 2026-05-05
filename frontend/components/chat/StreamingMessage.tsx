@@ -22,6 +22,16 @@ import type {
   ToolCall,
 } from '@/types'
 
+const TOOL_DISPLAY_NAMES: Record<string, string> = {
+  get_data_info:        '读取文件结构',
+  plan_analysis:        '制定分析计划',
+  plan_analysis_db:     '制定 DB 分析计划',
+  execute_analysis:     '渲染图表与洞察',
+  query_knowledge_base: '检索知识库',
+  db_execute_sql:       '执行 SQL 查询',
+  run_code:             '执行分析代码',
+}
+
 export interface StreamingState {
   statusMessage?: string
   content:  string
@@ -94,6 +104,38 @@ export function StreamingMessage({
       )}
 
       {intent && <IntentBadge primary={intent} logic={logic} domain={domain} />}
+
+      {/* F17 Step1: 实时工具进度区——loading 期间主动展示，流式完成后收起 */}
+      {!error && tools.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+          {tools.map((tool, i) => {
+            const icon = tool.status === 'running' ? '⟳' : tool.status === 'error' ? '✕' : '✓'
+            const iconColor = tool.status === 'running' ? 'var(--brand)' : tool.status === 'error' ? '#f85149' : 'var(--success)'
+            const label = TOOL_DISPLAY_NAMES[tool.name] ?? tool.name
+            const summary = tool.args_summary ? `（${tool.args_summary}）` : ''
+            const duration = tool.duration_ms != null ? ` · ${(tool.duration_ms / 1000).toFixed(1)}s` : ''
+            return (
+              <div key={`${tool.name}-${i}`} style={{
+                display: 'flex', alignItems: 'center', gap: '7px',
+                fontSize: '12px', color: 'var(--text-muted)',
+              }}>
+                <span style={{
+                  color: iconColor, fontWeight: 700, width: '14px', textAlign: 'center',
+                  animation: tool.status === 'running' ? 'spin 1s linear infinite' : undefined,
+                  display: 'inline-block',
+                }}>
+                  {icon}
+                </span>
+                <span>
+                  {label}
+                  {summary && <span style={{ opacity: 0.7 }}>{summary}</span>}
+                  {duration && <span style={{ opacity: 0.5 }}>{duration}</span>}
+                </span>
+              </div>
+            )
+          })}
+        </div>
+      )}
 
       {tools.length > 0 && (
         <ToolCallCard tools={tools} streamDone={false} disconnected={error} />

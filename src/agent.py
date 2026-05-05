@@ -849,7 +849,12 @@ class OpsMindAgent:
         self._record_trace(agent_trace, progress_callback,
                            "直接分析模式：读取数据文件结构", phase="direct_analysis")
         self._emit_progress(progress_callback, "status", {"message": "正在读取数据结构..."})
-        self._emit_progress(progress_callback, "tool", {"name": "get_data_info", "status": "running"})
+        _t_get_data = monotonic()
+        self._emit_progress(progress_callback, "tool", {
+            "name": "get_data_info", "status": "running",
+            "args_summary": self._make_args_summary("get_data_info", {"file_path": file_path}),
+            "started_at": _t_get_data,
+        })
 
         data_info_str = self._handle_get_data_info(file_path)
         try:
@@ -860,9 +865,11 @@ class OpsMindAgent:
         tool_calls_log.append({"name": "get_data_info", "args": {"file_path": file_path},
                                 "status": "success" if data_info.get("success") else "error"})
         tools_used.append("get_data_info")
-        self._emit_progress(progress_callback, "tool",
-                             {"name": "get_data_info",
-                              "status": "done" if data_info.get("success") else "error"})
+        self._emit_progress(progress_callback, "tool", {
+            "name": "get_data_info",
+            "status": "done" if data_info.get("success") else "error",
+            "duration_ms": int((monotonic() - _t_get_data) * 1000),
+        })
 
         if not data_info.get("success"):
             return _fallback(f"get_data_info 失败: {data_info.get('error')}")
@@ -907,13 +914,21 @@ class OpsMindAgent:
             plan_ok = True
             tool_calls_log.append({"name": "plan_analysis", "args": {"file_path": file_path, "query": query, "tier": "Tier1"}, "status": "success"})
             tools_used.append("plan_analysis")
-            self._emit_progress(progress_callback, "tool", {"name": "plan_analysis", "status": "done"})
+            self._emit_progress(progress_callback, "tool", {
+                "name": "plan_analysis", "status": "done",
+                "args_summary": f"Tier1 直接映射：{', '.join(forced_charts)}"[:60],
+            })
         else:
             # ── 步骤 2：制定分析计划（Tier 2/3）──────────────────────────────
             self._record_trace(agent_trace, progress_callback,
                                "直接分析模式：制定图表和表格分析计划", phase="direct_analysis")
             self._emit_progress(progress_callback, "status", {"message": "正在制定分析计划..."})
-            self._emit_progress(progress_callback, "tool", {"name": "plan_analysis", "status": "running"})
+            _t_plan = monotonic()
+            self._emit_progress(progress_callback, "tool", {
+                "name": "plan_analysis", "status": "running",
+                "args_summary": self._make_args_summary("plan_analysis", {"query": query}),
+                "started_at": _t_plan,
+            })
 
             plan_str = self._handle_plan_analysis(
                 file_path, query,
@@ -930,10 +945,12 @@ class OpsMindAgent:
                                     "args": {"file_path": file_path, "query": query},
                                     "status": "success" if plan_ok else "error"})
             tools_used.append("plan_analysis")
-            self._emit_progress(progress_callback, "tool",
-                                 {"name": "plan_analysis",
-                                  "status": "done" if plan_ok else "error",
-                                  **({} if plan_ok else {"errorMsg": plan.get("error", "规划失败")})})
+            self._emit_progress(progress_callback, "tool", {
+                "name": "plan_analysis",
+                "status": "done" if plan_ok else "error",
+                "duration_ms": int((monotonic() - _t_plan) * 1000),
+                **({} if plan_ok else {"errorMsg": plan.get("error", "规划失败")}),
+            })
 
             if not plan_ok:
                 return _fallback(f"plan_analysis 失败: {plan.get('error')}")
@@ -945,7 +962,12 @@ class OpsMindAgent:
         self._record_trace(agent_trace, progress_callback,
                            "直接分析模式：渲染图表、生成表格与分析洞察", phase="direct_analysis")
         self._emit_progress(progress_callback, "status", {"message": "正在生成图表和分析洞察..."})
-        self._emit_progress(progress_callback, "tool", {"name": "execute_analysis", "status": "running"})
+        _t_exec = monotonic()
+        self._emit_progress(progress_callback, "tool", {
+            "name": "execute_analysis", "status": "running",
+            "args_summary": "执行图表渲染与分析洞察",
+            "started_at": _t_exec,
+        })
 
         exec_str = self._handle_execute_analysis(
             file_path=file_path,
@@ -964,10 +986,12 @@ class OpsMindAgent:
         tool_calls_log.append({"name": "execute_analysis", "args": {},
                                 "status": "success" if exec_ok else "error"})
         tools_used.append("execute_analysis")
-        self._emit_progress(progress_callback, "tool",
-                             {"name": "execute_analysis",
-                              "status": "done" if exec_ok else "error",
-                              **({} if exec_ok else {"errorMsg": exec_result.get("error", "执行失败")})})
+        self._emit_progress(progress_callback, "tool", {
+            "name": "execute_analysis",
+            "status": "done" if exec_ok else "error",
+            "duration_ms": int((monotonic() - _t_exec) * 1000),
+            **({} if exec_ok else {"errorMsg": exec_result.get("error", "执行失败")}),
+        })
 
         # ── 步骤 4：取用洞察文本（data_engine 已生成）──────────────────────
         # _handle_execute_analysis 将完整结果写入 self._last_analysis_result，
@@ -1159,11 +1183,12 @@ class OpsMindAgent:
                     f"准备调用工具 `{tool_name}`。",
                     phase="tool_dispatch",
                 )
-                self._emit_progress(
-                    progress_callback,
-                    "tool",
-                    {"name": tool_name, "status": "running"},
-                )
+                _tool_started_at = monotonic()
+                self._emit_progress(progress_callback, "tool", {
+                    "name": tool_name, "status": "running",
+                    "args_summary": self._make_args_summary(tool_name, args),
+                    "started_at": _tool_started_at,
+                })
                 self._emit_progress(
                     progress_callback,
                     "status",
@@ -1244,6 +1269,7 @@ class OpsMindAgent:
                 tool_event = {
                     "name": tool_name,
                     "status": "error" if _is_error else "done",
+                    "duration_ms": int((monotonic() - _tool_started_at) * 1000),
                 }
                 if _is_error:
                     tool_event["errorMsg"] = _rd.get("error", "工具执行失败")
@@ -1665,6 +1691,28 @@ class OpsMindAgent:
             progress_callback(event_type, payload)
         except Exception:
             logger.debug("[Agent] progress_callback 发送失败", exc_info=True)
+
+    @staticmethod
+    def _make_args_summary(tool_name: str, args: Dict[str, Any]) -> str:
+        """为前端进度条生成 ≤60 字的工具参数摘要。"""
+        if tool_name == "get_data_info":
+            fp = args.get("file_path", "")
+            return (f"读取：{Path(fp).name}" if fp else "读取文件结构")[:60]
+        if tool_name in ("plan_analysis", "plan_analysis_db"):
+            q = (args.get("query") or "").strip()
+            return (f"规划：{q}" if q else "制定分析计划")[:60]
+        if tool_name == "execute_analysis":
+            return "执行图表渲染与分析"
+        if tool_name == "query_knowledge_base":
+            q = (args.get("query") or "").strip()
+            return (f"检索知识库：{q}" if q else "检索知识库")[:60]
+        if tool_name == "db_execute_sql":
+            sql = (args.get("sql") or "").strip().replace("\n", " ")
+            return (f"SQL：{sql}" if sql else "执行 SQL")[:60]
+        if tool_name == "run_code":
+            desc = (args.get("description") or "").strip()
+            return (f"执行代码：{desc}" if desc else "执行分析代码")[:60]
+        return tool_name[:60]
 
     def _record_trace(
         self,
@@ -2471,7 +2519,12 @@ class OpsMindAgent:
         label = description or "执行代码分析"
         self._record_trace(agent_trace, progress_callback, f"沙箱执行：{label}", phase="sandbox_exec")
         self._emit_progress(progress_callback, "status", {"message": "正在执行分析代码..."})
-        self._emit_progress(progress_callback, "tool", {"name": "run_code", "status": "running"})
+        _t_run = monotonic()
+        self._emit_progress(progress_callback, "tool", {
+            "name": "run_code", "status": "running",
+            "args_summary": self._make_args_summary("run_code", {"description": description or ""}),
+            "started_at": _t_run,
+        })
 
         if not os.path.exists(file_path):
             return json.dumps(
@@ -2495,6 +2548,7 @@ class OpsMindAgent:
         self._emit_progress(progress_callback, "tool", {
             "name": "run_code",
             "status": "done" if result.success else "error",
+            "duration_ms": int((monotonic() - _t_run) * 1000),
             **({} if result.success else {"errorMsg": result.error_message or result.error_type or "执行失败"}),
         })
 

@@ -545,7 +545,11 @@ export async function deleteDataSpace(
 
 export async function ingestDataSpace(
   spaceId: string,
-  payload: { files?: File[]; archive?: File },
+  payload: {
+    files?: File[]
+    archive?: File
+    tableNameOverrides?: Record<string, string>
+  },
 ): Promise<DataSpaceIngestResponse> {
   const form = new FormData()
   if (payload.archive) {
@@ -554,6 +558,9 @@ export async function ingestDataSpace(
     for (const f of payload.files) {
       form.append('files', f, f.name)
     }
+  }
+  if (payload.tableNameOverrides && Object.keys(payload.tableNameOverrides).length > 0) {
+    form.append('table_name_overrides_json', JSON.stringify(payload.tableNameOverrides))
   }
   // request() 默认设了 Content-Type: application/json，FormData 不能这样发，
   // 这里直接走 fetch 并自己拼鉴权头，避开 JSON content-type

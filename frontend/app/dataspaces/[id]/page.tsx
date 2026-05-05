@@ -11,6 +11,7 @@ import {
 } from 'react'
 import {
   ArrowLeft,
+  ArrowRight,
   Database,
   FileArchive,
   FileSpreadsheet,
@@ -31,6 +32,27 @@ import type {
   DataSpaceTaskInfo,
   DataSpaceTaskStatus,
 } from '@/types'
+
+// F6: 自动推断表名（与后端 _csv_to_table_name 保持一致，仅用于预览）
+const TEMP_PREFIXES = ['tmp_', 'temp_', 'test_', 'bak_', 'backup_']
+const TABLE_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/
+
+function inferTableName(filename: string): string {
+  const stem = filename.replace(/\.csv$/i, '').replace(/\W+/g, '_').replace(/^_+|_+$/g, '')
+  let cleaned = stem
+  for (const prefix of TEMP_PREFIXES) {
+    if (cleaned.toLowerCase().startsWith(prefix) && cleaned.length > prefix.length) {
+      cleaned = cleaned.slice(prefix.length)
+      break
+    }
+  }
+  if (cleaned && /^\d/.test(cleaned)) cleaned = `t_${cleaned}`
+  return cleaned || 'unnamed_table'
+}
+
+function isValidTableName(name: string): boolean {
+  return TABLE_NAME_RE.test(name)
+}
 
 const TERMINAL_STATUSES: DataSpaceTaskStatus[] = [
   'done',
@@ -79,6 +101,10 @@ export default function DataSpaceDetailPage() {
   const [archive, setArchive] = useState<File | null>(null)
   const [uploadMode, setUploadMode] = useState<'files' | 'archive'>('files')
   const [submitting, setSubmitting] = useState(false)
+  // F6: 每个文件的自定义表名（key = 文件名，value = 用户指定的表名）
+  const [tableNameOverrides, setTableNameOverrides] = useState<Record<string, string>>({})
+  // F7: 已展开 PK 候选列表的表名集合
+  const [expandedPKTables, setExpandedPKTables] = useState<Set<string>>(new Set())
 
   const [task, setTask] = useState<DataSpaceTaskInfo | null>(null)
   const pollTimer = useRef<ReturnType<typeof setInterval> | null>(null)
@@ -130,6 +156,16 @@ export default function DataSpaceDetailPage() {
 
   useEffect(() => () => stopPolling(), [stopPolling])
 
+  const handleFilesChange = (newFiles: File[]) => {
+    setFiles(newFiles)
+    // F6: 为每个新文件初始化推断的表名
+    const overrides: Record<string, string> = {}
+    for (const f of newFiles) {
+      overrides[f.name] = inferTableName(f.name)
+    }
+    setTableNameOverrides(overrides)
+  }
+
   const handleSubmitIngest = async () => {
     if (uploadMode === 'files' && files.length === 0) return
     if (uploadMode === 'archive' && !archive) return
@@ -137,9 +173,19 @@ export default function DataSpaceDetailPage() {
     setError(null)
     setTask(null)
     try {
+      // F6: 只传有实际变化的 overrides（与推断名不同的才算用户手动指定）
+      const effectiveOverrides: Record<string, string> = {}
+      for (const f of files) {
+        const override = tableNameOverrides[f.name]
+        const defaultName = inferTableName(f.name)
+        if (override && override !== defaultName && isValidTableName(override)) {
+          effectiveOverrides[f.name.replace(/\.csv$/i, '')] = override
+        }
+      }
       const r = await ingestDataSpace(spaceId, {
         files: uploadMode === 'files' ? files : undefined,
         archive: uploadMode === 'archive' && archive ? archive : undefined,
+        tableNameOverrides: Object.keys(effectiveOverrides).length > 0 ? effectiveOverrides : undefined,
       })
       setTask({
         task_id: r.task_id,
@@ -148,9 +194,9 @@ export default function DataSpaceDetailPage() {
         started_at: new Date().toISOString(),
       })
       startPolling(r.task_id)
-      // 清空本地选择
       setFiles([])
       setArchive(null)
+      setTableNameOverrides({})
     } catch (err) {
       setError(err instanceof Error ? err.message : '上传失败')
     } finally {
@@ -205,7 +251,8 @@ export default function DataSpaceDetailPage() {
             )}
             <div style={{ color: 'var(--text-muted)', fontSize: '12px' }}>
               ID: <code>{spaceId}</code>
-              {detail?.db_path && <> · DuckDB: <code>{detail.db_path}</code></>}
+              {/* F4: 只显示文件名，不暴露服务器物理路径 */}
+              <> · DuckDB: <code>{`${spaceId}.duckdb`}</code></>
             </div>
           </header>
 
@@ -247,7 +294,7 @@ export default function DataSpaceDetailPage() {
                 type="file"
                 accept=".csv"
                 multiple
-                onChange={e => setFiles(e.target.files ? Array.from(e.target.files) : [])}
+                onChange={e => handleFilesChange(e.target.files ? Array.from(e.target.files) : [])}
                 style={fieldStyle}
                 disabled={submitting}
               />
@@ -261,9 +308,46 @@ export default function DataSpaceDetailPage() {
               />
             )}
 
+            {/* F6: 文件表名预览与内联编辑 */}
             {uploadMode === 'files' && files.length > 0 && (
-              <div style={{ color: 'var(--text-muted)', fontSize: '12px' }}>
-                已选 {files.length} 个文件 · 总计 {humanSize(files.reduce((s, f) => s + f.size, 0))}
+              <div style={{ display: 'grid', gap: '6px' }}>
+                <div style={{ color: 'var(--text-muted)', fontSize: '12px' }}>
+                  已选 {files.length} 个文件 · 总计 {humanSize(files.reduce((s, f) => s + f.size, 0))}
+                </div>
+                {files.map(f => {
+                  const override = tableNameOverrides[f.name] ?? inferTableName(f.name)
+                  const autoName = inferTableName(f.name)
+                  const isUserModified = override !== autoName
+                  const isInvalid = !isValidTableName(override)
+                  return (
+                    <div key={f.name} style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px' }}>
+                      <span style={{ color: 'var(--text-muted)', flexShrink: 0 }}>{f.name}</span>
+                      <span style={{ color: 'var(--text-muted)' }}>→</span>
+                      <span style={{ color: 'var(--text-muted)', fontSize: '11px' }}>将创建表：</span>
+                      <input
+                        value={override}
+                        onChange={e => setTableNameOverrides(prev => ({ ...prev, [f.name]: e.target.value }))}
+                        disabled={submitting}
+                        style={{
+                          flex: 1, minWidth: 0, padding: '3px 8px',
+                          borderRadius: '8px', fontSize: '12px', fontFamily: 'monospace',
+                          border: `1px solid ${isInvalid ? '#f85149' : isUserModified ? 'var(--brand)' : 'var(--layer-border)'}`,
+                          background: 'rgba(255,255,255,0.04)', color: 'var(--text)',
+                        }}
+                      />
+                      {autoName !== f.name.replace(/\.csv$/i, '') && !isUserModified && (
+                        <span style={{ color: 'var(--text-muted)', fontSize: '11px', whiteSpace: 'nowrap' }}>
+                          （已去除临时前缀）
+                        </span>
+                      )}
+                      {isInvalid && (
+                        <span style={{ color: '#f85149', fontSize: '11px', whiteSpace: 'nowrap' }}>
+                          格式不合法
+                        </span>
+                      )}
+                    </div>
+                  )
+                })}
               </div>
             )}
             {uploadMode === 'archive' && archive && (
@@ -362,9 +446,39 @@ export default function DataSpaceDetailPage() {
                         <td style={tdStyle}>{t.row_count.toLocaleString()}</td>
                         <td style={tdStyle}>{t.column_count}</td>
                         <td style={tdStyle}>
-                          {t.pk_candidates.length > 0
-                            ? t.pk_candidates.map(c => <code key={c} style={codePillStyle}>{c}</code>)
-                            : <span style={{ color: 'var(--text-muted)' }}>-</span>}
+                          {t.pk_candidates.length === 0
+                            ? <span style={{ color: 'var(--text-muted)' }}>-</span>
+                            : (() => {
+                                const isExpanded = expandedPKTables.has(t.table)
+                                const visible = isExpanded ? t.pk_candidates : t.pk_candidates.slice(0, 3)
+                                const hidden = t.pk_candidates.length - 3
+                                return (
+                                  <>
+                                    {visible.map(c => <code key={c} style={codePillStyle}>{c}</code>)}
+                                    {!isExpanded && hidden > 0 && (
+                                      <button
+                                        onClick={() => setExpandedPKTables(prev => new Set([...prev, t.table]))}
+                                        style={{ background: 'none', border: 'none', cursor: 'pointer',
+                                                 color: 'var(--text-muted)', fontSize: '11px', padding: '2px 4px' }}
+                                      >
+                                        另有 {hidden} 个候选，置信度较低
+                                      </button>
+                                    )}
+                                    {isExpanded && hidden > 0 && (
+                                      <button
+                                        onClick={() => setExpandedPKTables(prev => {
+                                          const next = new Set(prev); next.delete(t.table); return next
+                                        })}
+                                        style={{ background: 'none', border: 'none', cursor: 'pointer',
+                                                 color: 'var(--text-muted)', fontSize: '11px', padding: '2px 4px' }}
+                                      >
+                                        收起
+                                      </button>
+                                    )}
+                                  </>
+                                )
+                              })()
+                          }
                         </td>
                         <td style={tdStyle}>
                           {t.composite_pk_candidates.length > 0
@@ -421,11 +535,47 @@ export default function DataSpaceDetailPage() {
             </section>
           )}
 
-          <div style={{ marginTop: '12px' }}>
-            <Link href="/chat" style={{ color: 'var(--brand)', textDecoration: 'none' }}>
-              → 完成后到聊天页绑定本数据空间开始分析
-            </Link>
-          </div>
+          {/* F8: 引导卡——KB 就绪后引导到聊天页并自动挂载 */}
+          <section style={{
+            ...cardStyle,
+            background: detail?.last_task_status === 'done'
+              ? 'color-mix(in srgb, var(--brand) 8%, var(--surface) 92%)'
+              : 'color-mix(in srgb, var(--surface) 88%, transparent)',
+            borderColor: detail?.last_task_status === 'done' ? 'color-mix(in srgb, var(--brand) 30%, var(--layer-border))' : 'var(--layer-border)',
+          }}>
+            <div style={sectionHeaderStyle}>
+              <div style={{ ...iconWrapStyle, background: detail?.last_task_status === 'done' ? 'color-mix(in srgb, var(--brand) 18%, transparent)' : 'rgba(255,255,255,0.05)' }}>
+                <ArrowRight size={16} />
+              </div>
+              <div style={{ flex: 1 }}>
+                <div style={sectionTitleStyle}>
+                  {detail?.last_task_status === 'done' ? '数据空间已就绪，前往聊天使用' : '完成后到聊天页绑定本数据空间'}
+                </div>
+                <div style={sectionDescStyle}>
+                  {detail?.last_task_status === 'done'
+                    ? '点击右侧按钮将在新会话中自动挂载此数据空间，即可开始提问分析。'
+                    : '请先上传数据并等待知识库构建完成。'}
+                </div>
+              </div>
+              {detail?.last_task_status === 'done' ? (
+                <Link
+                  href={`/chat?attach_space=${encodeURIComponent(spaceId)}`}
+                  style={{
+                    border: 'none', borderRadius: '14px', background: 'var(--brand)', color: '#fff',
+                    padding: '10px 18px', fontWeight: 700, fontSize: '14px',
+                    textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '6px',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  在新会话中使用 →
+                </Link>
+              ) : (
+                <span style={{ color: 'var(--text-muted)', fontSize: '13px', whiteSpace: 'nowrap' }}>
+                  请先构建知识库
+                </span>
+              )}
+            </div>
+          </section>
         </div>
       </div>
 
