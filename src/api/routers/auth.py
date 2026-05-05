@@ -176,6 +176,41 @@ def change_password(
     return {"success": bool(success)}
 
 
+@router.get("/auth/feishu/jsconfig")
+def feishu_jsconfig():
+    """返回飞书 JS-SDK 所需的公开配置（工作台 H5 静默登录用）。"""
+    import os
+    app_id = os.getenv("FEISHU_APP_ID", "")
+    if not app_id:
+        raise HTTPException(status_code=503, detail="飞书未配置（FEISHU_APP_ID 未设置）")
+    return {"app_id": app_id}
+
+
+from pydantic import BaseModel as _BaseModel
+
+
+class _FeishuTokenBody(_BaseModel):
+    code: str
+
+
+@router.post("/auth/feishu/token")
+def feishu_token(
+    body: _FeishuTokenBody,
+    core: OpsMindCore = Depends(get_opsmind_core),
+):
+    """工作台 H5 静默登录：前端持 requestAuthCode 拿到的 code，换取 JWT。
+
+    不做重定向，直接返回 JSON payload（与 /auth/login 同格式）。
+    """
+    import os
+    redirect_uri = os.getenv("FEISHU_REDIRECT_URI", "")
+    try:
+        payload = core.feishu_oauth_login(code=body.code, redirect_uri=redirect_uri)
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail=str(exc)[:300]) from exc
+    return payload
+
+
 @router.get("/auth/feishu/authorize")
 def feishu_authorize(
     next: str = "/chat",

@@ -1,17 +1,19 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { usePathname, useRouter } from 'next/navigation'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Sidebar } from '@/components/sidebar/Sidebar'
 import { getCurrentUser } from '@/lib/api'
 import { buildLoginRedirectPath, clearToken, isAuthenticated } from '@/lib/auth'
+import { isFeishuEnv } from '@/lib/feishu'
 import { useBreakpoint } from '@/lib/useBreakpoint'
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const bp = useBreakpoint()
   const router = useRouter()
   const pathname = usePathname()
+  const inFeishu = useMemo(() => isFeishuEnv(), [])
   const [isOpen, setIsOpen] = useState(true)
   const [authReady, setAuthReady] = useState(false)
 
@@ -61,6 +63,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const isDrawer = bp === 'sm' || bp === 'md'
   const canToggle = bp === 'sm' || bp === 'md' || bp === 'lg'
+
+  if (inFeishu) {
+    return (
+      <main
+        style={{
+          flex: 1,
+          minWidth: 0,
+          display: 'flex',
+          flexDirection: 'column',
+          height: '100%',
+          background: 'var(--bg)',
+          overflow: 'hidden',
+        }}
+      >
+        {children}
+      </main>
+    )
+  }
 
   return (
     <div style={{ display: 'flex', height: '100%', overflow: 'hidden', position: 'relative' }}>

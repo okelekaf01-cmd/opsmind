@@ -6,6 +6,7 @@ import { Eye, EyeOff, Sparkles, UserPlus } from 'lucide-react'
 import { getCurrentUser, getFeishuAuthorizeUrl, getWorkbenchSettings, login, register, sendEmailCode } from '@/lib/api'
 import { Mail } from 'lucide-react'
 import { clearToken, getWorkbenchHomePath, isAuthenticated, sanitizeNextPath, setToken } from '@/lib/auth'
+import { feishuAutoLogin, isFeishuEnv } from '@/lib/feishu'
 
 type AuthMode = 'login' | 'register'
 
@@ -57,6 +58,20 @@ export default function LoginPage() {
     }
 
     if (!isAuthenticated()) {
+      if (isFeishuEnv()) {
+        feishuAutoLogin()
+          .then(token => {
+            setToken(token)
+            return getWorkbenchSettings()
+              .then(s => router.replace(resolvePostAuthPath(nextPath, s.default_home)))
+              .catch(() => router.replace(resolvePostAuthPath(nextPath, null)))
+          })
+          .catch(err => {
+            setError('飞书自动登录失败：' + (err instanceof Error ? err.message : String(err)))
+            setBootstrapping(false)
+          })
+        return
+      }
       setBootstrapping(false)
       return
     }
