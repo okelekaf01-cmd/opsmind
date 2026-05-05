@@ -102,6 +102,30 @@ _TABLE_MATCH_KEYWORDS: Dict[str, List[str]] = {
 }
 
 
+_CHART_LOGIC_PRIORITY: Dict[str, int] = {
+    # ACHIEVING（总览/KPI）最先看
+    "kpi_card": 0, "bullet": 1, "gauge": 2,
+    # COMPOSITION（构成/占比）
+    "waterfall": 10, "treemap": 11, "waffle": 12, "sunburst": 13, "percent_stacked_bar": 14,
+    # DISTRIBUTION（分布）
+    "histogram": 20, "boxplot": 21, "violin": 22, "hexbin": 23,
+    # COMPARISON（对比）
+    "grouped_bar": 30, "bar": 31, "mirror_bar": 32, "polar_bar": 33,
+    # CORRELATION（相关性）
+    "scatter": 40, "bubble": 41, "correlation_heatmap": 42, "radar": 43,
+    # TREND（趋势）
+    "line": 50, "area": 51, "stacked_area": 52, "step": 53, "candlestick": 54,
+    # FLOW（流转）
+    "sankey": 60, "funnel": 61,
+    # GEOSPATIAL（地图）
+    "choropleth": 70,
+    # QUALITY（质量）
+    "pareto": 80, "control_chart": 81, "qqplot": 82,
+    # PROCESS（流程）
+    "gantt": 90,
+}
+
+
 class DataAnalysisEngine:
     """
     数据分析引擎类
@@ -3876,7 +3900,11 @@ class DataAnalysisEngine:
                 return {
                     "status": "error",
                     "error": "预处理后数据为空，请检查宽表转换配置",
+                    "response": "查询结果为空，暂无可视化数据。\n\n建议：检查筛选条件或数据源是否包含符合条件的记录。",
                     "data_shape": "0行",
+                    "chart_files": [],
+                    "interactive_charts": {},
+                    "chart_status": "no_data",
                     "cleaning_report": cleaning_report,
                 }
 
@@ -3926,22 +3954,29 @@ class DataAnalysisEngine:
             except Exception as e:
                 logger.warning(f"[execute_analysis] 图表推荐失败: {e}")
 
-            # 交互式图表渲染（Plotly，无 LLM）
+            # 交互式图表渲染（Plotly，无 LLM）— 逐张生成并上报进度
             interactive_charts: Dict[str, Any] = {}
             render_errors: List[str] = []
             try:
                 if chart_types:
-                    chart_result_data = self.interactive_chart_generator.generate_all_charts(
-                        df, chart_types, export=False, column_mappings=column_mappings
-                    )
-                    render_errors.extend(chart_result_data.get("errors", []))
-                    for chart_type, fig in chart_result_data.get("figures", {}).items():
-                        try:
-                            interactive_charts[chart_type] = self.interactive_chart_generator.figure_to_json(fig)
-                        except Exception as e:
-                            error_msg = f"{chart_type} 序列化失败: {e}"
-                            render_errors.append(error_msg)
-                            logger.warning(f"[execute_analysis] {error_msg}")
+                    _total = len(chart_types)
+                    for _idx, _ct in enumerate(chart_types, 1):
+                        self._emit_progress_note(
+                            progress_callback,
+                            f"正在生成图表 {_idx}/{_total}：{_ct}",
+                            phase="chart_rendering",
+                        )
+                        _single = self.interactive_chart_generator.generate_all_charts(
+                            df, [_ct], export=False, column_mappings=column_mappings
+                        )
+                        render_errors.extend(_single.get("errors", []))
+                        for _chart_type, _fig in _single.get("figures", {}).items():
+                            try:
+                                interactive_charts[_chart_type] = self.interactive_chart_generator.figure_to_json(_fig)
+                            except Exception as _e:
+                                _err = f"{_chart_type} 序列化失败: {_e}"
+                                render_errors.append(_err)
+                                logger.warning(f"[execute_analysis] {_err}")
                     if render_errors:
                         logger.warning(f"[execute_analysis] 渲染错误: {render_errors}")
             except Exception as e:
@@ -4041,6 +4076,15 @@ class DataAnalysisEngine:
             except Exception as exc:  # noqa: BLE001
                 logger.debug("[execute_analysis] readonly fingerprint 校验异常: %s", exc)
 
+            # 按 LogicPattern 优先级排序：总览→分布→对比→关联→趋势→流转→地图→质量→流程
+            sorted_interactive = dict(
+                sorted(
+                    interactive_charts.items(),
+                    key=lambda kv: _CHART_LOGIC_PRIORITY.get(kv[0], 99),
+                )
+            )
+            chart_order = list(sorted_interactive.keys())
+
             return {
                 "status": "success",
                 "query": query,
@@ -4056,7 +4100,8 @@ class DataAnalysisEngine:
                 "table_types": table_types,
                 "chart_suggestions": chart_suggestions,
                 "chart_recommendations": chart_recommendations,
-                "interactive_charts": interactive_charts,
+                "interactive_charts": sorted_interactive,
+                "chart_order": chart_order,
                 "chart_plan": chart_plan,
                 "table_plan": table_plan,
                 "failed_charts": failed_charts,
@@ -4073,12 +4118,21 @@ class DataAnalysisEngine:
 
         except Exception as e:
             logger.error(f"[execute_analysis] 失败: {e}", exc_info=True)
+            err_msg = str(e)
             return {
                 "status": "error",
                 "query": query,
-                "error": str(e),
-                "response": None,
+                "error": err_msg,
+                # 给前端一段可读的文字说明，避免用户看到纯空白
+                "response": (
+                    "数据分析遇到问题，本次无法生成可视化图表。\n\n"
+                    f"**原因：** {err_msg[:300]}\n\n"
+                    "建议：尝试简化查询，或确认数据文件包含所需字段。"
+                ),
                 "chart_files": [],
+                "interactive_charts": {},
+                "chart_status": "error",
+                "chart_error_reason": err_msg,
             }
 
     def analyze(self, file_path: str, query: str,

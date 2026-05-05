@@ -40,12 +40,62 @@ class ChartTheme:
         "set2":     px.colors.qualitative.Set2,
         "pastel":   px.colors.qualitative.Pastel,
         "bold":     px.colors.qualitative.Bold,
+        # OpsMind 品牌定性色板（与 OPSMIND["qualitative"] 保持一致）
+        "opsmind": [
+            "#2563EB", "#16A34A", "#DC2626", "#D97706", "#7C3AED",
+            "#0891B2", "#DB2777", "#EA580C", "#65A30D", "#0F766E",
+        ],
+        # 商务专业色板（深蓝灰系）
+        "business": [
+            "#1E3A8A", "#2563EB", "#3B82F6", "#60A5FA",
+            "#1F2937", "#374151", "#6B7280", "#9CA3AF",
+            "#065F46", "#059669",
+        ],
+        # 深色模式高亮色板
+        "dark_neon": [
+            "#60A5FA", "#34D399", "#F87171", "#FBBF24",
+            "#A78BFA", "#38BDF8", "#4ADE80", "#FB923C",
+            "#F472B6", "#2DD4BF",
+        ],
     }
 
     CHINESE_FONT = dict(
         family="SimHei, Microsoft YaHei, Arial",
         size=12,
     )
+
+    # ── OpsMind 四套主题注册表 ────────────────────────────────────────────────
+    # 每套主题定义：Plotly 模板、调色板、背景色、字体色
+    THEME_REGISTRY: Dict[str, Dict[str, str]] = {
+        "default": {
+            "plotly_template": "plotly_white",
+            "color_scale":    "opsmind",
+            "paper_bgcolor":  "#FFFFFF",
+            "plot_bgcolor":   "#F8F9FB",
+            "font_color":     "#1F2937",
+        },
+        "business": {
+            "plotly_template": "plotly_white",
+            "color_scale":    "business",
+            "paper_bgcolor":  "#FFFFFF",
+            "plot_bgcolor":   "#F9FAFB",
+            "font_color":     "#111827",
+        },
+        "dark": {
+            "plotly_template": "plotly_dark",
+            "color_scale":    "dark_neon",
+            "paper_bgcolor":  "#111827",
+            "plot_bgcolor":   "#1F2937",
+            "font_color":     "#F9FAFB",
+        },
+        "colorful": {
+            "plotly_template": "plotly_white",
+            "color_scale":    "bold",
+            "paper_bgcolor":  "#FFFFFF",
+            "plot_bgcolor":   "#FAFAFA",
+            "font_color":     "#111827",
+        },
+    }
 
     # ── OpsMind 品牌色板 ───────────────────────────────────────────────────────
     OPSMIND = {
@@ -451,24 +501,31 @@ class InteractiveChartGenerator:
             export_format: 导出格式 (png/svg/html)
             export_path: 导出路径
         """
-        self.theme = theme or Config.CHART_THEME
+        theme_name = theme or Config.CHART_THEME
+        # 如果是 OpsMind 命名主题（"default"/"business"/"dark"/"colorful"），
+        # 从 THEME_REGISTRY 解析；否则当作 Plotly template 名并退化到 default 配色
+        if theme_name in ChartTheme.THEME_REGISTRY:
+            self._theme_config = ChartTheme.THEME_REGISTRY[theme_name]
+        else:
+            self._theme_config = dict(ChartTheme.THEME_REGISTRY["default"],
+                                      plotly_template=theme_name or "plotly_white")
+        self.theme = self._theme_config["plotly_template"]
         self.width = width or Config.CHART_WIDTH
         self.height = height or Config.CHART_HEIGHT
-        self.color_scale = color_scale or Config.CHART_COLOR_SCALE
+        self.color_scale = color_scale or self._theme_config["color_scale"]
         self.export_format = export_format or Config.CHART_EXPORT_FORMAT
         self.export_path = export_path
-        
+
         Path(self.export_path).mkdir(parents=True, exist_ok=True)
-        
+
         self._setup_theme()
-        
-        logger.info(f"交互式图表生成器初始化完成，主题: {self.theme}")
+
+        logger.info(f"交互式图表生成器初始化完成，主题: {theme_name}")
     
     def _setup_theme(self):
         """设置 Plotly 主题"""
         pio.templates.default = self.theme
-        
-        template = pio.templates[self.theme] if self.theme in pio.templates else pio.templates["plotly_white"]
+        template = pio.templates.get(self.theme) or pio.templates["plotly_white"]
         template.layout.font = ChartTheme.CHINESE_FONT
         template.layout.title.font = ChartTheme.CHINESE_FONT
         template.layout.xaxis.title.font = ChartTheme.CHINESE_FONT
@@ -483,12 +540,18 @@ class InteractiveChartGenerator:
     
     def _apply_common_layout(self, fig: go.Figure, title: str) -> go.Figure:
         """应用通用布局设置"""
+        tc = self._theme_config
+        font_color = tc.get("font_color", "#1F2937")
         fig.update_layout(
-            title=dict(text=title, font=ChartTheme.CHINESE_FONT, x=0.5),
-            width=self.width,
+            title=dict(text=title, font={**ChartTheme.CHINESE_FONT, "color": font_color}, x=0.5),
+            # 不设 width，让 responsive=True 填满容器；height 保留作初始渲染提示
             height=self.height,
+            autosize=True,
             hovermode="closest",
             dragmode="zoom",
+            paper_bgcolor=tc.get("paper_bgcolor", "#FFFFFF"),
+            plot_bgcolor=tc.get("plot_bgcolor", "#F8F9FB"),
+            font=dict(**ChartTheme.CHINESE_FONT, color=font_color),
         )
         return fig
     

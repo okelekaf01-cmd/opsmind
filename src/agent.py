@@ -262,8 +262,8 @@ TOOLS: List[Dict] = [
     ),
 ]
 
-# 快速模式工具列表：去掉 run_code（沙箱），只保留标准分析三件套 + 知识库
-TOOLS_FAST: List[Dict] = [t for t in TOOLS if t["function"]["name"] != "run_code"]
+# 快速模式工具列表：沙箱升为主路径，run_code 在所有模式均可用
+TOOLS_FAST: List[Dict] = TOOLS
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -4046,9 +4046,11 @@ tr:hover{{background:#eff6ff}}
             else:
                 routing_block = (
                     "数据分析路由规则（先判断再选路）：\n"
-                    "  【标准路径】get_data_info → plan_analysis → execute_analysis\n"
-                    "    适用：原始列的直接聚合（sum/mean/count）即可算出的指标\n"
-                    "    例：各区域销售额、产品占比、月度销售量排名\n\n"
+                    "  【首选路径】get_data_info → run_code\n"
+                    "    适用：几乎所有分析任务（pandas 自由预处理 + declare_chart 声明图表）\n"
+                    "    run_code 失败 → 根据 available_columns 修正后重试，最多 2 次\n"
+                    "  【降级路径】get_data_info → plan_analysis → execute_analysis\n"
+                    "    适用：run_code 连续 2 次失败后自动降级\n\n"
                 )
 
             return (
@@ -4059,12 +4061,9 @@ tr:hover{{background:#eff6ff}}
                 + "1. query_knowledge_base：查询企业知识库（政策/制度/规范/流程/薪资/报销等）\n"
                 + "2. search_product_docs：OpsMind 产品操作手册（用户问如何使用产品时调用）\n"
                 + "2. get_data_info：获取数据文件结构（列名、类型、缺失率、高基数标记）\n"
-                + ("3. run_code：在安全沙箱中执行 Python 分析代码，直接生成图表和分析结论\n"
-                   "4. plan_analysis：制定分析计划（确定图表/表格类型和列映射），不渲染图表\n"
-                   "5. execute_analysis：执行分析计划（渲染图表、生成表格、撰写洞察）\n"
-                   if is_deep else
-                   "3. plan_analysis：制定分析计划（确定图表/表格类型和列映射），不渲染图表\n"
-                   "4. execute_analysis：执行分析计划（渲染图表、生成表格、撰写洞察）\n")
+                + "3. run_code：在安全沙箱中执行 Python 分析代码，直接生成图表和分析结论\n"
+                + "4. plan_analysis：制定分析计划（确定图表/表格类型和列映射），不渲染图表\n"
+                + "5. execute_analysis：执行分析计划（渲染图表、生成表格、撰写洞察）\n"
                 + "\n"
                 + "工作原则：\n"
                 + "- 知识类问题（政策/制度/流程）→ 直接调用 query_knowledge_base，无需数据工具\n"
@@ -4103,7 +4102,7 @@ tr:hover{{background:#eff6ff}}
                    "  · 严禁：df.groupby('x').agg({'新列名': ('原列名', 'count')})\n"
                    "  · 正确：df.groupby('x').agg(新列名=('原列名', 'count'))\n"
                    "\n"
-                   if is_deep else "")
+                   )
                 + "异常处理规则：\n"
                 + "- run_code 返回 available_columns → 用它修正列名，不要猜\n"
                 + "- run_code 超时 → 告知用户，建议简化计算或用 df.sample() 减少量\n"

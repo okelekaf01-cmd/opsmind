@@ -80,7 +80,10 @@ var fig="""
 
 _PLOTLY_POST = """\
 ;
-Plotly.newPlot("fig",fig.data,fig.layout,{responsive:true});
+var layout=Object.assign({},fig.layout);
+delete layout.width;
+layout.autosize=true;
+Plotly.newPlot("fig",fig.data,layout,{responsive:true});
 document.getElementById("fig").on("plotly_click",function(data){
   if(!data||!data.points||!data.points.length)return;
   var pt=data.points[0];

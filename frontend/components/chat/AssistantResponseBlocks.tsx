@@ -64,7 +64,11 @@ function renderChartItem(item: ChartItem) {
     )
   }
 
-  return <div style={{ overflowX: 'hidden' }}><ChartViewer chart={item} /></div>
+  return (
+    <div style={{ width: '100%', maxWidth: '100%', minWidth: 0, overflow: 'hidden' }}>
+      <ChartViewer chart={item} />
+    </div>
+  )
 }
 
 export function AssistantResponseBlocks({
@@ -112,12 +116,12 @@ export function AssistantResponseBlocks({
         }
 
         const table = resolveTableRefBlock(block, tables)
+        // 流式期间未命中 ref 时不展示占位（等 tables SSE 到达后会自动重渲染）
+        if (!table && isStreaming) return null
         return (
           <div key={key}>
             {table ? <TableViewer table={table} /> : (
-              <div style={missingRefStyle}>
-                {isStreaming ? '表格引用正在准备中…' : '表格引用暂时不可用'}
-              </div>
+              <div style={missingRefStyle}>表格数据暂无法显示</div>
             )}
           </div>
         )

@@ -152,6 +152,7 @@ function matchTableItem(
   ].filter((candidate): candidate is string => Boolean(candidate))
 
   if (tableKeyCandidates.length > 0) {
+    // 精确匹配
     const matchedTable = tables.find(table =>
       tableKeyCandidates.includes(table.filename)
         || tableKeyCandidates.includes(table.url)
@@ -159,9 +160,25 @@ function matchTableItem(
         || tableKeyCandidates.includes(table.table_type ?? '')
     )
     if (matchedTable) return matchedTable
+
+    // 模糊匹配：block.ref 是否是 table_type/ref 的子串或前缀（兼容 LLM 生成的近似 ref）
+    const fuzzyMatch = tables.find(table => {
+      const t = (table.ref ?? table.table_type ?? '').toLowerCase()
+      return tableKeyCandidates.some(c => {
+        const lc = c.toLowerCase()
+        return t.includes(lc) || lc.includes(t)
+      })
+    })
+    if (fuzzyMatch) return fuzzyMatch
   }
 
-  return toTableItem(block)
+  const inlineTable = toTableItem(block)
+  if (inlineTable) return inlineTable
+
+  // 兜底：如果只有一张表，直接返回（避免 ref 不精确时白屏）
+  if (tables.length === 1) return tables[0]
+
+  return null
 }
 
 export function extractResponseBlocks(source: unknown): AssistantResponseBlock[] {

@@ -170,6 +170,11 @@ body {
   50% { transform: scale(1.15); opacity: 1; }
 }
 
+@keyframes skeleton-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
 /* placeholder */
 ::placeholder { color: var(--text-subtle); }
 

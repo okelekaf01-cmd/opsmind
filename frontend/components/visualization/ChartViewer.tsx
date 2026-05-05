@@ -68,14 +68,16 @@ export function ChartViewer({ chart, height = 420 }: ChartViewerProps) {
     return () => window.removeEventListener('keydown', onKey)
   }, [isFullscreen])
 
-  // F12: 全屏后触发 Plotly 内置响应式重绘，消除右侧黑色空白
+  // 全屏切换后触发 Plotly 响应式重绘：100ms 等 CSS 更新，400ms 补发一次兜底
   useEffect(() => {
     if (!isFullscreen || !iframeRef.current) return
     const iframe = iframeRef.current
-    const timer = setTimeout(() => {
-      iframe.contentWindow?.dispatchEvent(new Event('resize'))
-    }, 100)
-    return () => clearTimeout(timer)
+    const trigger = () => {
+      try { iframe.contentWindow?.dispatchEvent(new Event('resize')) } catch {}
+    }
+    const t1 = setTimeout(trigger, 100)
+    const t2 = setTimeout(trigger, 400)
+    return () => { clearTimeout(t1); clearTimeout(t2) }
   }, [isFullscreen])
 
   useEffect(() => {

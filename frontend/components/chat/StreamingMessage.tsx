@@ -79,27 +79,54 @@ export function StreamingMessage({
     <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', padding: '2px 0' }}>
 
       {!error && statusMessage && (
-        <div style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: '8px',
-          width: 'fit-content',
-          padding: '8px 12px',
-          borderRadius: '999px',
-          background: 'color-mix(in srgb, var(--brand) 8%, transparent)',
-          border: '1px solid color-mix(in srgb, var(--brand) 35%, transparent)',
-          color: 'var(--text-muted)',
-          fontSize: '13px',
-        }}>
-          <span style={{
-            width: '8px',
-            height: '8px',
-            borderRadius: '50%',
-            background: 'var(--brand)',
-            boxShadow: '0 0 0 0 color-mix(in srgb, var(--brand) 40%, transparent)',
-            animation: 'pulse-dot 1.4s ease-in-out infinite',
-          }} />
-          <span>{statusMessage}</span>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <div style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '8px',
+            width: 'fit-content',
+            padding: '8px 12px',
+            borderRadius: '999px',
+            background: 'color-mix(in srgb, var(--brand) 8%, transparent)',
+            border: '1px solid color-mix(in srgb, var(--brand) 35%, transparent)',
+            color: 'var(--text-muted)',
+            fontSize: '13px',
+          }}>
+            <span style={{
+              width: '8px',
+              height: '8px',
+              borderRadius: '50%',
+              background: 'var(--brand)',
+              boxShadow: '0 0 0 0 color-mix(in srgb, var(--brand) 40%, transparent)',
+              animation: 'pulse-dot 1.4s ease-in-out infinite',
+            }} />
+            <span>{statusMessage}</span>
+          </div>
+          {statusMessage.includes('正在生成图表') && charts.length === 0 && (
+            <div style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '8px',
+              padding: '14px 16px',
+              borderRadius: 'var(--radius-lg)',
+              border: '1px solid var(--border)',
+              background: 'var(--surface)',
+            }}>
+              <div style={{
+                height: '12px',
+                borderRadius: '6px',
+                background: 'color-mix(in srgb, var(--border) 80%, transparent)',
+                animation: 'skeleton-pulse 1.6s ease-in-out infinite',
+                width: '60%',
+              }} />
+              <div style={{
+                height: '180px',
+                borderRadius: 'var(--radius)',
+                background: 'color-mix(in srgb, var(--border) 60%, transparent)',
+                animation: 'skeleton-pulse 1.6s ease-in-out infinite 0.2s',
+              }} />
+            </div>
+          )}
         </div>
       )}
 
