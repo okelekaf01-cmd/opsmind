@@ -10,14 +10,26 @@
       → 上传文件到飞书群消息
   FeishuPusher.push_bitable(table_name, records, app_token)
       → 写入多维表格（Bitable）
+  FeishuPusher.push_card(chat_id, card_content)
+      → 发送飞书交互卡片（Sub-B1）
+  FeishuPusher.push_chart_as_image(chat_id, html_path)
+      → 把 Plotly HTML 图表转 PNG 推送到飞书群（Sub-B2）
 """
 from __future__ import annotations
 
+import json as _json
 import logging
 import os
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+try:
+    import plotly.io as _pio  # type: ignore
+    _KALEIDO_OK = True
+except ImportError:
+    _pio = None  # type: ignore
+    _KALEIDO_OK = False
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +129,86 @@ class FeishuPusher:
             }
 
         return self._real_push_bitable(table_name, records, app_token)
+
+    def push_card(
+        self,
+        chat_id: str,
+        card_content: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """发送飞书交互卡片（interactive 消息类型）。Sub-B1。
+
+        返回：
+          {"success": True/False, "message_id": "...", "mock": True/False}
+        """
+        if _mock_mode():
+            logger.info(
+                "[FeishuPusher] mock push_card: chat=%s",
+                chat_id,
+            )
+            return {
+                "success": True,
+                "mock": True,
+                "message_id": f"mock_msg_{uuid.uuid4().hex[:8]}",
+                "chat_id": chat_id,
+            }
+        return self._real_push_card(chat_id, card_content)
+
+    def push_chart_as_image(
+        self,
+        chat_id: str,
+        html_path: str,
+    ) -> Dict[str, Any]:
+        """把 Plotly HTML 图表转 PNG 推送到飞书群。Sub-B2。
+
+        依赖 plotly + kaleido；未安装时返回 {"success": False, "error": "..."} 不中断主流程。
+        成功则调 push_file(png_path, chat_id) 推图片。
+        """
+        if not _KALEIDO_OK:
+            logger.warning("[FeishuPusher] push_chart_as_image: plotly/kaleido 未安装")
+            return {"success": False, "error": "plotly/kaleido 未安装"}
+
+        html_path_obj = Path(html_path)
+        if not html_path_obj.exists():
+            return {"success": False, "error": f"HTML 文件不存在: {html_path}"}
+
+        png_path = html_path_obj.with_suffix(".png")
+        try:
+            # 从 HTML 文件内容中提取 Plotly JSON 数据
+            html_text = html_path_obj.read_text(encoding="utf-8", errors="replace")
+            # Plotly 生成的 HTML 含有 Plotly.newPlot(..., <json_data>, ...)
+            import re as _re
+            m = _re.search(
+                r'Plotly\.newPlot\([^,]+,\s*(\[.*?\]|\{.*?\}),\s*(\{.*?\})',
+                html_text,
+                _re.DOTALL,
+            )
+            if m:
+                import json as _j
+                try:
+                    data_json = _j.loads(m.group(1))
+                    layout_json = _j.loads(m.group(2))
+                    fig = _pio.from_json(
+                        _j.dumps({"data": data_json, "layout": layout_json})
+                    )
+                    _pio.write_image(fig, str(png_path), format="png", width=1200, height=700)
+                except Exception as inner_exc:
+                    logger.warning(
+                        "[FeishuPusher] push_chart_as_image JSON 解析失败，降级到全图截图: %s",
+                        inner_exc,
+                    )
+                    return {"success": False, "error": f"图表数据解析失败: {inner_exc}"}
+            else:
+                logger.warning(
+                    "[FeishuPusher] push_chart_as_image 未找到 Plotly 数据，跳过: %s",
+                    html_path,
+                )
+                return {"success": False, "error": "未在 HTML 中找到 Plotly 数据"}
+        except Exception as exc:
+            logger.warning("[FeishuPusher] push_chart_as_image 转换失败: %s", exc)
+            return {"success": False, "error": str(exc)}
+
+        # 推送 PNG
+        return self.push_file(str(png_path), chat_id)
 
     # ── 真实实现占位（凭据到位后替换） ──────────────────────────────────────
 
@@ -248,4 +340,31 @@ class FeishuPusher:
             "table_id": table_id,
             "table_name": table_name,
             "rows_written": written,
+        }
+
+    def _real_push_card(
+        self,
+        chat_id: str,
+        card_content: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """发送飞书交互卡片（interactive 消息类型）真实实现。"""
+        import requests
+        token = self._get_tenant_token()
+        send_resp = requests.post(
+            "https://open.feishu.cn/open-apis/im/v1/messages",
+            headers={"Authorization": f"Bearer {token}"},
+            params={"receive_id_type": "chat_id"},
+            json={
+                "receive_id": chat_id,
+                "msg_type": "interactive",
+                "content": _json.dumps(card_content, ensure_ascii=False),
+            },
+            timeout=15,
+        ).json()
+        if send_resp.get("code") != 0:
+            return {"success": False, "error": send_resp.get("msg"), "mock": False}
+        return {
+            "success": True,
+            "mock": False,
+            "message_id": send_resp.get("data", {}).get("message_id", ""),
         }

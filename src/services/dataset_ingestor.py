@@ -204,6 +204,45 @@ class DatasetIngestor:
 
         return report
 
+    def ingest_dataframe(
+        self,
+        df: "pd.DataFrame",
+        table_name: str,
+        *,
+        overwrite: bool = True,
+    ) -> IngestReport:
+        """把 DataFrame 直接写入 DuckDB 并做 profiling，返回 IngestReport。Sub-C2a。
+
+        无需 csv_dir，直接用 DuckDB 的 Python API 写入。
+        """
+        import duckdb
+
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        report = IngestReport(db_path=str(self.db_path), csv_dir="(dataframe)")
+
+        conn = duckdb.connect(str(self.db_path))
+        try:
+            if overwrite:
+                conn.execute(f'DROP TABLE IF EXISTS "{table_name}"')
+            # duckdb 可以直接从 pandas DataFrame 注册
+            conn.register("_tmp_df", df)
+            conn.execute(f'CREATE TABLE "{table_name}" AS SELECT * FROM _tmp_df')
+            conn.unregister("_tmp_df")
+
+            profile = self._profile_table(conn, table_name, self.db_path)
+            if not profile.pk_candidates and profile.row_count > 0:
+                try:
+                    profile.composite_pk_candidates = self._detect_composite_pk_candidates(
+                        conn, profile
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            report.tables.append(profile)
+        finally:
+            conn.close()
+
+        return report
+
     # ── 工具函数 ──────────────────────────────────────────────────────────────
 
     def _guard_against_dictionary(self, csv_path: Path, report: IngestReport) -> None:
