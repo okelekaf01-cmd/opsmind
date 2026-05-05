@@ -139,6 +139,9 @@ class _PushFeishuParams(BaseModel):
     table_name: Optional[str] = Field(None, description="多维表格名称（mode=bitable 时必填）")
     app_token: Optional[str] = Field(None, description="已有 Bitable app token（可选，不填则自动新建）")
 
+class _SearchProductDocsParams(BaseModel):
+    query: str = Field(description="用户的操作问题，例如：如何上传数据文件、如何创建数据空间")
+
 class _DBListTablesParams(BaseModel):
     pass
 
@@ -248,6 +251,14 @@ TOOLS: List[Dict] = [
         "file 模式：上传 Excel 文件到飞书群消息；"
         "bitable 模式：创建多维表格并批量写入数据记录。",
         _PushFeishuParams,
+    ),
+    _make_tool(
+        "search_product_docs",
+        "查询 OpsMind 产品操作手册，回答用户关于如何使用产品功能的问题。"
+        "适用于：如何创建数据空间、如何上传文件、如何挂载数据空间、"
+        "如何查看图表、如何导出 Excel、如何上传知识库文档等操作类问题。"
+        "不适用于企业业务知识、数据分析结论等内容（那些用 query_knowledge_base）。",
+        _SearchProductDocsParams,
     ),
 ]
 
@@ -1488,6 +1499,9 @@ class OpsMindAgent:
                     session_metadata=session_metadata,
                 )
 
+            elif name == "search_product_docs":
+                return self._handle_search_product_docs(args.get("query", ""))
+
             elif name == "get_data_info":
                 fp = args.get("file_path") or file_path or db_exported_fp
                 if not fp:
@@ -2288,6 +2302,17 @@ class OpsMindAgent:
             "sources": result.get("sources", [])
         }
         return json.dumps(payload, ensure_ascii=False)
+
+    def _handle_search_product_docs(self, query: str) -> str:
+        """查询 OpsMind 产品操作手册内置知识库。"""
+        from src.services.system_docs_kb import get_system_docs_kb
+        try:
+            kb = get_system_docs_kb()
+            result = kb.search(query)
+            return json.dumps({"status": "success", "answer": result}, ensure_ascii=False)
+        except Exception as exc:
+            logger.warning("search_product_docs 失败: %s", exc)
+            return json.dumps({"status": "error", "answer": f"操作手册查询失败：{exc}"}, ensure_ascii=False)
 
     def _handle_get_data_info(self, file_path: str) -> str:
         """
@@ -3959,6 +3984,7 @@ tr:hover{{background:#eff6ff}}
                 + "5. plan_analysis：基于最近一次查询结果制定图表/表格计划\n"
                 + "6. execute_analysis：按 plan_analysis 结果生成图表与洞察\n"
                 + "7. query_knowledge_base：企业知识库问答\n"
+                + "8. search_product_docs：OpsMind 产品操作手册查询（用户问如何操作产品功能时调用）\n"
                 + kb_tools_block
                 + deep_extra
                 + "\n工作流典型路径：\n"
@@ -3991,7 +4017,8 @@ tr:hover{{background:#eff6ff}}
                 "- 使用 Markdown 格式让回答更易阅读（标题、列表、代码块等）\n\n"
                 "你拥有以下工具：\n"
                 "1. query_knowledge_base：查询企业知识库（政策/制度/规范/流程）\n"
-                "2-4. get_data_info / plan_analysis / execute_analysis：数据分析三步骤（需先上传文件）\n"
+                "2. search_product_docs：OpsMind 产品操作手册（用户问如何使用产品时调用）\n"
+                "3-5. get_data_info / plan_analysis / execute_analysis：数据分析三步骤（需先上传文件）\n"
             )
         else:
             # ── 有文件模式：数据分析专家 ─────────────────────────────────────
@@ -4030,6 +4057,7 @@ tr:hover{{background:#eff6ff}}
                 + f"已上传文件：{file_path}\n\n"
                 + "你拥有以下工具：\n"
                 + "1. query_knowledge_base：查询企业知识库（政策/制度/规范/流程/薪资/报销等）\n"
+                + "2. search_product_docs：OpsMind 产品操作手册（用户问如何使用产品时调用）\n"
                 + "2. get_data_info：获取数据文件结构（列名、类型、缺失率、高基数标记）\n"
                 + ("3. run_code：在安全沙箱中执行 Python 分析代码，直接生成图表和分析结论\n"
                    "4. plan_analysis：制定分析计划（确定图表/表格类型和列映射），不渲染图表\n"

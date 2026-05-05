@@ -127,8 +127,20 @@ class OpsMindCore:
         self._email_codes: Dict[str, tuple] = {}  # email -> (code, expire_timestamp)
         self._ensure_default_admin_user()
         self._load_persisted_admin_settings()
+        self._warm_system_docs_kb()
 
         logger.info("OpsMind 中枢大脑初始化完成（会话管理已就绪，运行时引擎按需加载）")
+
+    def _warm_system_docs_kb(self) -> None:
+        """后台预热产品操作手册 KB，避免首次查询时阻塞请求。"""
+        import threading
+        def _run():
+            try:
+                from src.services.system_docs_kb import get_system_docs_kb
+                get_system_docs_kb().ensure_indexed()
+            except Exception as exc:
+                logger.warning("产品手册 KB 预热失败（不影响功能）: %s", exc)
+        threading.Thread(target=_run, daemon=True).start()
 
     def _ensure_default_admin_user(self) -> None:
         if self.context_manager.db.count_users() > 0:
