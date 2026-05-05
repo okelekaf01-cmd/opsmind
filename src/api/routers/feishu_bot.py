@@ -592,9 +592,17 @@ def _process_and_reply(
     db_query_export = result.get("db_query_export") or {}
     has_artifacts = bool(chart_files) or bool(tables)
     artifact_file = _pick_first_artifact_path(chart_files, tables, db_query_export)
+    is_chat = str(result.get("intent") or "").upper() == "CHAT"
 
     try:
-        # Tier 1：尝试发卡片
+        # CHAT 意图：直接发文本，不套卡片
+        if is_chat:
+            snippet = response_text[:_TEXT_LEN_THRESHOLD]
+            pusher.push_text(chat_id, snippet or "（无内容）")
+            return
+
+        # DATA / 其他分析意图：三级降级
+        # Tier 1：尝试发卡片（含「查看完整报告」跳转）
         _sent = False
         if hasattr(pusher, "push_card"):
             try:
