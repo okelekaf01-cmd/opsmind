@@ -83,6 +83,12 @@ PRD_DataSpace_Analytics.md
 .cache/
 .pytest_cache/
 
+# Playwright MCP 页面快照（浏览器自动化副产物）
+.playwright-mcp/
+
+# 截图（测试/调试用，不提交）
+*.png
+
 # OS
 Thumbs.db
 
