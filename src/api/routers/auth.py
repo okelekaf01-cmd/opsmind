@@ -176,5 +176,71 @@ def change_password(
     return {"success": bool(success)}
 
 
-# TODO: OAuth callback
-# POST /api/auth/oauth/{provider}
+@router.get("/auth/feishu/authorize")
+def feishu_authorize(
+    next: str = "/chat",
+):
+    """返回飞书 OAuth 授权 URL（前端跳转用）。
+
+    环境变量：FEISHU_APP_ID、FEISHU_REDIRECT_URI
+    """
+    import os
+    import urllib.parse
+
+    app_id = os.getenv("FEISHU_APP_ID", "")
+    redirect_uri = os.getenv("FEISHU_REDIRECT_URI", "")
+
+    if not app_id or not redirect_uri:
+        raise HTTPException(
+            status_code=503,
+            detail="飞书 OAuth 未配置（请在服务端设置 FEISHU_APP_ID 和 FEISHU_REDIRECT_URI）",
+        )
+
+    state = urllib.parse.quote(next, safe="")
+    params = urllib.parse.urlencode({
+        "app_id": app_id,
+        "redirect_uri": redirect_uri,
+        "scope": "contact:user.base:readonly contact:user.email:readonly",
+        "state": state,
+    })
+    authorize_url = f"https://open.feishu.cn/open-apis/authen/v1/index?{params}"
+    return {"authorize_url": authorize_url}
+
+
+@router.get("/auth/feishu/callback")
+def feishu_callback(
+    code: str = "",
+    state: str = "",
+    error: str = "",
+    core: OpsMindCore = Depends(get_opsmind_core),
+):
+    """飞书 OAuth 回调：换取 JWT，重定向回前端登录页携带 feishu_token。
+
+    环境变量：FEISHU_REDIRECT_URI、WEB_BASE_URL
+    """
+    from fastapi.responses import RedirectResponse
+    import os
+    import urllib.parse
+
+    web_base = os.getenv("WEB_BASE_URL", "http://localhost:3000").rstrip("/")
+    next_path = urllib.parse.unquote(state) if state else "/chat"
+
+    if error or not code:
+        err_msg = urllib.parse.quote(error or "飞书授权已取消", safe="")
+        return RedirectResponse(
+            url=f"{web_base}/login?error={err_msg}&next={urllib.parse.quote(next_path, safe='')}",
+        )
+
+    redirect_uri = os.getenv("FEISHU_REDIRECT_URI", "")
+    try:
+        payload = core.feishu_oauth_login(code=code, redirect_uri=redirect_uri)
+    except Exception as exc:
+        err_msg = urllib.parse.quote(str(exc)[:200], safe="")
+        return RedirectResponse(
+            url=f"{web_base}/login?error={err_msg}&next={urllib.parse.quote(next_path, safe='')}",
+        )
+
+    token = urllib.parse.quote(payload["access_token"], safe="")
+    return RedirectResponse(
+        url=f"{web_base}/login?feishu_token={token}&next={urllib.parse.quote(next_path, safe='')}",
+    )

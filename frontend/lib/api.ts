@@ -181,6 +181,11 @@ export async function logout(): Promise<void> {
   })
 }
 
+export async function getFeishuAuthorizeUrl(next?: string): Promise<{ authorize_url: string }> {
+  const params = next ? `?next=${encodeURIComponent(next)}` : ''
+  return request(`/api/auth/feishu/authorize${params}`, { skipAuth: true })
+}
+
 export async function getCurrentUser(): Promise<AuthUser> {
   return request('/api/auth/me')
 }

@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react'
 import { useRouter } from 'next/navigation'
 import { Eye, EyeOff, Sparkles, UserPlus } from 'lucide-react'
-import { getCurrentUser, getWorkbenchSettings, login, register, sendEmailCode } from '@/lib/api'
+import { getCurrentUser, getFeishuAuthorizeUrl, getWorkbenchSettings, login, register, sendEmailCode } from '@/lib/api'
 import { Mail } from 'lucide-react'
 import { clearToken, getWorkbenchHomePath, isAuthenticated, sanitizeNextPath, setToken } from '@/lib/auth'
 
@@ -35,9 +35,27 @@ export default function LoginPage() {
   const countdownRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const [bootstrapping, setBootstrapping] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [feishuLoading, setFeishuLoading] = useState(false)
 
   useEffect(() => {
     const nextPath = readNextPath()
+
+    // 飞书 OAuth 回调：URL 携带 feishu_token 时直接存储并跳转
+    const params = new URLSearchParams(window.location.search)
+    const feishuToken = params.get('feishu_token')
+    const urlError = params.get('error')
+    if (feishuToken) {
+      setToken(feishuToken)
+      const dest = resolvePostAuthPath(nextPath, null)
+      getWorkbenchSettings()
+        .then(s => router.replace(resolvePostAuthPath(nextPath, s.default_home)))
+        .catch(() => router.replace(dest))
+      return
+    }
+    if (urlError) {
+      setError(decodeURIComponent(urlError))
+    }
+
     if (!isAuthenticated()) {
       setBootstrapping(false)
       return
@@ -349,6 +367,36 @@ export default function LoginPage() {
           {heading.switchText}
         </button>
 
+        <div className="divider-row">
+          <span className="divider-line" />
+          <span className="divider-text">或</span>
+          <span className="divider-line" />
+        </div>
+
+        <button
+          type="button"
+          disabled={feishuLoading}
+          className="feishu-button"
+          onClick={async () => {
+            setFeishuLoading(true)
+            setError(null)
+            try {
+              const nextPath = readNextPath() ?? '/chat'
+              const { authorize_url } = await getFeishuAuthorizeUrl(nextPath)
+              window.location.href = authorize_url
+            } catch (err) {
+              setError(err instanceof Error ? err.message : '飞书登录暂不可用')
+              setFeishuLoading(false)
+            }
+          }}
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M12 2C6.477 2 2 6.477 2 12s4.477 10 10 10 10-4.477 10-10S17.523 2 12 2z" fill="#00D6B9" opacity=".15"/>
+            <path d="M8.5 8.5L12 5l3.5 3.5L12 12 8.5 8.5zM5 12l3.5-3.5L12 12l-3.5 3.5L5 12zM8.5 15.5L12 12l3.5 3.5L12 19l-3.5-3.5zM12 12l3.5-3.5L19 12l-3.5 3.5L12 12z" fill="#00D6B9"/>
+          </svg>
+          {feishuLoading ? '跳转中...' : '飞书账号登录'}
+        </button>
+
         <a href="/" className="back-home">
           ← 返回首页
         </a>
@@ -585,6 +633,50 @@ const shellStyles = `
 
         .back-home:hover {
           color: rgba(255, 255, 255, 0.65);
+        }
+
+        .divider-row {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+        }
+
+        .divider-line {
+          flex: 1;
+          height: 1px;
+          background: rgba(255, 255, 255, 0.08);
+        }
+
+        .divider-text {
+          font-size: 12px;
+          color: rgba(255, 255, 255, 0.35);
+          white-space: nowrap;
+        }
+
+        .feishu-button {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          gap: 8px;
+          border: 1px solid rgba(0, 214, 185, 0.25);
+          border-radius: 16px;
+          background: rgba(0, 214, 185, 0.06);
+          color: rgba(255, 255, 255, 0.88);
+          padding: 12px 16px;
+          font-weight: 700;
+          font-size: 14px;
+          cursor: pointer;
+          transition: background 0.15s, border-color 0.15s;
+        }
+
+        .feishu-button:hover:not(:disabled) {
+          background: rgba(0, 214, 185, 0.12);
+          border-color: rgba(0, 214, 185, 0.4);
+        }
+
+        .feishu-button:disabled {
+          opacity: 0.55;
+          cursor: not-allowed;
         }
 
         @keyframes loginRise {

@@ -692,6 +692,16 @@ class ChatDatabase:
             return None
         return self._row_to_user(row)
 
+    def get_user_by_auth_provider(self, provider: str, provider_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM users WHERE auth_provider = ? AND auth_provider_id = ?",
+                (provider, provider_id),
+            ).fetchone()
+        if row is None:
+            return None
+        return self._row_to_user(row)
+
     def list_users(self) -> List[Dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
@@ -704,6 +714,7 @@ class ChatDatabase:
 
     def update_user(self, user_id: str, **kwargs: Any) -> bool:
         allowed_fields = {
+            "email",
             "display_name",
             "password_hash",
             "is_active",
