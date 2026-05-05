@@ -635,17 +635,23 @@ def _resolve_session_for_chat(
 
     返回 (session_id, user_id)。
     """
+    # 用 union_id 查找/创建真实 DB 用户，使 Bot session 与 web 登录共享同一账号
+    real_user_id: str
+    try:
+        feishu_user = core.get_or_create_feishu_user(union_id)
+        real_user_id = feishu_user["id"]
+    except Exception:  # noqa: BLE001
+        real_user_id = f"feishu_bot:{sender_open_id}" if sender_open_id else "feishu_bot:anonymous"
+
     with _CHAT_TO_SESSION_LOCK:
         cached = _CHAT_TO_SESSION.get(chat_id)
         if cached:
-            user_id = f"feishu_bot:{sender_open_id}" if sender_open_id else "feishu_bot:anonymous"
-            return cached, user_id
+            return cached, real_user_id
 
-        user_id = f"feishu_bot:{sender_open_id}" if sender_open_id else "feishu_bot:anonymous"
         try:
             session_id = core.create_session(
                 title=f"飞书 Bot · chat={chat_id[:10]}",
-                user_id=user_id,
+                user_id=real_user_id,
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning(
