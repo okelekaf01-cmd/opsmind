@@ -3275,6 +3275,146 @@ class DataAnalysisEngine:
             logger.error(f"图表分析失败: {str(e)}")
             return None
 
+    # ── 查询结果只读契约（PRD 4.29 阶段 C · Sub-C3） ───────────────────────────
+
+    @staticmethod
+    def _readonly_fingerprint(df: "pd.DataFrame") -> Dict[str, Any]:
+        """计算 df 的轻量指纹，用于检测渲染流水线是否对值做了 in-place 修改。
+
+        包含：行列数 + 列名 + 数值列 sum + 字符串列拼接哈希 + 头尾各 5 行采样指纹。
+        刻意做轻量：避免对完整 df 跑 hash 拖慢响应；够探测大多数 in-place 改值。
+        """
+        try:
+            shape = (int(df.shape[0]), int(df.shape[1]))
+            col_names = tuple(str(c) for c in df.columns)
+            numeric_sum: Dict[str, Optional[float]] = {}
+            string_hash: Dict[str, int] = {}
+            for col in df.columns:
+                series = df[col]
+                try:
+                    if pd.api.types.is_numeric_dtype(series):
+                        s = series.dropna()
+                        numeric_sum[str(col)] = float(s.sum()) if len(s) > 0 else None
+                    elif pd.api.types.is_string_dtype(series) or series.dtype == object:
+                        # 字符串列拼接哈希（用前 1000 行避免大表过慢）
+                        head = series.head(1000).astype(str).tolist()
+                        string_hash[str(col)] = hash("".join(head))
+                except Exception:  # noqa: BLE001
+                    continue
+            head_tail: List[str] = []
+            try:
+                head_tail.append(df.head(5).to_csv(index=False))
+                head_tail.append(df.tail(5).to_csv(index=False))
+            except Exception:  # noqa: BLE001
+                pass
+            return {
+                "shape": shape,
+                "columns": col_names,
+                "numeric_sum": numeric_sum,
+                "string_hash": string_hash,
+                "head_tail_hash": hash("".join(head_tail)),
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {"error": str(exc)}
+
+    # ── 事实卡（Fact Card）生成（PRD 4.29 阶段 B · Sub-B1/B4） ──────────────────
+
+    def _generate_fact_card(
+        self,
+        *,
+        query: str,
+        df: "pd.DataFrame",
+        cleaning_report: Optional[Dict[str, Any]] = None,
+        column_mappings: Optional[Dict[str, Any]] = None,
+        table_dfs: Optional[Dict[str, Any]] = None,
+        sql: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """LLM 把"自然语言总结"约束成"填证据卡"。返回 dict，失败返回 None。
+
+        严格切片（Sub-B4）：prompt 只含 query / df 预览 / cleaning_report 摘要 /
+        列映射摘要 / SQL；不放历史消息、不放上一题任何 session-level 状态。
+        """
+        try:
+            from src.services import fact_card as _fc
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[fact_card] 模块加载失败，跳过: %s", exc)
+            return None
+
+        if df is None or len(df) == 0:
+            return None
+
+        # 1) 预览：前若干行 + 列名（CSV 形式更利于 LLM 看清行号/列名）
+        preview_rows = min(20, len(df))
+        try:
+            df_preview_text = df.head(preview_rows).to_csv(index=True)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[fact_card] df.to_csv 失败: %s", exc)
+            df_preview_text = str(df.head(preview_rows))
+
+        columns = [str(c) for c in df.columns]
+
+        # 2) cleaning_report 摘要（避免把整个 dict 塞进去）
+        cleaning_summary = ""
+        if isinstance(cleaning_report, dict):
+            try:
+                clean_op = cleaning_report.get("clean") or {}
+                outliers = cleaning_report.get("outliers") or {}
+                cleaning_summary = (
+                    f"重复行删除={clean_op.get('duplicates_dropped', 0)}, "
+                    f"缺失填充列={list((clean_op.get('missing_filled') or {}).keys())}, "
+                    f"类型转换={clean_op.get('type_conversions', {})}, "
+                    f"异常值检测列={list(outliers.keys()) if isinstance(outliers, dict) else []}"
+                )
+            except Exception:  # noqa: BLE001
+                cleaning_summary = ""
+
+        # 3) 列映射摘要（仅取 status=ok 的简短描述）
+        column_mappings_summary = ""
+        if isinstance(column_mappings, dict):
+            ok_items: List[str] = []
+            for ct, m in column_mappings.items():
+                if not isinstance(m, dict) or m.get("status") != "ok":
+                    continue
+                kw_pairs = [f"{k}={v}" for k, v in m.items() if k != "status"]
+                ok_items.append(f"{ct}({', '.join(kw_pairs)})")
+            column_mappings_summary = "; ".join(ok_items[:8])
+
+        prompt = _fc.build_fact_card_prompt(
+            query=query,
+            df_preview_text=df_preview_text,
+            columns=columns,
+            cleaning_summary=cleaning_summary,
+            sql=sql,
+            column_mappings_summary=column_mappings_summary,
+        )
+
+        try:
+            response = self.client.chat.completions.create(
+                model=get_model(ModelRole.SYNTHESIS),
+                messages=[
+                    {"role": "system", "content": "你是严格按 schema 输出 JSON 的事实卡填表员。"},
+                    {"role": "user", "content": prompt},
+                ],
+                temperature=0,
+                max_tokens=1200,
+                timeout=get_timeout(ModelRole.SYNTHESIS),
+            )
+            raw = (response.choices[0].message.content or "").strip()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[fact_card] LLM 调用失败: %s", exc)
+            return None
+
+        card = _fc.safe_parse(raw)
+        if card is None:
+            logger.info("[fact_card] LLM 输出 parse 失败，跳过事实卡校验")
+            return None
+
+        try:
+            return card.model_dump(mode="json")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[fact_card] model_dump 失败: %s", exc)
+            return None
+
     # ── 报告式 response_blocks 组装 ──────────────────────────────────────────
 
     def _split_prose_paragraphs(self, text: str) -> List[str]:
@@ -3740,6 +3880,11 @@ class DataAnalysisEngine:
                     "cleaning_report": cleaning_report,
                 }
 
+            # PRD 4.29 阶段 C · Sub-C3：查询结果只读契约。
+            # 计算 df 渲染前指纹，渲染流水线（chart/table/summary）跑完后再校验。
+            # 任何 in-place 改值都会被记录到 result["readonly_violation"]，便于排查。
+            _readonly_fp_before = self._readonly_fingerprint(df)
+
             # 从规划结果中取参数
             chart_types        = chart_plan.get("chart_types", [])
             binned_columns     = chart_plan.get("binned_columns", [])
@@ -3864,6 +4009,38 @@ class DataAnalysisEngine:
                 f"tables={len(tables)}, failed={failed_charts}"
             )
 
+            # 事实卡（PRD 4.29 阶段 B · Sub-B1/B4）：在最后一步生成结构化 claim 卡，
+            # GroundingVerifier 在 main_workflow 后置钩子中对账。生成失败不影响主流程。
+            fact_card_dict: Optional[Dict[str, Any]] = None
+            try:
+                fact_card_dict = self._generate_fact_card(
+                    query=query,
+                    df=df,
+                    cleaning_report=cleaning_report,
+                    column_mappings=column_mappings,
+                    table_dfs=table_dfs,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[execute_analysis] 事实卡生成异常（已忽略）: %s", exc)
+
+            # PRD 4.29 阶段 C · Sub-C3：只读契约校验。指纹不变 → 通过；
+            # 不一致 → 仅记录元信息（不抛异常，避免破坏现有功能），由 sanity 阶段 D 仪表盘消费
+            readonly_violation: Optional[Dict[str, Any]] = None
+            try:
+                _readonly_fp_after = self._readonly_fingerprint(df)
+                if _readonly_fp_before != _readonly_fp_after:
+                    readonly_violation = {
+                        "before": _readonly_fp_before,
+                        "after": _readonly_fp_after,
+                        "message": "result_df 在渲染流水线中被修改，违反查询结果只读契约",
+                    }
+                    logger.error(
+                        "[execute_analysis] readonly contract violated: %s -> %s",
+                        _readonly_fp_before, _readonly_fp_after,
+                    )
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("[execute_analysis] readonly fingerprint 校验异常: %s", exc)
+
             return {
                 "status": "success",
                 "query": query,
@@ -3890,6 +4067,8 @@ class DataAnalysisEngine:
                 "business_context": business_context,
                 "preprocess_fingerprint": preprocess_fingerprint,
                 "response_blocks": response_blocks,
+                "fact_card": fact_card_dict,
+                "readonly_violation": readonly_violation,
             }
 
         except Exception as e:

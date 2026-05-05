@@ -12,6 +12,7 @@
 """
 
 import json
+import os
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Literal
@@ -847,17 +848,72 @@ class DataPreprocessor:
         )
         return df
 
-    def _handle_outliers(self, df: pd.DataFrame, strategy: str = "cap") -> pd.DataFrame:
+    def _handle_outliers(
+        self,
+        df: pd.DataFrame,
+        strategy: str = "cap",
+        enabled: bool = False,
+    ) -> pd.DataFrame:
         """
-        IQR 法检测并处理数值列中的异常值。
+        IQR 法检测异常值。
+
+        PRD 4.29 阶段 C · Sub-C1：默认 enabled=False，**只检测不修改值**。
+        - enabled=False（默认）：仅扫描并把检测结果写入 cleaning_report["outliers_detected"]，
+          DataFrame 原样返回；解决 P2 — SG=62 被静默改写为 59.12 的根因。
+        - enabled=True：保留旧行为（截断 / 删除），cleaning_report["outliers"] 仍记操作摘要。
+
+        总开关：环境变量 OPSMIND_OUTLIER_HANDLING_ENABLED=1 全局打开；
+        或外部调用者显式传 enabled=True。
 
         Args:
             df: 已经过 clean() 的 DataFrame
-            strategy: "cap" 将异常值截断到 [Q1-1.5×IQR, Q3+1.5×IQR]（默认）
+            strategy: "cap" 截断到 [Q1-1.5×IQR, Q3+1.5×IQR]（默认）
                       "drop" 删除含异常值的行
+            enabled: 是否真正修改值；False 时 detection-only
 
-        副作用：将操作摘要写入 self._cleaning_report["outliers"]
+        副作用：
+            - enabled=False → cleaning_report["outliers_detected"]
+            - enabled=True  → cleaning_report["outliers"]
         """
+        # 全局开关：环境变量 > 函数参数；只要任一为 True 就启用值变换
+        env_flag = os.getenv("OPSMIND_OUTLIER_HANDLING_ENABLED", "").strip().lower()
+        env_enabled = env_flag in {"1", "true", "yes", "on"}
+        do_modify = bool(enabled) or env_enabled
+
+        # detection-only 不复制 df（节省内存），只读扫描
+        if not do_modify:
+            detected: List[Dict[str, Any]] = []
+            numeric_cols = df.select_dtypes(include=["number"]).columns.tolist()
+            for col in numeric_cols:
+                series = df[col].dropna()
+                if len(series) < 4:
+                    continue
+                q1, q3 = series.quantile(0.25), series.quantile(0.75)
+                iqr = q3 - q1
+                if iqr == 0:
+                    continue
+                lower, upper = q1 - 1.5 * iqr, q3 + 1.5 * iqr
+                n_outliers = int(((df[col] < lower) | (df[col] > upper)).sum())
+                if n_outliers == 0:
+                    continue
+                detected.append({
+                    "column": col,
+                    "n_outliers": n_outliers,
+                    "lower_bound": float(lower),
+                    "upper_bound": float(upper),
+                    "iqr": float(iqr),
+                })
+            self._cleaning_report["outliers_detected"] = detected
+            # 起步阶段保留 outliers 字段为空 list，向后兼容老调用方
+            self._cleaning_report.setdefault("outliers", [])
+            if detected:
+                logger.info(
+                    "[异常值·检测模式] 共发现 %d 列存在异常值（值未修改，仅记录到 cleaning_report.outliers_detected）",
+                    len(detected),
+                )
+            return df
+
+        # ── 以下为旧行为分支（enabled=True 时才执行） ────────────────────────
         df = df.copy()
         outlier_report: List[str] = []
         numeric_cols = df.select_dtypes(include=["number"]).columns.tolist()
@@ -2279,8 +2335,10 @@ class DataPreprocessor:
         # 步骤 2：基础清洗（去重、类型修正、缺失值处理）
         df = self.clean(df)
 
-        # 步骤 3：异常值处理（IQR cap，不破坏数据分布）
-        df = self._handle_outliers(df, strategy="cap")
+        # 步骤 3：异常值检测（PRD 4.29 阶段 C · Sub-C1 默认 detection-only，
+        #   不修改值，避免对聚合结果误改写如 SG 企业数=62 → 59.12）
+        # 总开关：OPSMIND_OUTLIER_HANDLING_ENABLED=1 可恢复旧行为
+        df = self._handle_outliers(df, strategy="cap", enabled=False)
 
         # 步骤 4：LLM 衍生属性建议
         suggestions: List[Dict] = []

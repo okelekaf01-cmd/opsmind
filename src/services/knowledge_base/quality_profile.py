@@ -63,6 +63,7 @@ KIND_NULL_RATIO = "null_ratio"
 KIND_PK_NOT_UNIQUE = "pk_not_unique"
 KIND_TYPE_MISMATCH = "type_mismatch"
 KIND_TIME_ANOMALY = "time_anomaly"
+KIND_OUTLIER = "outlier"  # PRD 4.29 阶段 C · Sub-C2：ingest 阶段 IQR 异常值检测
 
 SEV_INFO = "info"
 SEV_WARN = "warn"
@@ -293,10 +294,12 @@ class QualityProfile:
         issues: List[QualityIssue] = []
         for table_prof in report.tables or []:
             issues.extend(self._detect_pk_not_unique(table_prof))
+            row_count = int(getattr(table_prof, "row_count", 0) or 0)
             for col in table_prof.columns or []:
                 issues.extend(self._detect_null_ratio(table_prof.table, col))
                 issues.extend(self._detect_type_mismatch(table_prof.table, col))
                 issues.extend(self._detect_time_anomaly(table_prof.table, col))
+                issues.extend(self._detect_outlier(table_prof.table, col, row_count))
 
         self.bulk_record(issues)
 
@@ -371,6 +374,46 @@ class QualityProfile:
                     )]
                 return []
         return []
+
+    @staticmethod
+    def _detect_outlier(table: str, col: Any, row_count: int) -> List[QualityIssue]:
+        """PRD 4.29 阶段 C · Sub-C2：消费 ColumnProfile.outlier_* 字段，落 KB issue。
+
+        - 不修改任何值；只把 ingestor 在数仓 raw 表上检测到的 IQR 异常值数量 / 边界
+          以 issue 形式记录，方便下游显式查询"排除异常值版本"
+        - 严重度按异常占比分档：>=5% warn；其余 info
+        """
+        try:
+            n = int(getattr(col, "outlier_count", 0) or 0)
+        except (TypeError, ValueError):
+            return []
+        if n <= 0 or row_count <= 0:
+            return []
+        ratio = n / row_count if row_count else 0.0
+        sev = SEV_WARN if ratio >= 0.05 else SEV_INFO
+        lower = getattr(col, "outlier_lower_bound", None)
+        upper = getattr(col, "outlier_upper_bound", None)
+        return [QualityIssue(
+            table=table, column=col.name,
+            kind=KIND_OUTLIER, severity=sev,
+            description=(
+                f"IQR 法识别 {n} 个异常值（占比 {ratio:.1%}），"
+                f"边界 [{lower}, {upper}]；ingest 阶段未修改原值"
+            ),
+            sample_values=list(col.sample_values or []),
+            metric={
+                "outlier_count": n,
+                "outlier_ratio": round(ratio, 4),
+                "lower_bound": lower,
+                "upper_bound": upper,
+                "row_count": row_count,
+            },
+            suggested_action=(
+                "如分析需要排除异常值，请在 SQL 中显式过滤 "
+                f"(WHERE {col.name} BETWEEN {lower} AND {upper})；"
+                "系统不会自动改写原值，避免聚合结果被静默篡改"
+            ),
+        )]
 
     @staticmethod
     def _detect_time_anomaly(table: str, col: Any) -> List[QualityIssue]:

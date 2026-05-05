@@ -39,6 +39,9 @@ logger = logging.getLogger(__name__)
 KIND_RESULT_EMPTY = "result_empty"
 KIND_JOIN_INFLATION = "join_inflation_suspected"
 KIND_MISSING_FILTER = "missing_filter_hint"
+# PRD 4.29 阶段 D · Sub-D4：ResultSanityChecker 角色升级——
+# "自然语言总结的事实主张是否被 result_df 支持"也是 sanity 的一种
+KIND_GROUNDING_UNVERIFIED = "grounding_unverified"
 
 SEV_INFO = "info"
 SEV_WARN = "warn"
@@ -256,11 +259,69 @@ class ResultSanityChecker:
 
         return SanityReport(issues=issues)
 
+    # ── 后置体检（PRD 4.29 阶段 D · Sub-D4） ─────────────────────────────────
+
+    def check_grounding(
+        self,
+        *,
+        grounding: Optional[Dict[str, Any]],
+    ) -> SanityReport:
+        """把 GroundingVerifier 输出转译为 SanityReport，统一沉淀到 sanity 框架。
+
+        - grounding 为 None / 空 dict → 返回空 report（跳过）
+        - 起步只产出 1 条 issue 概括（含 miss_ratio 与 wild_unverified 数）
+        - severity 分档：miss_ratio≥30% 或 wild_unverified≥2 → warn；其余 → info
+
+        约束：本方法只是"翻译"，不重复跑 verifier；
+        verifier 真正执行在 main_workflow._apply_grounding_verifier 中。
+        """
+        if not isinstance(grounding, dict) or not grounding:
+            return SanityReport(issues=[])
+
+        try:
+            unverified = int(grounding.get("unverified") or 0)
+            total = int(grounding.get("total_claims") or 0)
+            wild_unverified_list = grounding.get("wild_numbers_unverified") or []
+            wild_extracted_list = grounding.get("wild_numbers") or []
+            miss_ratio = float(grounding.get("miss_ratio") or 0.0)
+        except (TypeError, ValueError):
+            return SanityReport(issues=[])
+
+        wild_unverified = len(wild_unverified_list)
+        if unverified == 0 and wild_unverified == 0:
+            return SanityReport(issues=[])
+
+        sev = SEV_WARN if (miss_ratio >= 0.30 or wild_unverified >= 2) else SEV_INFO
+
+        issue = SanityIssue(
+            kind=KIND_GROUNDING_UNVERIFIED,
+            severity=sev,
+            description=(
+                f"事实卡未验证 {unverified}/{total} 条；"
+                f"野生数字 {wild_unverified}/{len(wild_extracted_list)} 未在结果数据中找到 "
+                f"(miss_ratio={miss_ratio:.2f})"
+            ),
+            suggested_action=(
+                "检查 LLM 总结是否凭空写出了未在 result_df 中的具体数字；"
+                "必要时启用 GroundingVerifier 的 should_regenerate 自动回炉接口"
+            ),
+            metric={
+                "unverified": unverified,
+                "total_claims": total,
+                "wild_unverified": wild_unverified,
+                "wild_extracted": len(wild_extracted_list),
+                "miss_ratio": miss_ratio,
+                "should_regenerate": bool(grounding.get("should_regenerate")),
+            },
+        )
+        return SanityReport(issues=[issue])
+
 
 __all__ = [
     "KIND_RESULT_EMPTY",
     "KIND_JOIN_INFLATION",
     "KIND_MISSING_FILTER",
+    "KIND_GROUNDING_UNVERIFIED",
     "SEV_INFO",
     "SEV_WARN",
     "SEV_ERROR",

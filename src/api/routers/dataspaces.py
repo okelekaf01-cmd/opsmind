@@ -238,6 +238,17 @@ def _run_ingest_chain(
     db_path = Path(db_path_str)
     report_path = Path(report_path_str)
 
+    # 先 invalidate 任何已缓存的 DBConnector（attach-dataspace 后的连接），
+    # 避免 DuckDB "Can't open a connection to same database file with a
+    # different configuration" —— DatasetIngestor 用裸 duckdb.connect
+    # 与 db_engine 缓存的 readonly-hook 连接配置不兼容。
+    try:
+        from src.services.db_engine import invalidate_connector
+        invalidate_connector({"dialect": "duckdb", "file": str(db_path)})
+    except Exception:  # noqa: BLE001
+        logger.debug("[ingest_chain:%s] invalidate_connector pre-ingest failed",
+                     task_id, exc_info=True)
+
     # ── step 1: ingest ──────────────────────────────────────────────────
     try:
         ing = DatasetIngestor(csv_dir=csv_dir, db_path=db_path)

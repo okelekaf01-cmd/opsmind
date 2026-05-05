@@ -5,10 +5,15 @@
 为 chart_recommender 和 LLM 提示词注入精准的业务上下文。
 
 分类结构：
-    primary  : "CHAT" | "RAG" | "DATA" —— 一级路由
+    primary  : "CHAT" | "RAG" | "DATA" | "SCHEMA" —— 一级路由
     domain   : FINANCE | GROWTH | HR | GOVT | null  —— 四大业务领域
     logic    : ACHIEVING | COMPOSITION | FLOW | DISTRIBUTION | TREND | CORRELATION
              | COMPARISON | GEOSPATIAL | QUALITY | PROCESS | null
+
+SCHEMA 类（PRD 4.29 阶段 A）专门处理"询问当前数据空间元信息"
+（如：哪些表、表名、字段名、能否 join、主键外键、数据空间里有什么）。
+该类绕开 LLM 自由发挥，强制走 db_list_tables / kb_search_tables，
+模板化渲染答案，避免 LLM 凭训练先验编造表名/字段名。
 """
 
 import json
@@ -169,9 +174,10 @@ class IntentResult:
 _SYSTEM_PROMPT = """你是一个企业智能运营助手的意图识别专家，负责对用户查询进行三维分类。
 
 【分类维度 1 — primary（必填）】
-- CHAT : 问候、闲聊、解释概念、润色改写、头脑风暴、方案讨论、轻咨询、情境建议等，不需要知识库或数据文件也能直接回答
-- RAG  : 查询制度/流程/文档/规则/政策/话术等知识性问题
-- DATA : 统计数据/分析表格/生成图表/对比数值/趋势分析等数据处理类任务
+- CHAT   : 问候、闲聊、解释概念、润色改写、头脑风暴、方案讨论、轻咨询、情境建议等，不需要知识库或数据文件也能直接回答
+- RAG    : 查询制度/流程/文档/规则/政策/话术等知识性问题
+- DATA   : 统计数据/分析表格/生成图表/对比数值/趋势分析等数据处理类任务
+- SCHEMA : 询问数据空间元信息（哪些表、表名/字段名/列、表结构、能否 join、主键外键、数据空间里有什么），仅做元信息列举/查看，不涉及对数据本身做统计分析
 
 【分类维度 2 — domain（数据分析时填写，否则 null）】
 - FINANCE : 财务、收入、支出、利润、成本、预算、现金流、营收、毛利、资产负债
@@ -209,6 +215,20 @@ _NON_CHAT_KEYWORDS = (
     "csv", "excel", "xlsx", "数据库", "知识库",
 )
 
+# SCHEMA 触发关键词（PRD 4.29 Sub-A1）。命中即直接判 SCHEMA，
+# 跳过 LLM 自由分类，避免 "询问元信息" 被误路由到 CHAT 让 LLM 凭记忆编造。
+# 注：刻意只覆盖"meta 元信息"语义，不覆盖动作类语义（"查看XX数据" 仍走 DATA）。
+_SCHEMA_KEYWORDS = (
+    "哪些表", "有哪些表", "多少张表", "几张表", "几个表", "表名", "表清单",
+    "list tables", "table list", "show tables",
+    "哪些字段", "有哪些字段", "字段名", "字段清单", "列名", "列清单",
+    "表结构", "表的结构", "字段类型", "schema", "结构是什么", "表的schema",
+    "能否 join", "能 join 吗", "能不能 join", "能关联吗", "能否关联",
+    "join 路径", "外键", "主键", "primary key", "foreign key",
+    "数据空间里有什么", "数据空间有什么", "数据有哪些", "都有什么数据",
+    "describe table", "desc table",
+)
+
 _KB_SIGNAL_KEYWORDS = (
     "制度", "流程", "规则", "政策", "规范", "文档", "知识库",
     "口径", "阈值", "标准", "要求", "报销", "请假", "考勤", "审批",
@@ -242,6 +262,18 @@ def looks_like_simple_chat_query(query: str) -> bool:
     return any(re.match(pattern, normalized, re.IGNORECASE) for pattern in _CHAT_PATTERNS)
 
 
+def looks_like_schema_query(query: str) -> bool:
+    """启发式识别"询问数据空间元信息"类查询（PRD 4.29 Sub-A1）。
+
+    命中时调用方应直接走 SCHEMA 路径，绕开 LLM 自由发挥，
+    防止 LLM 凭训练先验编造表名/字段名（B5 实测复现的 fact_order 幻觉）。
+    """
+    normalized = _strip_context_prefix(query).strip().lower()
+    if not normalized:
+        return False
+    return any(keyword in normalized for keyword in _SCHEMA_KEYWORDS)
+
+
 def _infer_capability_signals(
     query: str,
     primary: str,
@@ -268,6 +300,17 @@ def _infer_capability_signals(
             "mix_mode": None,
             "confidence": 0.98 if fast_path_chat else 0.78,
             "route_reason": "simple_chat_fast_path" if fast_path_chat else "model_primary_chat",
+        }
+
+    if primary == "SCHEMA":
+        # SCHEMA 类专走 db_list_tables / kb_search_tables，不进知识库 RAG，
+        # 也不需要 needs_data 触发 DataAnalysisEngine。
+        return {
+            "needs_kb": False,
+            "needs_data": False,
+            "mix_mode": None,
+            "confidence": 0.97,
+            "route_reason": "schema_keyword_fast_path",
         }
 
     needs_kb = primary == "RAG"
@@ -330,6 +373,19 @@ def classify_query(user_query: str) -> IntentResult:
         Exception: API 调用失败时抛出
     """
     try:
+        if looks_like_schema_query(user_query):
+            result = IntentResult(
+                primary="SCHEMA",
+                domain=None,
+                logic=None,
+                **_infer_capability_signals(
+                    user_query,
+                    primary="SCHEMA",
+                ),
+            )
+            logger.info("[Router] 命中 SCHEMA 元信息快速路径")
+            return result
+
         if looks_like_simple_chat_query(user_query):
             result = IntentResult(
                 primary="CHAT",
@@ -367,7 +423,7 @@ def classify_query(user_query: str) -> IntentResult:
         data = json.loads(match.group())
 
         primary = data.get("primary", "DATA").upper()
-        if primary not in ("CHAT", "RAG", "DATA"):
+        if primary not in ("CHAT", "RAG", "DATA", "SCHEMA"):
             logger.warning(f"[Router] 无效的 primary 值 '{primary}'，回退到 DATA")
             primary = "DATA"
 
@@ -462,6 +518,7 @@ def route_query(user_query: str) -> dict:
         "handler":        (
             "CHAT Handler" if result.primary == "CHAT"
             else "RAG Handler" if result.primary == "RAG"
+            else "SCHEMA Handler" if result.primary == "SCHEMA"
             else "DATA Handler"
         ),
         "domain_context": result.domain_context,
