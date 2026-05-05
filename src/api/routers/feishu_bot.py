@@ -668,7 +668,7 @@ def _resolve_session_for_chat(
     except Exception as exc:  # noqa: BLE001
         logger.warning("[feishu_bot] upsert_session 失败: %s", exc)
 
-    return session_id, user_id
+    return session_id, real_user_id
 
 
 def _get_or_create_core():
