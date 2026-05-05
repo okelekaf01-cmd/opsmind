@@ -76,6 +76,7 @@ class IntentType(str, Enum):
     RAG  = "RAG"
     DATA = "DATA"
     MIXED = "MIXED"
+    SCHEMA = "SCHEMA"  # PRD 4.29 阶段 A：数据空间元信息查询（哪些表/字段/能否 join）
 
 
 class WorkflowState(str, Enum):
@@ -417,6 +418,104 @@ class OpsMindCore:
             raise PermissionError("邮箱或密码错误")
 
         return self._issue_auth_payload(user)
+
+    def get_or_create_feishu_user(
+        self,
+        union_id: str,
+        display_name: str = "飞书用户",
+    ) -> Dict[str, Any]:
+        """根据飞书 union_id 查找或自动注册用户（Bot 侧触发）。"""
+        db = self.context_manager.db
+        user = db.get_user_by_auth_provider("feishu", union_id)
+        if user:
+            db.mark_user_login(user["id"])
+            return user
+        synthetic_email = f"feishu_{union_id}@bot.opsmind"
+        user = db.create_user(
+            email=synthetic_email,
+            password_hash="!feishu",
+            display_name=display_name or "飞书用户",
+            is_active=True,
+            is_admin=False,
+            auth_provider="feishu",
+            auth_provider_id=union_id,
+        )
+        logger.info("[FeishuAuth] 自动注册飞书用户 union_id=%s user_id=%s", union_id, user["id"])
+        return user
+
+    def feishu_oauth_login(self, code: str, redirect_uri: str) -> Dict[str, Any]:
+        """飞书 OAuth 2.0 Web 登录：换取用户信息 → 查找/创建用户 → 颁发 JWT。"""
+        import os as _os
+        import requests as _req
+
+        app_id = _os.getenv("FEISHU_APP_ID", "")
+        app_secret = _os.getenv("FEISHU_APP_SECRET", "")
+        if not app_id or not app_secret:
+            raise ValueError("飞书 OAuth 未配置（缺少 FEISHU_APP_ID / FEISHU_APP_SECRET）")
+
+        app_token = self._get_feishu_app_access_token(app_id, app_secret)
+        token_resp = _req.post(
+            "https://open.feishu.cn/open-apis/authen/v1/access_token",
+            json={"app_access_token": app_token, "code": code, "grant_type": "authorization_code"},
+            timeout=10,
+        ).json()
+        if token_resp.get("code") != 0:
+            raise PermissionError(f"飞书授权失败：{token_resp.get('msg')}")
+
+        user_token = token_resp["data"]["access_token"]
+        info_resp = _req.get(
+            "https://open.feishu.cn/open-apis/authen/v1/user_info",
+            headers={"Authorization": f"Bearer {user_token}"},
+            timeout=10,
+        ).json()
+        if info_resp.get("code") != 0:
+            raise PermissionError(f"获取飞书用户信息失败：{info_resp.get('msg')}")
+
+        data = info_resp.get("data") or {}
+        union_id = str(data.get("union_id") or data.get("open_id") or "").strip()
+        if not union_id:
+            raise PermissionError("飞书未返回有效用户标识")
+
+        display_name = str(data.get("name") or data.get("en_name") or "飞书用户").strip()
+        real_email = str(data.get("email") or "").strip().lower() or None
+
+        db = self.context_manager.db
+        user = db.get_user_by_auth_provider("feishu", union_id)
+        if user:
+            updates: Dict[str, Any] = {}
+            if real_email and (user.get("email") or "").endswith("@bot.opsmind"):
+                updates["email"] = real_email
+            if display_name and display_name != user.get("display_name"):
+                updates["display_name"] = display_name
+            if updates:
+                db.update_user(user["id"], **updates)
+                user = db.get_user(user["id"]) or user
+        else:
+            email = real_email or f"feishu_{union_id}@bot.opsmind"
+            user = db.create_user(
+                email=email,
+                password_hash="!feishu",
+                display_name=display_name,
+                is_active=True,
+                is_admin=False,
+                auth_provider="feishu",
+                auth_provider_id=union_id,
+            )
+            logger.info("[FeishuAuth] OAuth 注册飞书用户 union_id=%s user_id=%s", union_id, user["id"])
+
+        return self._issue_auth_payload(user)
+
+    @staticmethod
+    def _get_feishu_app_access_token(app_id: str, app_secret: str) -> str:
+        import requests as _req
+        resp = _req.post(
+            "https://open.feishu.cn/open-apis/auth/v3/app_access_token/internal",
+            json={"app_id": app_id, "app_secret": app_secret},
+            timeout=10,
+        ).json()
+        if resp.get("code") != 0:
+            raise RuntimeError(f"获取飞书 app_access_token 失败: {resp.get('msg')}")
+        return resp["app_access_token"]
 
     def change_password(self, user_id: str, old_password: str, new_password: str) -> bool:
         user = self.get_user(user_id)
@@ -832,7 +931,210 @@ class OpsMindCore:
                 "timestamp": datetime.now().isoformat(),
                 "session_id": session_id,
             }
-    
+
+    def _handle_schema_query(
+        self,
+        query: str,
+        session_id: str = None,
+        session_metadata: Optional[Dict[str, Any]] = None,
+        status_callback=None,
+        user_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        处理 SCHEMA（数据空间元信息）类问题（PRD 4.29 Sub-A1）。
+
+        强制走 db_list_tables / SemanticStore.list_tables() 取真实表名，
+        模板化渲染答案；LLM 不参与"决定有哪些表"，避免凭训练先验编造
+        （B5 实测复现：fact_order 不存在却被 LLM 自信列出）。
+        """
+        if session_id is None:
+            session_id = self.current_session_id
+        session_metadata = session_metadata or {}
+        tool_calls_log: List[Dict[str, Any]] = []
+
+        try:
+            self.current_state = WorkflowState.PROCESSING
+            logger.info(f"处理 SCHEMA 查询: {query}")
+
+            if status_callback:
+                status_callback("intent", {"primary": IntentType.SCHEMA.value, "logic": None, "domain": None})
+                status_callback("status", {"message": "正在读取数据空间元信息..."})
+
+            tables_info, source = self._collect_schema_tables(session_metadata, tool_calls_log, status_callback)
+
+            answer = self._render_schema_answer(query=query, tables_info=tables_info, source=source)
+
+            if status_callback:
+                chunk_size = 24
+                for i in range(0, len(answer), chunk_size):
+                    status_callback("token", {"content": answer[i:i + chunk_size]})
+
+            self.current_state = WorkflowState.SUCCESS
+
+            return {
+                "status": "success",
+                "intent": IntentType.SCHEMA.value,
+                "query": query,
+                "type": "数据空间元信息",
+                "response": answer,
+                "answer": answer,
+                "sources": [],
+                "tool_calls_log": tool_calls_log,
+                "response_streamed": bool(status_callback),
+                "schema_source": source,
+                "schema_tables": tables_info,
+                "timestamp": datetime.now().isoformat(),
+                "session_id": session_id,
+            }
+        except Exception as e:
+            logger.error(f"SCHEMA 查询处理失败: {str(e)}", exc_info=True)
+            self.current_state = WorkflowState.ERROR
+            return {
+                "status": "error",
+                "intent": IntentType.SCHEMA.value,
+                "query": query,
+                "type": "数据空间元信息",
+                "error": str(e),
+                "tool_calls_log": tool_calls_log,
+                "timestamp": datetime.now().isoformat(),
+                "session_id": session_id,
+            }
+
+    def _collect_schema_tables(
+        self,
+        session_metadata: Dict[str, Any],
+        tool_calls_log: List[Dict[str, Any]],
+        status_callback=None,
+    ) -> Tuple[List[Dict[str, Any]], str]:
+        """按优先级取真实表名：DB 模式 → DataSpace KB → 无可用上下文。
+
+        返回 (tables_info, source)；tables_info 每项包含 name/business_meaning/grain
+        （DB 模式下后两者为空字符串）。
+        """
+        # 优先级 1：DB 模式 → 调用真实数据库连接
+        is_db_mode = (
+            str(session_metadata.get("session_mode") or "").lower() == "db"
+            and bool(session_metadata.get("db_config"))
+        )
+        if is_db_mode:
+            if status_callback:
+                status_callback("tool", {"name": "db_list_tables", "status": "running"})
+            try:
+                from src.services.db_engine import get_or_create_connector
+                connector = get_or_create_connector(session_metadata.get("db_config") or {})
+                tables = connector.list_tables() or []
+                tool_calls_log.append({
+                    "name": "db_list_tables",
+                    "args": {},
+                    "status": "success",
+                })
+                if status_callback:
+                    status_callback("tool", {"name": "db_list_tables", "status": "done"})
+                return (
+                    [{"name": str(t), "business_meaning": "", "grain": ""} for t in tables],
+                    "db",
+                )
+            except Exception as exc:  # noqa: BLE001
+                tool_calls_log.append({
+                    "name": "db_list_tables",
+                    "args": {},
+                    "status": "error",
+                    "error": str(exc),
+                })
+                if status_callback:
+                    status_callback("tool", {"name": "db_list_tables", "status": "error", "errorMsg": str(exc)})
+                logger.warning("[SCHEMA] db_list_tables 失败: %s", exc)
+                # fallthrough to KB
+
+        # 优先级 2：DataSpace KB SemanticStore
+        space_id = session_metadata.get("dataspace_id") if isinstance(session_metadata, dict) else None
+        if isinstance(space_id, str) and space_id.strip():
+            if status_callback:
+                status_callback("tool", {"name": "kb_list_tables", "status": "running"})
+            try:
+                from src.services.knowledge_base import SemanticStore
+                store = SemanticStore(space_id.strip())
+                names = store.list_tables() or []
+                items: List[Dict[str, Any]] = []
+                for name in names:
+                    ts = store.get_table(name)
+                    items.append({
+                        "name": name,
+                        "business_meaning": (ts.business_meaning if ts else "") or "",
+                        "grain": (ts.grain if ts else "") or "",
+                    })
+                tool_calls_log.append({
+                    "name": "kb_list_tables",
+                    "args": {"dataspace_id": space_id},
+                    "status": "success",
+                })
+                if status_callback:
+                    status_callback("tool", {"name": "kb_list_tables", "status": "done"})
+                return items, "kb"
+            except Exception as exc:  # noqa: BLE001
+                tool_calls_log.append({
+                    "name": "kb_list_tables",
+                    "args": {"dataspace_id": space_id},
+                    "status": "error",
+                    "error": str(exc),
+                })
+                if status_callback:
+                    status_callback("tool", {"name": "kb_list_tables", "status": "error", "errorMsg": str(exc)})
+                logger.warning("[SCHEMA] kb SemanticStore.list_tables 失败: %s", exc)
+
+        return [], "none"
+
+    @staticmethod
+    def _render_schema_answer(
+        query: str,
+        tables_info: List[Dict[str, Any]],
+        source: str,
+    ) -> str:
+        """模板化渲染 SCHEMA 答案。LLM 不参与"决定有哪些表"。
+
+        - 强约束：列出来的表名 100% 来自真实 list_tables() 结果
+        - 模板：N 张 + 名称列表（KB 模式额外展示业务含义/粒度）
+        """
+        if source == "none":
+            return (
+                "当前会话尚未绑定数据库连接或 DataSpace 知识库，无法列出真实表清单。\n\n"
+                "你可以：\n"
+                "- 在前端「数据空间」中绑定一个 DataSpace；或\n"
+                "- 在数据仓库会话中配置数据库连接。\n\n"
+                "绑定后再问「哪些表/字段/结构」等问题，系统会从真实元数据返回，避免编造。"
+            )
+
+        n = len(tables_info)
+        if n == 0:
+            origin = "数据库" if source == "db" else "DataSpace 知识库"
+            return f"已成功访问当前{origin}，但其中目前没有可见表。"
+
+        header = (
+            f"当前数据空间共 **{n}** 张表"
+            + ("（来源：实时数据库连接）" if source == "db" else "（来源：DataSpace 知识库）")
+            + "：\n"
+        )
+
+        lines: List[str] = []
+        for idx, item in enumerate(tables_info, 1):
+            name = item.get("name") or ""
+            meaning = (item.get("business_meaning") or "").strip()
+            grain = (item.get("grain") or "").strip()
+            extra_parts: List[str] = []
+            if meaning:
+                extra_parts.append(meaning)
+            if grain:
+                extra_parts.append(f"粒度：{grain}")
+            extra = f" — {' / '.join(extra_parts)}" if extra_parts else ""
+            lines.append(f"{idx}. `{name}`{extra}")
+
+        footer = (
+            "\n\n如需查看某张表的字段/结构，请告诉我表名（例如：「`{first}` 的字段有哪些」），"
+            "我会调用 `db_describe_table` / `kb_search_tables` 获取真实字段清单。"
+        ).format(first=tables_info[0].get("name") or "...")
+
+        return header + "\n".join(lines) + footer
+
     def _handle_rag_query(
         self,
         query: str,
@@ -1466,6 +1768,239 @@ class OpsMindCore:
         if capabilities.get("needs_kb") and capabilities.get("needs_data"):
             return IntentType.MIXED
         return intent
+
+    def _apply_ner_guard(
+        self,
+        result: Dict[str, Any],
+        session_metadata: Optional[Dict[str, Any]],
+    ) -> None:
+        """对最终回答执行 NER Guard 命名实体校验（PRD 4.29 Sub-A2）。
+
+        - 仅当会话绑定了 dataspace_id 且 SemanticStore 可用时启用，
+          否则直接 skip（不影响纯聊天/无 KB 场景）。
+        - 起步策略：未命中只 mark + 写入 result["ner_guard"] 元信息，不阻断回复。
+        - 回炉重生成接口预留（reject_enabled 默认 False）。
+        """
+        if not isinstance(result, dict):
+            return
+        if result.get("status") not in ("success", "waiting"):
+            return
+
+        space_id = None
+        if isinstance(session_metadata, dict):
+            sid = session_metadata.get("dataspace_id")
+            if isinstance(sid, str) and sid.strip():
+                space_id = sid.strip()
+        if not space_id:
+            return  # 无 KB 上下文，跳过；result 不变
+
+        try:
+            from src.services.knowledge_base import SemanticStore
+            from src.services import ner_guard as _ner_guard
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[NERGuard] 模块加载失败，跳过校验: %s", exc)
+            return
+
+        try:
+            store = SemanticStore(space_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[NERGuard] SemanticStore(%s) 初始化失败: %s", space_id, exc)
+            return
+
+        text = result.get("response") or result.get("answer") or ""
+        if not text:
+            return
+
+        try:
+            outcome = _ner_guard.validate(text=text, semantic_store=store)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[NERGuard] 校验异常，跳过: %s", exc, exc_info=True)
+            return
+
+        result["ner_guard"] = outcome.to_dict()
+        if outcome.action == "mark" and outcome.marked_text and outcome.marked_text != text:
+            result["response"] = outcome.marked_text
+            result["answer"] = outcome.marked_text
+
+    def _apply_grounding_verifier(
+        self,
+        result: Dict[str, Any],
+        session_metadata: Optional[Dict[str, Any]],
+    ) -> None:
+        """对最终回答执行 GroundingVerifier 事实校验（PRD 4.29 Sub-B2/B3）。
+
+        - 有 fact_card → 跑规则 + LLM 兜底级联校验
+        - 无 fact_card → 仅跑野生数字白名单扫描（B1/B3 兜底场景）
+        - 起步策略：未验证内容 mark + 写入 result["grounding"]，不阻断回复；
+          should_regenerate 为 True 时仅记录元信息，回炉重生成接口预留
+        """
+        if not isinstance(result, dict):
+            return
+        if result.get("status") not in ("success", "waiting"):
+            return
+
+        text = result.get("response") or result.get("answer") or ""
+        if not text:
+            return
+
+        # 解析事实卡（来自 data_engine.execute_analysis）
+        fact_card_obj = None
+        fact_card_payload = result.get("fact_card")
+        if isinstance(fact_card_payload, dict):
+            try:
+                from src.services import fact_card as _fc
+                fact_card_obj = _fc.FactCard.from_dict(fact_card_payload)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[GroundingVerifier] fact_card schema 解析失败: %s", exc)
+                fact_card_obj = None
+
+        # 收集可用 DataFrame：当前 result 中的 result_df / 表格 dfs（若可解析）
+        result_df = None
+        extra_dfs: List[Any] = []
+        try:
+            tables = result.get("tables") or []
+            for path in tables:
+                if not isinstance(path, str):
+                    continue
+                try:
+                    import pandas as _pd
+                    lower = path.lower()
+                    if lower.endswith(".parquet"):
+                        df_t = _pd.read_parquet(path)
+                    elif lower.endswith(".csv"):
+                        df_t = _pd.read_csv(path)
+                    else:
+                        continue
+                    extra_dfs.append(df_t)
+                    if result_df is None:
+                        result_df = df_t
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("[GroundingVerifier] 读取表 %s 失败: %s", path, exc)
+        except Exception:  # noqa: BLE001
+            pass
+
+        # 没有事实卡也没有任何 df 时直接 skip（无对账材料）
+        if fact_card_obj is None and not extra_dfs and result_df is None:
+            return
+
+        # SemanticStore 可选
+        store = None
+        space_id = None
+        if isinstance(session_metadata, dict):
+            sid = session_metadata.get("dataspace_id")
+            if isinstance(sid, str) and sid.strip():
+                space_id = sid.strip()
+        if space_id:
+            try:
+                from src.services.knowledge_base import SemanticStore
+                store = SemanticStore(space_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("[GroundingVerifier] SemanticStore 初始化跳过: %s", exc)
+
+        try:
+            from src.services import grounding_verifier as _gv
+            outcome = _gv.verify(
+                fact_card=fact_card_obj,
+                result_df=result_df,
+                rendered_text=text,
+                extra_dfs=extra_dfs or None,
+                semantic_store=store,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[GroundingVerifier] 校验异常，跳过: %s", exc, exc_info=True)
+            return
+
+        result["grounding"] = outcome.to_dict()
+        # 仅在确实有变更时覆盖文本，避免破坏原 response_blocks
+        if outcome.marked_text and outcome.marked_text != text:
+            result["response"] = outcome.marked_text
+            result["answer"] = outcome.marked_text
+
+        # PRD 4.29 阶段 D · Sub-D1：写 grounding_events，喂仪表盘
+        try:
+            from src.services import grounding_metrics
+            grounding_metrics.record_grounding_event(
+                grounding=outcome.to_dict(),
+                dataspace_id=space_id,
+                session_id=result.get("session_id"),
+                intent=str(result.get("intent") or ""),
+                source="live",
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[GroundingVerifier] metrics 写入失败: %s", exc)
+
+        # PRD 4.29 阶段 D · Sub-D4：把 GroundingVerifier 不通过的事实当作一条 sanity 事件
+        # 起步将该 issue 写入 sanity_events，便于阶段 D 仪表盘统一统计触发率
+        try:
+            from src.services import grounding_metrics
+            wild_unverified_n = len(outcome.wild_numbers_unverified or [])
+            if outcome.unverified > 0 or wild_unverified_n > 0:
+                if outcome.miss_ratio >= 0.30 or wild_unverified_n >= 2:
+                    severity = "warn"
+                else:
+                    severity = "info"
+                grounding_metrics.record_sanity_event(
+                    rule_kind="grounding_unverified",
+                    severity=severity,
+                    description=(
+                        f"事实卡未验证 {outcome.unverified}/{outcome.total_claims} 条；"
+                        f"野生数字 {wild_unverified_n}/{len(outcome.wild_numbers or [])} 未在结果中找到"
+                    ),
+                    dataspace_id=space_id,
+                    session_id=result.get("session_id"),
+                    source="live",
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[GroundingVerifier] sanity 事件写入失败: %s", exc)
+
+    def _record_sanity_issues_to_metrics(
+        self,
+        result: Dict[str, Any],
+        session_metadata: Optional[Dict[str, Any]],
+    ) -> None:
+        """把 Agent 已经收集的 sanity_issues 落到指标库（PRD 4.29 Sub-D3）。
+
+        - 数据来源：result["sanity_issues"]（由 agent.py 的 ResultSanityChecker 产出）
+        - 严格只读、失败不阻断
+        """
+        if not isinstance(result, dict):
+            return
+        issues = result.get("sanity_issues")
+        if not isinstance(issues, list) or not issues:
+            return
+
+        space_id = None
+        if isinstance(session_metadata, dict):
+            sid = session_metadata.get("dataspace_id")
+            if isinstance(sid, str) and sid.strip():
+                space_id = sid.strip()
+        session_id = result.get("session_id")
+
+        try:
+            from src.services import grounding_metrics
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[Sanity] grounding_metrics 加载失败: %s", exc)
+            return
+
+        for issue in issues:
+            if not isinstance(issue, dict):
+                continue
+            kind = issue.get("kind")
+            sev = issue.get("severity") or "info"
+            desc = issue.get("description") or ""
+            if not kind:
+                continue
+            try:
+                grounding_metrics.record_sanity_event(
+                    rule_kind=str(kind),
+                    severity=str(sev),
+                    description=str(desc),
+                    dataspace_id=space_id,
+                    session_id=session_id,
+                    source="live",
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("[Sanity] 单条事件写入失败 kind=%s: %s", kind, exc)
 
     def _build_mixed_partial_success(
         self,
@@ -2240,15 +2775,25 @@ class OpsMindCore:
                     self._maybe_refresh_context_summary(session_id, user_id=user_id)
                     return result
 
-            # 数据仓库模式：除纯聊天/知识库外的查询强制走 Agent，以便调用 db_* 工具
+            # 数据仓库模式：除纯聊天/知识库/元信息外的查询强制走 Agent，以便调用 db_* 工具
             is_db_mode = (
                 str(session_metadata.get("session_mode") or "").lower() == "db"
                 and bool(session_metadata.get("db_config"))
             )
-            if is_db_mode and dispatch_intent not in (IntentType.CHAT, IntentType.RAG):
+            if is_db_mode and dispatch_intent not in (
+                IntentType.CHAT, IntentType.RAG, IntentType.SCHEMA,
+            ):
                 dispatch_intent = IntentType.DATA
 
-            if dispatch_intent == IntentType.CHAT and not force_agent_for_visual_memory:
+            if dispatch_intent == IntentType.SCHEMA:
+                result = self._handle_schema_query(
+                    query=query,
+                    session_id=session_id,
+                    session_metadata=session_metadata,
+                    status_callback=status_callback,
+                    user_id=user_id,
+                )
+            elif dispatch_intent == IntentType.CHAT and not force_agent_for_visual_memory:
                 result = self._handle_chat_query(
                     query=query,
                     session_id=session_id,
@@ -2304,6 +2849,14 @@ class OpsMindCore:
                 key_fields=("ref", "filename", "url"),
             )
             result["tool_items"] = build_tool_items(result.get("tool_calls_log", []))
+
+            # NER Guard（PRD 4.29 Sub-A2）：在 response_blocks 归一化前对最终回答做命名实体校验
+            self._apply_ner_guard(result, session_metadata)
+            # GroundingVerifier（PRD 4.29 Sub-B2/B3）：事实卡对账 + 野生数字白名单扫描
+            self._apply_grounding_verifier(result, session_metadata)
+            # Sanity 事件落库（PRD 4.29 Sub-D3）：既有 sanity rule 与新加 grounding rule 共用 sanity_events 表
+            self._record_sanity_issues_to_metrics(result, session_metadata)
+
             result["response_blocks"] = normalize_response_blocks(
                 result.get("response_blocks"),
                 content=result.get("response") or result.get("answer", ""),
@@ -2317,7 +2870,7 @@ class OpsMindCore:
             intent_str = result.get("intent", "RAG")
             try:
                 self.current_intent = IntentType(
-                    intent_str if intent_str in ("CHAT", "RAG", "DATA", "MIXED") else "RAG"
+                    intent_str if intent_str in ("CHAT", "RAG", "DATA", "MIXED", "SCHEMA") else "RAG"
                 )
             except ValueError:
                 self.current_intent = IntentType.RAG
