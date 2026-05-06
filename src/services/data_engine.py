@@ -23,7 +23,7 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 from openai import OpenAI
 from dotenv import load_dotenv
-from src.utils.llm_timeouts import LLM_TIMEOUT_SECONDS, extract_json_text
+from src.utils.llm_timeouts import LLM_TIMEOUT_SECONDS, extract_json_text, get_llm_timeout
 from src.utils.model_config import (
     ModelRole, ModelPreset,
     get_model, get_timeout, get_preset, get_role_config, get_extra_body,
@@ -562,7 +562,7 @@ class DataAnalysisEngine:
                         }
                     ],
                     temperature=0.3,
-                    timeout=get_timeout(ModelRole.STRUCT_JSON),
+                    timeout=get_llm_timeout(self._model_preset),
                     max_tokens=500,
                     response_format={"type": "json_object"},
                 )
@@ -805,7 +805,7 @@ class DataAnalysisEngine:
                         {"role": "user", "content": prompt}
                     ],
                     temperature=0.05,
-                    timeout=get_timeout(ModelRole.STRUCT_JSON),
+                    timeout=get_llm_timeout(self._model_preset),
                     max_tokens=2000,
                     response_format={"type": "json_object"},
                 )
@@ -1017,7 +1017,7 @@ class DataAnalysisEngine:
                             {"role": "user", "content": retry_prompt},
                         ],
                         temperature=0,
-                        timeout=get_timeout(ModelRole.STRUCT_JSON),
+                        timeout=get_llm_timeout(self._model_preset),
                         max_tokens=2000,
                         response_format={"type": "json_object"},
                     )
@@ -1279,7 +1279,7 @@ class DataAnalysisEngine:
                         }
                     ],
                     temperature=0.3,
-                    timeout=get_timeout(ModelRole.STRUCT_JSON),
+                    timeout=get_llm_timeout(self._model_preset),
                     max_tokens=500,
                     response_format={"type": "json_object"},
                 )
@@ -1418,7 +1418,7 @@ class DataAnalysisEngine:
                         {"role": "user", "content": prompt}
                     ],
                     temperature=0.05,
-                    timeout=get_timeout(ModelRole.STRUCT_JSON),
+                    timeout=get_llm_timeout(self._model_preset),
                     max_tokens=2000,
                     response_format={"type": "json_object"},
                 )
@@ -3708,7 +3708,7 @@ class DataAnalysisEngine:
                         {"role": "user",   "content": prompt},
                     ],
                     temperature=0.3,
-                    timeout=get_timeout(ModelRole.STRUCT_JSON),
+                    timeout=get_llm_timeout(self._model_preset),
                     max_tokens=600,
                     response_format={"type": "json_object"},
                 )
