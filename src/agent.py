@@ -506,6 +506,10 @@ class OpsMindAgent:
         self._last_sandbox_shadow_result: Optional[Dict[str, Any]] = None
         # 数据仓库模式：最近一次 db_execute_sql 的导出元数据（供前端显示预览/下载）
         self._last_db_query_export: Optional[Dict[str, Any]] = None
+        # 工具状态：最近一次 plan_analysis 生成的 config_file 路径
+        # 由后端权威保存，execute_analysis 调用时强制注入，不依赖 LLM 透传
+        self._last_plan_chart_config_file: Optional[str] = None
+        self._last_plan_table_config_file: Optional[str] = None
 
         logger.info("OpsMindAgent 初始化完成")
 
@@ -768,6 +772,8 @@ class OpsMindAgent:
         self._last_sandbox_shadow_result = None
         self._last_db_query_export = None
         self._session_attached_db_file: Optional[str] = None
+        self._last_plan_chart_config_file = None
+        self._last_plan_table_config_file = None
         self._current_session_id = session_id
         self._current_session_metadata = session_metadata or {}
         started_at = monotonic()
@@ -2422,7 +2428,16 @@ class OpsMindAgent:
                 ensure_ascii=False,
             )
 
-        # 返回完整 plan 供 Agent 透传给 execute_analysis
+        # ── 工具状态隔离：config_file 由后端权威保存，不暴露给 LLM ──────────
+        # 历史 bug：把 config_file 塞进 chart_plan/table_plan 让 LLM 透传，
+        # 但 LLM 不稳定地保留该字段，导致下游 build_table_items 失去 type_lookup,
+        # table_item.ref 退化为中文标题，与 response_blocks.table_ref.ref 对不上。
+        chart_plan_full = dict(result.get("chart_plan", {}) or {})
+        table_plan_full = dict(result.get("table_plan", {}) or {})
+        self._last_plan_chart_config_file = chart_plan_full.pop("config_file", None)
+        self._last_plan_table_config_file = table_plan_full.pop("config_file", None)
+
+        # 返回给 LLM 的 plan 不含 config_file（LLM 看不到也不会丢）
         payload = {
             "success": True,
             "data_shape": result.get("data_shape", ""),
@@ -2430,9 +2445,9 @@ class OpsMindAgent:
             "ok_charts": result.get("ok_charts", []),
             "skip_charts": result.get("skip_charts", {}),
             "ok_tables": result.get("ok_tables", []),
-            # 完整 plan 字段（Agent 需原样传给 execute_analysis）
-            "chart_plan": result.get("chart_plan", {}),
-            "table_plan": result.get("table_plan", {}),
+            # plan 字段（去除 config_file 后透传，execute_analysis 阶段后端注入）
+            "chart_plan": chart_plan_full,
+            "table_plan": table_plan_full,
         }
         logger.info(
             f"[Agent] plan_analysis 完成: ok_charts={payload['ok_charts']}, "
@@ -2463,6 +2478,16 @@ class OpsMindAgent:
                 {"success": False, "error": f"文件不存在: {file_path}"},
                 ensure_ascii=False,
             )
+
+        # ── 工具状态注入：用后端保存的 config_file 覆盖（LLM 可能丢弃了字段）
+        # 与 plan_analysis 配合：plan 阶段 pop 出来存到 instance，execute 阶段注入回去。
+        # config_file 是后端生成的 artifact 路径，必须由后端控制，不依赖 LLM 透传。
+        chart_plan = dict(chart_plan or {})
+        table_plan = dict(table_plan or {})
+        if self._last_plan_chart_config_file:
+            chart_plan["config_file"] = self._last_plan_chart_config_file
+        if self._last_plan_table_config_file:
+            table_plan["config_file"] = self._last_plan_table_config_file
 
         try:
             exec_sig = inspect.signature(self._get_data_engine().execute_analysis)
