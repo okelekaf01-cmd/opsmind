@@ -68,7 +68,7 @@ _PRESETS: dict[ModelPreset, dict[ModelRole, RoleConfig]] = {
         ModelRole.PLAN:        RoleConfig("deepseek-v4-pro", thinking_mode=True, reasoning_effort="high", timeout=90),
         ModelRole.FAST_PLAN:   RoleConfig("deepseek-v4-flash", timeout=30),
         ModelRole.STRUCT_JSON: RoleConfig("deepseek-v4-flash", timeout=30),
-        ModelRole.INSIGHT:     RoleConfig("deepseek-v4-pro", thinking_mode=True, reasoning_effort="max", timeout=180),
+        ModelRole.INSIGHT:     RoleConfig("deepseek-v4-pro", thinking_mode=True, reasoning_effort="high", timeout=120),
         ModelRole.SYNTHESIS:   RoleConfig("deepseek-v4-flash", timeout=45),
         ModelRole.ROUTE:       RoleConfig("deepseek-v4-flash", timeout=15),
     },
