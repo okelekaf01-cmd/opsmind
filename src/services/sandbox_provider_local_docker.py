@@ -36,6 +36,12 @@ logger = logging.getLogger(__name__)
 # 允许的输出文件扩展名（防止收集意外文件）
 _ALLOWED_EXTS = {".html", ".png", ".svg", ".csv"}
 
+# declare_chart / declare_table 生成的中间产物 CSV（由 host 端 _render_spec_items
+# 读取并渲染成 HTML），不应作为最终 artifact 暴露给前端——前端会误把 .csv 当 png
+# 走"下载静态图"分支，导致触发下载且 /api/charts/{x}.csv 返回 400。
+import re as _re
+_INTERMEDIATE_CSV_PATTERN = _re.compile(r"^(chart|table)_\d+_[a-f0-9]+\.csv$")
+
 
 def _default_jobs_path() -> str:
     """根据平台选择合理的默认路径。"""
@@ -257,6 +263,10 @@ class LocalDockerSandboxProvider:
         artifacts = []
         for filename in file_list:
             if not filename or Path(filename).suffix.lower() not in _ALLOWED_EXTS:
+                continue
+
+            # 过滤 declare_chart/declare_table 的中间 CSV（host 端已用它们渲染成 HTML）
+            if _INTERMEDIATE_CSV_PATTERN.match(filename):
                 continue
 
             src_path = output_dir / filename
