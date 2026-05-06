@@ -638,7 +638,6 @@ class OpsMindAgent:
         )
         _preset = getattr(self, '_current_preset', ModelPreset.FAST)
         sandbox_cfg = get_role_config(ModelRole.PLAN, _preset)
-        sandbox_extra = get_extra_body(ModelRole.PLAN, _preset)
         sandbox_kwargs: Dict[str, Any] = {
             "model": sandbox_cfg.model,
             "messages": [
@@ -649,13 +648,19 @@ class OpsMindAgent:
                 {"role": "user", "content": prompt},
             ],
             "temperature": 0.1,
-            "max_tokens": 1800,
+            "max_tokens": 4000,
             "timeout": sandbox_cfg.timeout,
         }
-        if sandbox_extra:
-            sandbox_kwargs["extra_body"] = sandbox_extra
+        # 不传 extra_body：纯代码生成不需要 thinking 模式
+        # thinking 会与 max_tokens 共享预算，反而导致代码截断
         response = self._get_client().chat.completions.create(**sandbox_kwargs)
-        content = response.choices[0].message.content or ""
+        msg = response.choices[0].message
+        content = msg.content or ""
+        # V4 thinking 回退：若 content 为空，尝试从 reasoning_content 提取
+        if not content.strip():
+            reasoning = getattr(msg, "reasoning_content", None) or ""
+            if reasoning:
+                content = reasoning
         code = self._extract_python_code(content)
         if not code:
             raise ValueError("分析代码生成结果为空")
@@ -1152,7 +1157,7 @@ class OpsMindAgent:
                 "messages": llm_messages,
                 "tools": _tools,
                 "tool_choice": "auto",
-                "max_tokens": 8000,
+                "max_tokens": 16000 if plan_extra else 8000,
                 "timeout": min(plan_cfg.timeout, remaining_budget),
             }
             if plan_extra:
