@@ -115,6 +115,9 @@ def save_plotly(fig, filename, chart_type='custom', title=''):
     逃生通道：InteractiveChartGenerator 不支持的特殊图类型才用此函数。
     绝大多数情况应优先使用 declare_chart()。
     \"\"\"
+    # 自动追加 .html 扩展名（否则 provider 端 _ALLOWED_EXTS 过滤后 chart 为空）
+    if not filename.endswith(('.html', '.htm', '.png', '.svg', '.jpeg', '.jpg')):
+        filename = f"{filename}.html"
     fig.update_layout(
         height=480,
         margin=dict(l=48, r=24, t=56, b=48),
