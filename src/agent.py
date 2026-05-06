@@ -3025,7 +3025,6 @@ tr:hover{{background:#eff6ff}}
                 "sample_rows": result.rows,
             },
             ensure_ascii=False,
-            default=str,
         )
 
     def _handle_db_execute_sql(
