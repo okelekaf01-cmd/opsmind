@@ -899,6 +899,8 @@ def get_relation_graph(
             },
         })
 
+    logger.info("[dataspaces:%s] graph endpoint: nodes=%d edges=%d categories=%d",
+                space_id, len(nodes), len(edges), len(category_ids))
     return {
         "nodes": nodes,
         "edges": edges,
