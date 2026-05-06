@@ -23,6 +23,7 @@ import json
 import os
 import threading
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -43,35 +44,38 @@ router = APIRouter()
 TOKEN_CHUNK_SIZE = 20  # 每个 token 事件携带的字符数（模拟打字效果）
 CHARTS_DIR = Path("./data/exports/charts")
 _ACTIVE_CHAT_SESSION_LOCK = threading.Lock()
-_ACTIVE_CHAT_SESSIONS: dict[str, float] = {}   # session_id → start timestamp
+# session_id → (start_ts, request_id) — request_id 防止旧 task 的 finally 误删新请求的锁
+_ACTIVE_CHAT_SESSIONS: dict[str, tuple[float, str]] = {}
 _SESSION_TIMEOUT = 300  # 5 分钟后自动释放孤立 session
 
-# session-level cancel 注册表：session_id → threading.Event（agent ReAct 循环检查）
-_CANCEL_EVENTS: dict[str, threading.Event] = {}
+# session-level cancel 注册表：session_id → (event, request_id)
+_CANCEL_EVENTS: dict[str, tuple[threading.Event, str]] = {}
 _CANCEL_LOCK = threading.Lock()
 
 
-def _register_cancel_event(session_id: str) -> threading.Event:
+def _register_cancel_event(session_id: str, request_id: str) -> threading.Event:
     """为 session 注册一个 cancel event，已存在则覆盖（旧的清掉）。"""
     ev = threading.Event()
     with _CANCEL_LOCK:
-        _CANCEL_EVENTS[session_id] = ev
+        _CANCEL_EVENTS[session_id] = (ev, request_id)
     return ev
 
 
-def _pop_cancel_event(session_id: str) -> None:
-    """work 协程结束时清理 cancel event 注册表项。"""
+def _pop_cancel_event(session_id: str, request_id: str) -> None:
+    """仅当 request_id 匹配时才清理，防止旧 task 误删新请求的 cancel event。"""
     with _CANCEL_LOCK:
-        _CANCEL_EVENTS.pop(session_id, None)
+        stored = _CANCEL_EVENTS.get(session_id)
+        if stored is not None and stored[1] == request_id:
+            _CANCEL_EVENTS.pop(session_id, None)
 
 
 def _signal_cancel(session_id: str) -> bool:
     """外部（stop endpoint）触发取消。返回 True 表示找到了事件并设置成功。"""
     with _CANCEL_LOCK:
-        ev = _CANCEL_EVENTS.get(session_id)
-    if ev is None:
+        stored = _CANCEL_EVENTS.get(session_id)
+    if stored is None:
         return False
-    ev.set()
+    stored[0].set()
     return True
 
 # Plotly HTML 包装模板（用字符串拼接避免 .format() 解析 JSON 里的花括号）
@@ -110,17 +114,19 @@ async def stream_chat(
             content={"detail": "session_id 不能为空"},
         )
 
+    request_id = str(uuid.uuid4())
+
     with _ACTIVE_CHAT_SESSION_LOCK:
-        start_ts = _ACTIVE_CHAT_SESSIONS.get(session_id, 0)
-        if start_ts > 0 and time.time() - start_ts < _SESSION_TIMEOUT:
+        existing = _ACTIVE_CHAT_SESSIONS.get(session_id)
+        if existing is not None and time.time() - existing[0] < _SESSION_TIMEOUT:
             return JSONResponse(
                 status_code=409,
                 content={"detail": "当前会话仍在处理中，请稍后再试"},
             )
-        _ACTIVE_CHAT_SESSIONS[session_id] = time.time()
+        _ACTIVE_CHAT_SESSIONS[session_id] = (time.time(), request_id)
 
     # 注册 cancel event（每个新请求覆盖旧的）
-    cancel_event = _register_cancel_event(session_id)
+    cancel_event = _register_cancel_event(session_id, request_id)
 
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
@@ -168,9 +174,12 @@ async def stream_chat(
                 {"event": "error", "data": {"message": str(e)}},
             )
         finally:
+            # 仅当 request_id 匹配时才清理，防止旧 task 污染新请求状态
             with _ACTIVE_CHAT_SESSION_LOCK:
-                _ACTIVE_CHAT_SESSIONS.pop(session_id, None)
-            _pop_cancel_event(session_id)
+                stored = _ACTIVE_CHAT_SESSIONS.get(session_id)
+                if stored is not None and stored[1] == request_id:
+                    _ACTIVE_CHAT_SESSIONS.pop(session_id, None)
+            _pop_cancel_event(session_id, request_id)
             loop.call_soon_threadsafe(queue.put_nowait, None)
 
     asyncio.create_task(run_query())

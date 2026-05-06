@@ -420,6 +420,8 @@ export default function ChatPage() {
 
   // ── 重新发送 ─────────────────────────────────────────────────
   const handleRetry = useCallback(() => {
+    const sid = streamingRef.current?.sessionId
+    if (sid) stopChat(sid)  // 通知后端取消旧 task，防止旧结果污染新请求
     abortRef.current?.abort()
     abortRef.current = null
     commitStreaming(null)
