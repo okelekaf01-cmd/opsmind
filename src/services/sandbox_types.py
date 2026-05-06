@@ -14,7 +14,7 @@ def _env_flag(name: str, default: bool = False) -> bool:
 
 @dataclass(frozen=True)
 class SandboxSettings:
-    enabled: bool = False
+    enabled: bool = True
     mode: str = "off"
     provider: str = "mock"
     allow_data_egress: bool = False

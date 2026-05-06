@@ -2357,7 +2357,7 @@ class DataPreprocessor:
         # 步骤 3：异常值检测（PRD 4.29 阶段 C · Sub-C1 默认 detection-only，
         #   不修改值，避免对聚合结果误改写如 SG 企业数=62 → 59.12）
         # 总开关：OPSMIND_OUTLIER_HANDLING_ENABLED=1 可恢复旧行为
-        df = self._handle_outliers(df, strategy="cap", enabled=False)
+        df = self._handle_outliers(df, strategy="cap", enabled=True)
 
         # 步骤 4：LLM 衍生属性建议
         suggestions: List[Dict] = []

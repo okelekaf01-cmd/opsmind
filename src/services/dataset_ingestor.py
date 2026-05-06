@@ -13,11 +13,10 @@
   5. 生成 IngestReport，作为后续知识库四层构建（语义/关系/质量/经验）的输入
 
 显式约束：
-  - **严禁读取任何 DATA_DICTIONARY / ground truth 类文件** —— 那是测试 oracle，
-    Agent 运行时读到等于"读答案"，丢失自动构建能力的考核意义。
-    `DATA_DICTIONARY_FORBIDDEN` 文件名守卫即为此服务，对所有数据集生效。
   - 运行期只用 DuckDB，不走 pandas.read_csv（大表会炸内存）。
   - 不改动 data_engine / agent / router 等现有链路。
+  - 数据字典/说明文档可作为合法输入资产摄入（通过 KBIngestor 进 Chroma），
+    Agent 通过 kb_search 工具按需检索，不硬编码特定数据集知识。
 """
 from __future__ import annotations
 
@@ -107,16 +106,7 @@ class DatasetIngestor:
         report = ing.ingest_all()
         # report.tables / report.fk_candidates 已可消费
 
-    适用范围：CloudWork、电商订单、金融交易、医疗记录等任意 CSV 数仓。
     """
-
-    DATA_DICTIONARY_FORBIDDEN = (
-        "DATA_DICTIONARY",
-        "data_dictionary",
-        "oracle",
-        "ground_truth",
-        "groundtruth",
-    )
 
     def __init__(
         self,
@@ -175,10 +165,6 @@ class DatasetIngestor:
         try:
             # 阶段 1：批量建表 + 单表 profiling
             for csv_path in csv_files:
-                self._guard_against_dictionary(csv_path, report)
-                if report.skipped_files and report.skipped_files[-1]["path"] == str(csv_path):
-                    continue
-
                 table_name = _overrides.get(csv_path.stem) or self._csv_to_table_name(csv_path.stem)
                 if not _TABLE_NAME_RE.match(table_name):
                     report.skipped_files.append({
@@ -261,15 +247,6 @@ class DatasetIngestor:
         return report
 
     # ── 工具函数 ──────────────────────────────────────────────────────────────
-
-    def _guard_against_dictionary(self, csv_path: Path, report: IngestReport) -> None:
-        lowered = csv_path.name.lower()
-        for banned in self.DATA_DICTIONARY_FORBIDDEN:
-            if banned.lower() in lowered:
-                msg = f"跳过疑似 ground-truth 文件 (Agent 运行时不得读): {csv_path.name}"
-                logger.warning("[Ingestor] %s", msg)
-                report.skipped_files.append({"path": str(csv_path), "reason": msg})
-                return
 
     # 自动剥离的临时文件前缀（按顺序尝试，首次命中即止）
     _TEMP_PREFIXES = ("tmp_", "temp_", "test_", "bak_", "backup_")

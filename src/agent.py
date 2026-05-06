@@ -40,6 +40,8 @@ from src.utils.llm_timeouts import (
     AGENT_TOTAL_TIMEOUT_SECONDS,
     LLM_TIMEOUT_SECONDS,
     MIN_AGENT_FINALIZATION_TIMEOUT_SECONDS,
+    get_agent_timeout,
+    get_max_iterations,
 )
 from src.utils.json_utils import json_safe_dumps
 from src.utils.model_config import (
@@ -1116,10 +1118,14 @@ class OpsMindAgent:
         ]
 
         # ── ReAct 循环 ───────────────────────────────────────────────────────
-        for iteration in range(self.max_iterations):
-            remaining_budget = self._remaining_agent_budget(started_at)
+        # max_iterations 按 preset 分级（FAST=10 / DEEP=20 / PRO=40）
+        # 双重护栏：单轮 LLM 超时 + 总时限 + 重复指纹拦截，不会失控
+        preset_max_iter = get_max_iterations(preset.value)
+        preset_total_timeout = get_agent_timeout(preset.value)
+        for iteration in range(preset_max_iter):
+            remaining_budget = self._remaining_agent_budget(started_at, preset)
             if remaining_budget <= 0:
-                logger.warning(f"[Agent] 达到总时限 {AGENT_TOTAL_TIMEOUT_SECONDS}s，停止继续迭代")
+                logger.warning(f"[Agent] 达到总时限 {preset_total_timeout}s（preset={preset.value}），停止继续迭代")
                 break
 
             logger.info(f"[Agent] 第 {iteration + 1} 轮 LLM 调用")
@@ -1243,7 +1249,7 @@ class OpsMindAgent:
 
                 # 方案 A：重复调用检测，相同 (工具名, 参数) 直接拦截，不实际执行
                 fingerprint = (tool_name, json.dumps(args, sort_keys=True))
-                remaining_budget = self._remaining_agent_budget(started_at)
+                remaining_budget = self._remaining_agent_budget(started_at, preset)
                 if remaining_budget <= MIN_AGENT_FINALIZATION_TIMEOUT_SECONDS:
                     logger.warning("[Agent] 剩余预算不足，停止开启新工具调用")
                     self._record_trace(
@@ -1406,11 +1412,11 @@ class OpsMindAgent:
                 })
 
         # 超过最大迭代次数，强制最后一次调用（不带工具）
-        logger.warning(f"[Agent] 达到最大迭代次数 {self.max_iterations}，强制终止")
+        logger.warning(f"[Agent] 达到最大迭代次数 {preset_max_iter}（preset={preset.value}），强制终止")
         self._record_trace(
             agent_trace,
             progress_callback,
-            f"达到最大迭代次数 {self.max_iterations}，停止继续调用工具并整理当前结果。",
+            f"达到最大迭代次数 {preset_max_iter}，停止继续调用工具并整理当前结果。",
             phase="guardrail",
             level="warning",
         )
@@ -1451,7 +1457,7 @@ class OpsMindAgent:
             "开始汇总已有结果并生成最终回答。",
             phase="finalize",
         )
-        remaining_budget = self._remaining_agent_budget(started_at)
+        remaining_budget = self._remaining_agent_budget(started_at, preset)
         if remaining_budget <= MIN_AGENT_FINALIZATION_TIMEOUT_SECONDS:
             final_text = (
                 "本次处理已达到时限，我先基于已完成步骤给出阶段性结论：\n"
@@ -1792,9 +1798,10 @@ class OpsMindAgent:
         self._emit_progress(progress_callback, "agent_trace", entry)
 
     @staticmethod
-    def _remaining_agent_budget(started_at: float) -> float:
-        """返回当前 ReAct 循环剩余预算（秒）。"""
-        return max(0.0, AGENT_TOTAL_TIMEOUT_SECONDS - (monotonic() - started_at))
+    def _remaining_agent_budget(started_at: float, preset: Optional[ModelPreset] = None) -> float:
+        """返回当前 ReAct 循环剩余预算（秒），按 preset 分级。"""
+        total = get_agent_timeout(preset.value if preset else None)
+        return max(0.0, total - (monotonic() - started_at))
 
     @staticmethod
     def _compress_old_tool_result(content: str) -> str:
@@ -2177,7 +2184,8 @@ class OpsMindAgent:
             fallback_parts.append("执行过程中还出现了这些附加失败项：\n" + "\n".join(f"- {line}" for line in failed_lines))
         fallback_text = "\n\n".join(fallback_parts) if fallback_parts else "分析已完成，请查看生成的图表和表格。"
 
-        remaining_budget = self._remaining_agent_budget(started_at)
+        _preset = getattr(self, '_current_preset', ModelPreset.FAST)
+        remaining_budget = self._remaining_agent_budget(started_at, _preset)
         if remaining_budget <= MIN_AGENT_FINALIZATION_TIMEOUT_SECONDS:
             return fallback_text
 
