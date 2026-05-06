@@ -615,6 +615,7 @@ export async function ingestDataSpace(
     archive?: File
     tableNameOverrides?: Record<string, string>
   },
+  onProgress?: (percent: number) => void,
 ): Promise<DataSpaceIngestResponse> {
   const form = new FormData()
   if (payload.archive) {
@@ -627,15 +628,38 @@ export async function ingestDataSpace(
   if (payload.tableNameOverrides && Object.keys(payload.tableNameOverrides).length > 0) {
     form.append('table_name_overrides_json', JSON.stringify(payload.tableNameOverrides))
   }
-  // request() 默认设了 Content-Type: application/json，FormData 不能这样发，
-  // 这里直接走 fetch 并自己拼鉴权头，避开 JSON content-type
-  const headers: Record<string, string> = {}
+
+  const url = resolveApiUrl(`/api/dataspaces/${encodeURIComponent(spaceId)}/ingest`)
   const token = getToken()
+
+  // 传了 onProgress：用 XHR（fetch spec 不支持 upload progress 事件）
+  if (onProgress) {
+    return new Promise<DataSpaceIngestResponse>((resolve, reject) => {
+      const xhr = new XMLHttpRequest()
+      xhr.open('POST', url)
+      if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`)
+      xhr.withCredentials = true
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100))
+      }
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try { resolve(JSON.parse(xhr.responseText)) }
+          catch { reject(new Error('响应解析失败')) }
+        } else {
+          reject(new Error(xhr.responseText || `上传失败 (HTTP ${xhr.status})`))
+        }
+      }
+      xhr.onerror = () => reject(new Error('网络错误'))
+      xhr.ontimeout = () => reject(new Error('上传超时'))
+      xhr.send(form)
+    })
+  }
+
+  // 没传 onProgress：保持原 fetch 路径
+  const headers: Record<string, string> = {}
   if (token) headers['Authorization'] = `Bearer ${token}`
-  const res = await fetch(
-    resolveApiUrl(`/api/dataspaces/${encodeURIComponent(spaceId)}/ingest`),
-    { method: 'POST', body: form, headers, credentials: 'include' },
-  )
+  const res = await fetch(url, { method: 'POST', body: form, headers, credentials: 'include' })
   if (!res.ok) {
     const text = await res.text()
     throw new Error(text || `上传失败 (HTTP ${res.status})`)

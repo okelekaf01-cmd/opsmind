@@ -203,11 +203,18 @@ export default function DataSpaceDetailPage() {
         )
         setUploadProgress(null)
       } else {
-        r = await ingestDataSpace(spaceId, {
-          files: uploadMode === 'files' ? files : undefined,
-          archive: uploadMode === 'archive' && archive ? archive : undefined,
-          tableNameOverrides: Object.keys(effectiveOverrides).length > 0 ? effectiveOverrides : undefined,
-        })
+        // 单整包上传也显示进度（archive 模式 + 小批 CSV 都走这里）
+        setUploadProgress(0)
+        r = await ingestDataSpace(
+          spaceId,
+          {
+            files: uploadMode === 'files' ? files : undefined,
+            archive: uploadMode === 'archive' && archive ? archive : undefined,
+            tableNameOverrides: Object.keys(effectiveOverrides).length > 0 ? effectiveOverrides : undefined,
+          },
+          pct => setUploadProgress(pct),
+        )
+        setUploadProgress(null)
       }
 
       setTask({
