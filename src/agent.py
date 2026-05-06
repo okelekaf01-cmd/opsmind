@@ -67,6 +67,18 @@ load_dotenv()
 
 logger = logging.getLogger(__name__)
 
+# purpose 匹配此模式 → 该 SQL 为探查/验证性质，结果不覆盖主分析文件
+_VERIFICATION_PURPOSE_RE = re.compile(
+    r"检查|验证|确认|探查|测试|尝试|查看一下|试一下|有没有|是否存在|是否还有|"
+    r"check|verify|confirm|test\b|explor|inspect|peek|preview|\bexist\b|has.any|is.there|"
+    r"sanity|边缘|试探|摸底|排查|复核",
+    re.IGNORECASE,
+)
+
+
+def _is_verification_purpose(purpose: str) -> bool:
+    return bool(_VERIFICATION_PURPOSE_RE.search(purpose or ""))
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 知识库（KB）三层 Store 进程级缓存（周期 2）
@@ -341,6 +353,8 @@ TOOLS_DB: List[Dict] = [
                 "并将该文件挂载为会话数据文件，以便后续 plan_analysis / execute_analysis / run_code 复用。"
                 "SQL 必须是单条 SELECT 或 WITH；DML/DDL 会被直接拒绝。"
                 "若错误，返回结构含 error / available_tables / available_columns，可据此修正后重试。"
+                "如果本次查询只是探查/验证/排查/确认性质（如'检查是否有数据''验证某列取值范围'），"
+                "请将 is_exploratory 设为 true，避免其结果覆盖当前会话的主分析数据文件。"
             ),
             "parameters": {
                 "type": "object",
@@ -348,8 +362,9 @@ TOOLS_DB: List[Dict] = [
                     "sql": {"type": "string", "description": "只读 SQL（单条 SELECT/WITH）"},
                     "purpose": {"type": "string", "description": "本次查询的业务目的（一句话）"},
                     "limit": {"type": "integer", "description": "行数上限，默认 1000，最大 10000"},
+                    "is_exploratory": {"type": "boolean", "description": "是否仅为探查/验证/排查性质（非主分析），默认 false"},
                 },
-                "required": ["sql"],
+                "required": ["sql", "is_exploratory"],
             },
         },
     },
@@ -1515,7 +1530,10 @@ class OpsMindAgent:
                 f"工具执行摘要如下：\n{summary_text}\n\n"
                 "请停止继续调用工具。请优先基于成功结果给出最终综合回答；"
                 "若证据不足，明确说明缺口、已失败原因、缺少哪些前置条件或参数，以及需要用户补充的信息；"
-                "不要重试任何工具，也不要重复之前失败的参数。"
+                "不要重试任何工具，也不要重复之前失败的参数。\n"
+                "重要：不要在文本回答里把已经渲染出来的表格再重写一遍 markdown 格式"
+                "（如 `| 列A | 列B |`）—— 那些表格已经以卡片形式渲染给用户。"
+                "如需引用，使用 [[chart_ref:xxx]] / [[table_ref:xxx]] 占位符即可。"
             )
         })
 
@@ -1690,6 +1708,7 @@ class OpsMindAgent:
                     sql=args.get("sql", ""),
                     purpose=args.get("purpose", ""),
                     limit=args.get("limit"),
+                    is_exploratory=bool(args.get("is_exploratory")) if args.get("is_exploratory") is not None else False,
                     session_id=session_id,
                     session_metadata=session_metadata,
                     progress_callback=progress_callback,
@@ -2323,7 +2342,12 @@ class OpsMindAgent:
                 messages=[
                     {
                         "role": "system",
-                        "content": "你负责整理已经完成的数据分析结果。禁止调用工具，禁止建议重复执行同一分析。",
+                        "content": (
+                            "你负责整理已经完成的数据分析结果。禁止调用工具，禁止建议重复执行同一分析。\n"
+                            "重要：不要在你的回答中重写已经存在的表格（避免 markdown 文本表格与已渲染卡片重复）。\n"
+                            "如要引用某张表/图，只用占位符 [[chart_ref:xxx]] 或 [[table_ref:xxx]]，"
+                            "不要把表格数据展开成 | a | b | c | 这种 markdown 格式。"
+                        ),
                     },
                     {"role": "user", "content": prompt},
                 ],
@@ -2785,8 +2809,9 @@ class OpsMindAgent:
         # ── host 端渲染：处理 declare_chart / declare_table spec ─────────────
         render_spec = result.metadata.get("render_spec", [])
         rendered_charts, rendered_tables = [], []
+        render_errors: List[str] = []
         if render_spec:
-            rendered_charts, rendered_tables = self._render_spec_items(render_spec)
+            rendered_charts, rendered_tables, render_errors = self._render_spec_items(render_spec)
 
         # ── save_plotly 逃生通道产出（已是 HTML，直接转 chart_item）─────────
         escape_items = []
@@ -2858,13 +2883,28 @@ class OpsMindAgent:
             result.metadata.get("job_id", "")[:8],
         )
 
-        return json.dumps({
+        # render_errors 回流给 LLM：让它在下一轮可以自主纠正非法参数
+        # （例如重写 declare_chart 调用，去掉幻觉出来的 x_label/y_label 等）
+        result_payload: Dict[str, Any] = {
             "success": True,
             "charts": chart_items,
             "tables": table_items,
             "stdout": stdout_text[:8000],
             "execution_time_ms": result.execution_time_ms,
-        }, ensure_ascii=False)
+        }
+        if render_errors:
+            result_payload["render_errors"] = render_errors
+            result_payload["render_warning"] = (
+                f"以下 {len(render_errors)} 项渲染失败，未能生成图表/表格："
+                f"{'; '.join(render_errors[:3])}"
+                f"{'...' if len(render_errors) > 3 else ''}。"
+                "如需补全，请基于 stderr/CHART_RENDER_SPEC 修正 declare_chart/declare_table 参数后重试。"
+            )
+            logger.warning(
+                "[Agent] run_code 部分渲染失败 charts=%d tables=%d errors=%d",
+                len(chart_items), len(table_items), len(render_errors),
+            )
+        return json.dumps(result_payload, ensure_ascii=False)
 
     # ─────────────────────────────────────────────────────────────────────────
     # 辅助方法
@@ -2878,7 +2918,9 @@ class OpsMindAgent:
         将 declare_chart / declare_table 产生的 render_spec 列表
         渲染为 Plotly HTML 文件 / HTML 表格文件，保存到 charts_path。
 
-        返回值：(chart_items, table_items)
+        返回值：(chart_items, table_items, render_errors)
+        render_errors 是 List[str]，每条 = "chart_type/title: 错误描述"，
+        会回流到 run_code 的工具结果中，让 LLM 能在下一轮自主纠正。
         """
         import pandas as _pd
         from src.services.interactive_charts import InteractiveChartGenerator
@@ -2889,6 +2931,7 @@ class OpsMindAgent:
         generator = InteractiveChartGenerator(export_path=str(charts_path))
         chart_items: List[Dict] = []
         table_items: List[Dict] = []
+        render_errors: List[str] = []
 
         for idx, item in enumerate(render_spec):
             item_type  = item.get("type", "chart")
@@ -2900,21 +2943,28 @@ class OpsMindAgent:
                 continue
             csv_path = charts_path / data_file
             if not csv_path.is_file():
-                logger.warning("[Agent] render_spec CSV 不存在: %s", csv_path)
+                err = f"{item_type}/{title}: render_spec CSV 不存在 ({data_file})"
+                logger.warning("[Agent] %s", err)
+                render_errors.append(err)
                 continue
 
             try:
                 df = _pd.read_csv(csv_path, encoding="utf-8-sig")
             except Exception as exc:
-                logger.warning("[Agent] 读取 CSV 失败 %s: %s", data_file, exc)
+                err = f"{item_type}/{title}: 读取 CSV 失败 ({exc})"
+                logger.warning("[Agent] %s", err)
+                render_errors.append(err)
                 continue
 
             if item_type == "chart":
                 chart_type = item.get("chart_type", "bar")
                 create_fn  = getattr(generator, f"create_{chart_type}", None)
                 if create_fn is None:
-                    logger.warning("[Agent] 未知图表类型: %s", chart_type)
+                    err = f"chart/{title}: 未知图表类型 '{chart_type}'。合法类型见 CHART_RENDER_SPEC"
+                    logger.warning("[Agent] %s", err)
+                    render_errors.append(err)
                     continue
+
                 try:
                     fig = create_fn(df, title=title, **config)
                     stem     = f"sandbox_{idx}_{chart_type}"
@@ -2931,7 +2981,9 @@ class OpsMindAgent:
                         "title":      title,
                     })
                 except Exception as exc:
-                    logger.warning("[Agent] 渲染图表失败 %s: %s", chart_type, exc)
+                    err = f"chart/{title} ({chart_type}): {type(exc).__name__}: {exc}"
+                    logger.warning("[Agent] 渲染图表失败 %s", err)
+                    render_errors.append(err)
 
             elif item_type == "table":
                 table_type = item.get("table_type", "sorted")
@@ -2951,13 +3003,15 @@ class OpsMindAgent:
                         "title":      title,
                     })
                 except Exception as exc:
-                    logger.warning("[Agent] 渲染表格失败 %s: %s", table_type, exc)
+                    err = f"table/{title} ({table_type}): {type(exc).__name__}: {exc}"
+                    logger.warning("[Agent] 渲染表格失败 %s", err)
+                    render_errors.append(err)
 
         logger.info(
-            "[Agent] render_spec 完成: charts=%d, tables=%d",
-            len(chart_items), len(table_items),
+            "[Agent] render_spec 完成: charts=%d, tables=%d, errors=%d",
+            len(chart_items), len(table_items), len(render_errors),
         )
-        return chart_items, table_items
+        return chart_items, table_items, render_errors
 
     @staticmethod
     def _df_to_html_table(df, title: str = "") -> str:
@@ -3151,6 +3205,7 @@ tr:hover{{background:#eff6ff}}
         sql: str,
         purpose: str,
         limit: Optional[int],
+        is_exploratory: bool,
         session_id: Optional[str],
         session_metadata: Optional[Dict[str, Any]],
         *,
@@ -3158,6 +3213,8 @@ tr:hover{{background:#eff6ff}}
         agent_trace: Optional[List[Dict[str, Any]]] = None,
     ) -> str:
         """执行只读 SQL，自动落盘 parquet 并挂载为会话数据文件。
+
+        is_exploratory=True 时跳过挂载，不覆盖当前会话的主分析数据文件。
 
         周期 3 升级：失败时进入 RepairOrchestrator 一轮自修复（规则 + LLM + KB 证据），
         修复成功则透明返回结果 + auto_repaired 标记；修复失败仍返回原错误 + repair_history。
@@ -3477,7 +3534,30 @@ tr:hover{{background:#eff6ff}}
                 break
 
         # 挂载给会话（后续 plan/execute/run_code 使用此文件作为 df）
-        if mounted_path and self.attach_data_file and session_id:
+        # 探查/验证类查询结果不覆盖主分析文件：
+        # - 空结果一律跳过
+        # - is_exploratory=True（LLM 显式声明）或 purpose 匹配探查关键词（兜底）
+        #   且已有已挂载文件时跳过；尚无文件时即使标记为探查也照常挂载
+        row_count = getattr(result, "row_count", 0) if result else 0
+        is_empty = row_count == 0
+        has_previous = bool(self._session_attached_db_file)
+        is_verification = is_exploratory or _is_verification_purpose(purpose or "")
+        skip_attach = is_empty or (is_verification and has_previous)
+        if skip_attach:
+            reason_parts = []
+            if is_empty:
+                reason_parts.append("结果为空")
+            elif is_exploratory:
+                reason_parts.append("is_exploratory=True（LLM 显式声明）")
+            else:
+                reason_parts.append("purpose 匹配探查关键词（兜底）")
+            if is_verification and has_previous and not is_empty:
+                reason_parts.append("已有已挂载文件")
+            logger.info(
+                "[Agent] db_execute_sql 跳过挂载: %s (row_count=%d, purpose=%r)",
+                " + ".join(reason_parts), row_count, purpose,
+            )
+        elif mounted_path and self.attach_data_file and session_id:
             try:
                 sig = inspect.signature(self.attach_data_file)
                 kwargs: Dict[str, Any] = {}

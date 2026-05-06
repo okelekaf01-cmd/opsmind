@@ -71,7 +71,7 @@ def declare_chart(df, chart_type, title='', **config):
                 如 bar / line / pie / scatter / heatmap / boxplot 等。
     title       图表标题（字符串）。
     **config    列映射参数，与对应 create_*() 方法签名对齐，
-                如 x_col='月份', y_col='销售额', agg_func='sum'。
+                如 x_col="月份", y_col="销售额", agg_func="sum"。
     \"\"\"
     _idx  = len(_render_spec)
     _key  = _hl.md5(f"{chart_type}_{title}_{_idx}".encode()).hexdigest()[:8]
