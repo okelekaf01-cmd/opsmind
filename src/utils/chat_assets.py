@@ -374,13 +374,15 @@ def parse_response_blocks(
             if ref in chart_ref_set:
                 flush_paragraph()
                 blocks.append({"type": "chart_ref", "ref": ref})
-                continue
+            # ref 不匹配（图表渲染失败）→ 直接丢弃占位符，不当成 paragraph
+            # 否则用户会看到一堆裸露的 [[chart_ref:xxx]] 文本
+            continue
         if table_match:
             ref = table_match.group("ref").strip()
             if ref in table_ref_set:
                 flush_paragraph()
                 blocks.append({"type": "table_ref", "ref": ref})
-                continue
+            continue
 
         paragraph_lines.append(line)
 
