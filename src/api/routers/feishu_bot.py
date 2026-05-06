@@ -572,7 +572,7 @@ def _process_and_reply(
             session_id=session_id,
             status_callback=None,
             user_id=user_id,
-            deep_thinking=False,  # 决策 3：默认 fast
+            model_preset="fast",  # 决策 3：默认 fast
         )
     except Exception as exc:  # noqa: BLE001
         logger.exception("[feishu_bot] process_query 失败 chat=%s", chat_id)

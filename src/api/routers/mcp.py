@@ -80,7 +80,7 @@ def _tool_analyze_data(
             session_id=session_id,
             status_callback=None,
             user_id="mcp_client",
-            deep_thinking=False,
+            model_preset="fast",
         )
         return {
             "success": True,
