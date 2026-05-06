@@ -1161,6 +1161,18 @@ class OpsMindAgent:
 
             msg = response.choices[0].message
 
+            # DSML fallback：V4 系列模型有时把工具调用写到 content 文本里（全角 pipe 标签），
+            # 不走标准 OpenAI tool_calls 字段。检测并补回 msg.tool_calls 让循环正常运转。
+            if not msg.tool_calls and msg.content:
+                _dsml_tcs = self._parse_dsml_tool_calls(msg.content)
+                if _dsml_tcs:
+                    logger.warning(
+                        "[Agent] DSML fallback 触发：从 content 提取 %d 个工具调用 (names=%s)",
+                        len(_dsml_tcs),
+                        [tc.function.name for tc in _dsml_tcs],
+                    )
+                    msg.tool_calls = _dsml_tcs
+
             # 无工具调用 → 终止，使用当前回复作为最终答案
             if not msg.tool_calls:
                 final_text = msg.content or ""
@@ -1802,6 +1814,62 @@ class OpsMindAgent:
         """返回当前 ReAct 循环剩余预算（秒），按 preset 分级。"""
         total = get_agent_timeout(preset.value if preset else None)
         return max(0.0, total - (monotonic() - started_at))
+
+    # ── DSML 文本工具调用 fallback 解析 ──────────────────────────────────────
+    # DeepSeek V4 等模型在某些场景下不走标准 OpenAI tool_calls 字段，而是把工具调用
+    # 写到 content 里，用全角 pipe `｜` (U+FF5C) 包围的 DSML 标签：
+    #
+    #   <｜｜DSML｜｜tool_calls>
+    #   <｜｜DSML｜｜invoke name="db_execute_sql">
+    #   <｜｜DSML｜｜parameter name="sql" string="true">SELECT ...</｜｜DSML｜｜parameter>
+    #   <｜｜DSML｜｜parameter name="purpose" string="true">检查...</｜｜DSML｜｜parameter>
+    #   </｜｜DSML｜｜invoke>
+    #   </｜｜DSML｜｜tool_calls>
+    #
+    # 当 msg.tool_calls 为空但 content 含 DSML 时，提取并构造 OpenAI 兼容对象。
+    _DSML_PIPE = "｜"  # U+FF5C
+    _DSML_INVOKE_RE = re.compile(
+        r'<' + _DSML_PIPE + r'{1,2}DSML' + _DSML_PIPE + r'{1,2}invoke\s+name="([^"]+)"\s*>(.+?)</' + _DSML_PIPE + r'{1,2}DSML' + _DSML_PIPE + r'{1,2}invoke\s*>',
+        re.DOTALL,
+    )
+    _DSML_PARAM_RE = re.compile(
+        r'<' + _DSML_PIPE + r'{1,2}DSML' + _DSML_PIPE + r'{1,2}parameter\s+name="([^"]+)"[^>]*>(.+?)</' + _DSML_PIPE + r'{1,2}DSML' + _DSML_PIPE + r'{1,2}parameter\s*>',
+        re.DOTALL,
+    )
+
+    @classmethod
+    def _parse_dsml_tool_calls(cls, content: Optional[str]) -> List[Any]:
+        """从 LLM content 文本里提取 DSML 风格的工具调用，返回 OpenAI 兼容对象列表。
+
+        失败时返回空列表（调用方据此走原本"无 tool_calls→终止"分支）。
+        """
+        if not content or not isinstance(content, str):
+            return []
+        if cls._DSML_PIPE not in content or "DSML" not in content:
+            return []
+
+        from types import SimpleNamespace
+        import uuid
+
+        tool_calls: List[Any] = []
+        for invoke_idx, m in enumerate(cls._DSML_INVOKE_RE.finditer(content)):
+            name = m.group(1).strip()
+            body = m.group(2)
+            args: Dict[str, Any] = {}
+            for pm in cls._DSML_PARAM_RE.finditer(body):
+                pname = pm.group(1).strip()
+                pval = pm.group(2).strip()
+                args[pname] = pval
+            tc = SimpleNamespace(
+                id=f"dsml_{invoke_idx}_{uuid.uuid4().hex[:8]}",
+                type="function",
+                function=SimpleNamespace(
+                    name=name,
+                    arguments=json.dumps(args, ensure_ascii=False),
+                ),
+            )
+            tool_calls.append(tc)
+        return tool_calls
 
     @staticmethod
     def _compress_old_tool_result(content: str) -> str:
