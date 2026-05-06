@@ -57,13 +57,87 @@ const CursorSpan = () => (
   }} />
 )
 
+// ── GFM 表格识别 ────────────────────────────────────────────
+function isTableRow(line: string): boolean {
+  const t = line.trim()
+  return t.startsWith('|') && t.endsWith('|') && t.length > 2 && t.indexOf('|', 1) > 0
+}
+
+function isTableSeparator(line: string): boolean {
+  // |---|---| 或 | --- | :---: | ---: | 等
+  const t = line.trim()
+  if (!t.startsWith('|') || !t.endsWith('|')) return false
+  return /^\|[\s\-:|]+\|$/.test(t) && t.includes('-')
+}
+
+function parseTableRow(line: string): string[] {
+  const t = line.trim()
+  // 去掉首尾的 |，再按 | 切分（注意：暂不处理转义 \| 这种边缘情况）
+  return t.slice(1, -1).split('|').map(c => c.trim())
+}
+
 // ── 主渲染器 ────────────────────────────────────────────────
 export function MarkdownContent({ content, showCursor = false }: { content: string; showCursor?: boolean }) {
   const lines = content.split('\n')
   const elements: React.ReactNode[] = []
   let listBuffer: { type: 'ul' | 'ol'; items: string[] } | null = null
   let codeBuffer: string[] | null = null
+  let tableBuffer: { headers: string[]; rows: string[][] } | null = null
   let key = 0
+
+  const flushTable = () => {
+    if (!tableBuffer) return
+    const { headers, rows } = tableBuffer
+    elements.push(
+      <div key={key++} style={{ overflowX: 'auto', margin: '10px 0 14px' }}>
+        <table style={{
+          borderCollapse: 'collapse',
+          width: '100%',
+          fontSize: '13.5px',
+          background: 'rgba(255,255,255,0.02)',
+          borderRadius: '8px',
+          overflow: 'hidden',
+          border: '1px solid rgba(255,255,255,0.08)',
+        }}>
+          <thead>
+            <tr style={{ background: 'rgba(255,255,255,0.05)' }}>
+              {headers.map((h, i) => (
+                <th key={i} style={{
+                  padding: '10px 14px',
+                  textAlign: 'left',
+                  fontWeight: 600,
+                  color: 'var(--text-bright)',
+                  borderBottom: '1px solid rgba(255,255,255,0.1)',
+                  whiteSpace: 'nowrap',
+                }}>
+                  {renderInline(h)}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row, ri) => (
+              <tr key={ri} style={{
+                borderBottom: ri < rows.length - 1 ? '1px solid rgba(255,255,255,0.04)' : 'none',
+              }}>
+                {row.map((cell, ci) => (
+                  <td key={ci} style={{
+                    padding: '8px 14px',
+                    color: 'var(--text)',
+                    lineHeight: 1.6,
+                    verticalAlign: 'top',
+                  }}>
+                    {renderInline(cell)}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )
+    tableBuffer = null
+  }
 
   const flushList = () => {
     if (!listBuffer) return
@@ -108,11 +182,13 @@ export function MarkdownContent({ content, showCursor = false }: { content: stri
     codeBuffer = null
   }
 
-  for (const line of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+
     // 代码块
     if (line.startsWith('```')) {
       if (codeBuffer === null) {
-        flushList()
+        flushList(); flushTable()
         codeBuffer = []
       } else {
         flushCode()
@@ -122,6 +198,25 @@ export function MarkdownContent({ content, showCursor = false }: { content: stri
     if (codeBuffer !== null) {
       codeBuffer.push(line)
       continue
+    }
+
+    // GFM 表格：当前行是 table row，下一行是 separator → 进入 table mode
+    if (tableBuffer === null && isTableRow(line) && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+      flushList()
+      tableBuffer = {
+        headers: parseTableRow(line),
+        rows: [],
+      }
+      i++ // 跳过 separator 行
+      continue
+    }
+    // table mode 中：累计行直到遇到非 table row
+    if (tableBuffer !== null) {
+      if (isTableRow(line)) {
+        tableBuffer.rows.push(parseTableRow(line))
+        continue
+      }
+      flushTable() // 表格结束，继续处理当前行
     }
 
     // 分割线
@@ -183,6 +278,7 @@ export function MarkdownContent({ content, showCursor = false }: { content: stri
 
   flushList()
   flushCode()
+  flushTable()
 
   // 将光标追加到最后一个元素内（inline）
   if (showCursor && elements.length > 0) {
