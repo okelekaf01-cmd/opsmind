@@ -2883,10 +2883,17 @@ class OpsMindAgent:
             result.metadata.get("job_id", "")[:8],
         )
 
-        # render_errors 回流给 LLM：让它在下一轮可以自主纠正非法参数
-        # （例如重写 declare_chart 调用，去掉幻觉出来的 x_label/y_label 等）
+        # render_errors 回流给 LLM 让它自主纠正非法参数。
+        # 关键：当全部 declare_chart/declare_table 都渲染失败时（chart_items 和
+        # table_items 都为空但 render_spec 非空），success 必须设为 false，
+        # 否则 LLM 看 success=true 会以为成功，不读 stderr 也不重试。
+        all_renders_failed = (
+            bool(render_errors)
+            and not chart_items
+            and not table_items
+        )
         result_payload: Dict[str, Any] = {
-            "success": True,
+            "success": not all_renders_failed,
             "charts": chart_items,
             "tables": table_items,
             "stdout": stdout_text[:8000],
@@ -2898,11 +2905,19 @@ class OpsMindAgent:
                 f"以下 {len(render_errors)} 项渲染失败，未能生成图表/表格："
                 f"{'; '.join(render_errors[:3])}"
                 f"{'...' if len(render_errors) > 3 else ''}。"
-                "如需补全，请基于 stderr/CHART_RENDER_SPEC 修正 declare_chart/declare_table 参数后重试。"
+                "请仔细阅读上面的 TypeError 错误信息，按 CHART_RENDER_SPEC "
+                "修正 declare_chart/declare_table 参数（去掉 x_label/y_label/color_order "
+                "等不在 spec 中的非法参数），然后重试。"
             )
+            if all_renders_failed:
+                result_payload["error_type"] = "render_failure"
+                result_payload["error"] = (
+                    f"全部 {len(render_errors)} 项 declare_chart/declare_table 渲染失败。"
+                    "必须修正参数后重试。"
+                )
             logger.warning(
-                "[Agent] run_code 部分渲染失败 charts=%d tables=%d errors=%d",
-                len(chart_items), len(table_items), len(render_errors),
+                "[Agent] run_code 渲染失败 charts=%d tables=%d errors=%d all_failed=%s",
+                len(chart_items), len(table_items), len(render_errors), all_renders_failed,
             )
         return json.dumps(result_payload, ensure_ascii=False)
 
@@ -4348,6 +4363,10 @@ tr:hover{{background:#eff6ff}}
                    "- 每次 run_code 是全新独立容器，上次定义的变量本次不可用，必须自给自足\n"
                    "- df 已预注入（原始数据），OUTPUT_DIR 已预注入，无需读取文件\n"
                    "- 用 pandas 自由做计算（衍生列、pivot、resample、统计等）\n"
+                   "- declare_chart / declare_table 是【全局函数】，已自动注入命名空间。\n"
+                   "  ❌ 严禁 `from utils.visualizer import declare_chart`（utils.visualizer 不存在）\n"
+                   "  ❌ 严禁 `import declare_chart`\n"
+                   "  ✓  直接调用 `declare_chart(df, 'bar', x_col=..., y_col=...)` 即可\n"
                    "\n"
                    "输出函数规范（核心，必须严格遵守）：\n"
                    "■ 声明图表（主路径）：declare_chart(df, chart_type, title='', **config)\n"
