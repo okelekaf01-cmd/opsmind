@@ -42,7 +42,10 @@ from src.utils.llm_timeouts import (
     MIN_AGENT_FINALIZATION_TIMEOUT_SECONDS,
 )
 from src.utils.json_utils import json_safe_dumps
-from src.utils.model_config import ModelRole, get_model, get_timeout
+from src.utils.model_config import (
+    ModelRole, ModelPreset, RoleConfig,
+    get_model, get_timeout, get_preset, get_role_config, get_extra_body,
+)
 from src.utils.agent_phases import AgentPhase
 from src.utils.chat_assets import (
     build_asset_download_url,
@@ -550,21 +553,16 @@ class OpsMindAgent:
     @staticmethod
     def _extract_code_from_reasoning(msg) -> str:
         """
-        R1 推理模型专用：当 run_code function arguments 为空时，
-        从 reasoning_content（<think> 块）或 message content 中提取最后一个 Python 代码块。
-
-        参考 Claude Code 的 input_json_delta 流式累积思路：
-        Claude 通过 stream 逐 chunk 填充 tool arguments；
-        R1 无法做到这一点，但其推理内容里有完整代码，本方法将其捞出注入。
+        推理模型：当 run_code function arguments 为空时，
+        从 reasoning_content 或 message content 中提取最后一个 Python 代码块。
         """
         candidates: List[str] = []
 
-        # 1. R1 专属字段：reasoning_content（DeepSeek API 返回，pydantic model_extra 存储）
-        reasoning = ""
-        if hasattr(msg, "model_extra") and isinstance(msg.model_extra, dict):
+        # V4 thinking 模式：reasoning_content 是顶级字段
+        reasoning = getattr(msg, "reasoning_content", None) or ""
+        # 兼容旧版 pydantic model_extra 存储
+        if not reasoning and hasattr(msg, "model_extra") and isinstance(msg.model_extra, dict):
             reasoning = msg.model_extra.get("reasoning_content", "") or ""
-        if not reasoning and hasattr(msg, "reasoning_content"):
-            reasoning = getattr(msg, "reasoning_content", "") or ""
         if reasoning:
             candidates.append(reasoning)
 
@@ -592,7 +590,6 @@ class OpsMindAgent:
         if not text:
             return ""
 
-        text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE).strip()
         if text.startswith("```"):
             chunks = text.split("```")
             candidate = chunks[1] if len(chunks) > 1 else text.strip("`")
@@ -637,19 +634,25 @@ class OpsMindAgent:
             f"{self._format_data_info_for_prompt(data_info)}\n\n"
             f"用户需求：\n{query}\n"
         )
-        response = self._get_client().chat.completions.create(
-            model=get_model(ModelRole.PLAN),
-            messages=[
+        _preset = getattr(self, '_current_preset', ModelPreset.FAST)
+        sandbox_cfg = get_role_config(ModelRole.PLAN, _preset)
+        sandbox_extra = get_extra_body(ModelRole.PLAN, _preset)
+        sandbox_kwargs: Dict[str, Any] = {
+            "model": sandbox_cfg.model,
+            "messages": [
                 {
                     "role": "system",
                     "content": "你只输出可执行 Python 代码，不输出任何解释文字。",
                 },
                 {"role": "user", "content": prompt},
             ],
-            temperature=0.1,
-            max_tokens=1800,
-            timeout=get_timeout(ModelRole.PLAN),
-        )
+            "temperature": 0.1,
+            "max_tokens": 1800,
+            "timeout": sandbox_cfg.timeout,
+        }
+        if sandbox_extra:
+            sandbox_kwargs["extra_body"] = sandbox_extra
+        response = self._get_client().chat.completions.create(**sandbox_kwargs)
         content = response.choices[0].message.content or ""
         code = self._extract_python_code(content)
         if not code:
@@ -759,13 +762,14 @@ class OpsMindAgent:
             session_metadata: Optional[Dict[str, Any]] = None,
             session_messages: Optional[List[Dict]] = None,
             progress_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None,
-            deep_thinking: bool = False) -> Dict[str, Any]:
+            deep_thinking: bool = False,
+            model_preset: Optional[str] = None) -> Dict[str, Any]:
         """
         入口分发器：根据请求类型选择最优执行路径。
 
         - direct_analysis：有文件 + 纯数据查询 → 直接执行三步（无 ReAct 开销）
         - react：混合/模糊/DB/知识库 → 完整 ReAct 循环兜底
-        - deep_thinking=True：强制走 react，LLM 自主选工具（可用 run_code）
+        - model_preset="deep"/"pro" 时启用 V4 thinking 模式
 
         Returns:
             与原 pipeline 兼容的结果字典
@@ -783,14 +787,20 @@ class OpsMindAgent:
         self._current_session_metadata = session_metadata or {}
         started_at = monotonic()
 
-        plan_role = ModelRole.PLAN if deep_thinking else ModelRole.FAST_PLAN
-        logger.info(f"[Agent] 执行模式: {'深度思考' if deep_thinking else '快速'}，plan_role={plan_role}")
+        # 解析 model_preset（优先于 deep_thinking flag）
+        resolved_preset = get_preset(model_preset)
+        if model_preset is None and deep_thinking:
+            resolved_preset = ModelPreset.DEEP
+        # 深度/Pro 模式用 PLAN（含 run_code），快速模式用 FAST_PLAN（无 run_code）
+        plan_role = ModelRole.PLAN if resolved_preset in (ModelPreset.DEEP, ModelPreset.PRO) else ModelRole.FAST_PLAN
+        logger.info(f"[Agent] 执行模式: preset={resolved_preset.value}, plan_role={plan_role}")
 
         return self._run_react_loop(
             query, file_path, session_id,
             session_metadata, session_messages,
             progress_callback, started_at,
             plan_role=plan_role,
+            preset=resolved_preset,
         )
 
     # ─────────────────────────────────────────────────────────────────────────
@@ -1062,14 +1072,19 @@ class OpsMindAgent:
         progress_callback: Optional[Callable[[str, Dict[str, Any]], None]],
         started_at: float,
         plan_role: ModelRole = ModelRole.PLAN,
+        preset: ModelPreset = ModelPreset.FAST,
     ) -> Dict[str, Any]:
         """
         完整 ReAct 工具调用循环。处理复杂/混合/延续性请求。
 
-        plan_role: 控制外层编排 LLM 的模型角色
-          - ModelRole.PLAN      → deepseek-reasoner（深度模式，可用 run_code）
-          - ModelRole.FAST_PLAN → deepseek-chat（快速模式，无 run_code）
+        plan_role: 控制外层编排 LLM 的角色与可用工具
+        preset:   模型档位（FAST/DEEP/PRO），决定模型名 + thinking 参数
         """
+        # 存储当前 preset 供子方法使用
+        self._current_preset = preset
+        # 将 preset 传播到底层 data_engine（影响 INSIGHT 角色的 thinking 参数）
+        if hasattr(self._get_data_engine(), 'set_model_preset'):
+            self._get_data_engine().set_model_preset(preset.value)
         tool_calls_log: List[Dict] = []
         agent_trace: List[Dict[str, Any]] = []
         tools_used: List[str] = []
@@ -1124,14 +1139,19 @@ class OpsMindAgent:
 
             llm_messages = self._prepare_messages_for_llm(messages)
             _tools = self._select_tools(session_metadata, plan_role)
-            response = self._get_client().chat.completions.create(
-                model=get_model(plan_role),
-                messages=llm_messages,
-                tools=_tools,
-                tool_choice="auto",
-                max_tokens=8000,
-                timeout=min(get_timeout(plan_role), remaining_budget),
-            )
+            plan_cfg = get_role_config(plan_role, preset)
+            plan_extra = get_extra_body(plan_role, preset)
+            react_kwargs: Dict[str, Any] = {
+                "model": plan_cfg.model,
+                "messages": llm_messages,
+                "tools": _tools,
+                "tool_choice": "auto",
+                "max_tokens": 8000,
+                "timeout": min(plan_cfg.timeout, remaining_budget),
+            }
+            if plan_extra:
+                react_kwargs["extra_body"] = plan_extra
+            response = self._get_client().chat.completions.create(**react_kwargs)
 
             msg = response.choices[0].message
 
@@ -1175,6 +1195,10 @@ class OpsMindAgent:
             }
             if msg.content is not None:
                 assistant_message["content"] = msg.content
+            # V4 thinking 模式：保留 reasoning_content 以支持多轮推理
+            reasoning = getattr(msg, "reasoning_content", None)
+            if reasoning:
+                assistant_message["reasoning_content"] = reasoning
             messages.append(assistant_message)
 
             # ── 执行所有工具调用 ─────────────────────────────────────────────
@@ -1458,12 +1482,13 @@ class OpsMindAgent:
         })
 
         final_messages = self._prepare_messages_for_llm(messages)
+        _syn_cfg = get_role_config(ModelRole.SYNTHESIS, getattr(self, '_current_preset', ModelPreset.FAST))
         final_response = self._get_client().chat.completions.create(
-            model=get_model(ModelRole.SYNTHESIS),
+            model=_syn_cfg.model,
             messages=final_messages,
             temperature=0.2,
             max_tokens=2000,
-            timeout=min(get_timeout(ModelRole.SYNTHESIS), remaining_budget),
+            timeout=min(_syn_cfg.timeout, remaining_budget),
         )
         final_text = final_response.choices[0].message.content or ""
         self._emit_final_answer_events(
@@ -2174,8 +2199,9 @@ class OpsMindAgent:
         )
 
         try:
+            _syn2_cfg = get_role_config(ModelRole.SYNTHESIS, getattr(self, '_current_preset', ModelPreset.FAST))
             response = self._get_client().chat.completions.create(
-                model=get_model(ModelRole.SYNTHESIS),
+                model=_syn2_cfg.model,
                 messages=[
                     {
                         "role": "system",
@@ -2185,7 +2211,7 @@ class OpsMindAgent:
                 ],
                 temperature=0.2,
                 max_tokens=1600,
-                timeout=min(get_timeout(ModelRole.SYNTHESIS), remaining_budget),
+                timeout=min(_syn2_cfg.timeout, remaining_budget),
             )
             return response.choices[0].message.content or fallback_text
         except Exception:
@@ -3713,8 +3739,9 @@ tr:hover{{background:#eff6ff}}
                 kb_context=kb_context or {},
             )
             try:
+                _repair_cfg = get_role_config(ModelRole.STRUCT_JSON, getattr(self, '_current_preset', ModelPreset.FAST))
                 response = self._get_client().chat.completions.create(
-                    model=get_model(ModelRole.STRUCT_JSON),
+                    model=_repair_cfg.model,
                     messages=[
                         {
                             "role": "system",
@@ -3727,7 +3754,8 @@ tr:hover{{background:#eff6ff}}
                     ],
                     temperature=0.0,
                     max_tokens=800,
-                    timeout=get_timeout(ModelRole.STRUCT_JSON),
+                    timeout=_repair_cfg.timeout,
+                    response_format={"type": "json_object"},
                 )
                 raw = response.choices[0].message.content or ""
             except Exception as exc:  # noqa: BLE001

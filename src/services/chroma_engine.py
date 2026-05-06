@@ -127,12 +127,15 @@ class ChromaKBEngine:
         collection_name: str = "opsmind_kb",
         embedding_mode: str = "local",
         embedding_model: Optional[str] = None,
-        chat_model: str = "deepseek-chat",
+        chat_model: Optional[str] = None,
     ):
         import chromadb
 
         self.persist_path = persist_path or os.getenv("CHROMA_PERSIST_PATH", "./data/chroma_db")
         self.embedding_mode = embedding_mode
+        if chat_model is None:
+            from src.utils.model_config import ModelRole, get_role_config, ModelPreset
+            chat_model = get_role_config(ModelRole.SYNTHESIS, ModelPreset.FAST).model
         self.chat_model = chat_model
         self.collection_name = f"{collection_name}_{embedding_mode}"
 

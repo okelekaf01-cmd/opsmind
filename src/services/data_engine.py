@@ -24,7 +24,10 @@ import seaborn as sns
 from openai import OpenAI
 from dotenv import load_dotenv
 from src.utils.llm_timeouts import LLM_TIMEOUT_SECONDS, extract_json_text
-from src.utils.model_config import ModelRole, get_model, get_timeout
+from src.utils.model_config import (
+    ModelRole, ModelPreset,
+    get_model, get_timeout, get_preset, get_role_config, get_extra_body,
+)
 
 from .chart_recommender import ChartRecommender
 from .interactive_charts import InteractiveChartGenerator
@@ -137,32 +140,37 @@ class DataAnalysisEngine:
     - 错误处理和日志记录
     """
 
-    def __init__(self, 
+    def __init__(self,
                  save_charts: bool = True,
                  charts_path: str = "./data/exports/charts",
                  log_level: str = "INFO",
                  use_interactive: bool = True,
-                 use_smart_recommend: bool = True):
+                 use_smart_recommend: bool = True,
+                 model_preset: str = "fast"):
         """
         初始化数据分析引擎
-        
+
         Args:
             save_charts: 是否保存生成的图表
             charts_path: 图表保存路径
             log_level: 日志级别
             use_interactive: 兼容旧测试参数，当前始终启用交互式图表生成器
             use_smart_recommend: 兼容旧测试参数，当前始终启用智能推荐器
+            model_preset: 模型档位 "fast"|"deep"|"pro"
         """
         self.save_charts = save_charts
         self.charts_path = charts_path
         self.log_level = log_level
         self.use_interactive = use_interactive
         self.use_smart_recommend = use_smart_recommend
-        
+
+        # 模型档位
+        self._model_preset = model_preset
+
         # 配置日志
         logging.basicConfig(level=log_level)
         logger.setLevel(log_level)
-        
+
         # 初始化 DeepSeek LLM
         self.client = self._initialize_client()
 
@@ -185,6 +193,19 @@ class DataAnalysisEngine:
             Path(self.charts_path).mkdir(parents=True, exist_ok=True)
             logger.info(f"图表保存路径: {self.charts_path}")
     
+    def set_model_preset(self, preset_name: str) -> None:
+        """更新模型档位（由 Agent 在解析 preset 后调用）。"""
+        self._model_preset = preset_name
+
+    def _get_current_preset(self) -> ModelPreset:
+        """获取当前 ModelPreset，用于 INSIGHT 等 thinking 角色。"""
+        return get_preset(getattr(self, '_model_preset', None))
+
+    def _insight_call_params(self) -> tuple:
+        """返回 INSIGHT 角色的 (model, timeout, extra_body)。"""
+        cfg = get_role_config(ModelRole.INSIGHT, self._get_current_preset())
+        return cfg.model, cfg.timeout, get_extra_body(ModelRole.INSIGHT, self._get_current_preset())
+
     def _initialize_client(self) -> OpenAI:
         """初始化 DeepSeek OpenAI 兼容客户端"""
         try:
@@ -540,7 +561,8 @@ class DataAnalysisEngine:
                 ],
                 temperature=0.3,
                 timeout=get_timeout(ModelRole.STRUCT_JSON),
-                max_tokens=300
+                max_tokens=500,
+                response_format={"type": "json_object"},
             )
             
             result_text = response.choices[0].message.content or ""
@@ -779,6 +801,7 @@ class DataAnalysisEngine:
                 temperature=0.05,
                 timeout=get_timeout(ModelRole.STRUCT_JSON),
                 max_tokens=2000,
+                response_format={"type": "json_object"},
             )
             result_text = response.choices[0].message.content or ""
             raw_output = json.loads(extract_json_text(result_text))
@@ -1240,7 +1263,8 @@ class DataAnalysisEngine:
                 ],
                 temperature=0.3,
                 timeout=get_timeout(ModelRole.STRUCT_JSON),
-                max_tokens=500
+                max_tokens=500,
+                response_format={"type": "json_object"},
             )
             
             result_text = response.choices[0].message.content or ""
@@ -1375,6 +1399,7 @@ class DataAnalysisEngine:
                 temperature=0.05,
                 timeout=get_timeout(ModelRole.STRUCT_JSON),
                 max_tokens=2000,
+                response_format={"type": "json_object"},
             )
             result_text = response.choices[0].message.content or ""
             raw_output = json.loads(extract_json_text(result_text))
@@ -3276,9 +3301,10 @@ class DataAnalysisEngine:
 注意：数据已知，不要使用"较高""有所增加"等模糊表述；不要输出"图表自检"章节；不要在文中插入任何 [[chart_ref:...]] 或 [[table_ref:...]] 标记。
 """
 
-            response = self.client.chat.completions.create(
-                model=get_model(ModelRole.INSIGHT),
-                messages=[
+            ins_model, ins_timeout, ins_extra = self._insight_call_params()
+            ins_kwargs: Dict[str, Any] = {
+                "model": ins_model,
+                "messages": [
                     {
                         "role": "system",
                         "content": (
@@ -3288,10 +3314,13 @@ class DataAnalysisEngine:
                     },
                     {"role": "user", "content": analysis_prompt},
                 ],
-                temperature=0.7,
-                timeout=get_timeout(ModelRole.INSIGHT),
-                max_tokens=2000,
-            )
+                "temperature": 0.7,
+                "timeout": ins_timeout,
+                "max_tokens": 2000,
+            }
+            if ins_extra:
+                ins_kwargs["extra_body"] = ins_extra
+            response = self.client.chat.completions.create(**ins_kwargs)
 
             return response.choices[0].message.content
 
@@ -3654,7 +3683,8 @@ class DataAnalysisEngine:
                 ],
                 temperature=0.3,
                 timeout=get_timeout(ModelRole.STRUCT_JSON),
-                max_tokens=400,
+                max_tokens=600,
+                response_format={"type": "json_object"},
             )
             result = json.loads(extract_json_text(resp.choices[0].message.content or ""))
             chart_types  = result.get("chart_types", [])
@@ -4013,9 +4043,10 @@ class DataAnalysisEngine:
                     business_context,
                     heading="业务规则与口径上下文",
                 )
-                response = self.client.chat.completions.create(
-                    model=get_model(ModelRole.INSIGHT),
-                    messages=[
+                ins2_model, ins2_timeout, ins2_extra = self._insight_call_params()
+                ins2_kwargs: Dict[str, Any] = {
+                    "model": ins2_model,
+                    "messages": [
                         {"role": "system", "content": "你是一个专业的数据分析师，能够深入分析数据并提供有价值的见解。"},
                         {"role": "user", "content": (
                             f"{business_hint}"
@@ -4024,10 +4055,13 @@ class DataAnalysisEngine:
                             f"用户问题：{query}\n请提供详细的分析结果，包括关键发现和建议。"
                         )},
                     ],
-                    temperature=0.7,
-                    timeout=get_timeout(ModelRole.INSIGHT),
-                    max_tokens=2000,
-                )
+                    "temperature": 0.7,
+                    "timeout": ins2_timeout,
+                    "max_tokens": 2000,
+                }
+                if ins2_extra:
+                    ins2_kwargs["extra_body"] = ins2_extra
+                response = self.client.chat.completions.create(**ins2_kwargs)
                 result_text = response.choices[0].message.content
 
             chart_suggestions = self._generate_chart_suggestions(query, df, chart_files, tables)

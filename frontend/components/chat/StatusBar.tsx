@@ -33,7 +33,13 @@ function Dot({ color }: DotProps) {
   )
 }
 
-export function StatusBar() {
+const MODEL_LABELS: Record<string, string> = {
+  fast: 'DeepSeek V4 Flash',
+  deep: 'DeepSeek V4 Flash · 思考',
+  pro:  'DeepSeek V4 Pro · 思考',
+}
+
+export function StatusBar({ modelPreset }: { modelPreset?: string }) {
   const { state } = useAppContext()
   const activeUploadedFile =
     state.activeSessionId ? state.uploadedFiles[state.activeSessionId] ?? null : null
@@ -79,7 +85,7 @@ export function StatusBar() {
       borderBottom: '1px solid var(--layer-border)',
       flexShrink: 0,
     }}>
-      <StatusItem dot="var(--text-subtle)" label="模型" value="DeepSeek" />
+      <StatusItem dot="var(--text-subtle)" label="模型" value={MODEL_LABELS[modelPreset ?? 'fast'] ?? 'DeepSeek'} />
       <StatusItem
         dot={kbOk ? 'var(--success)' : 'var(--warning)'}
         label="知识库"

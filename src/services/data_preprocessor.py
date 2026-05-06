@@ -320,7 +320,21 @@ PREPROCESS_SYSTEM_PROMPT = """你是数据预处理专家。分析用户数据�
 - row_indices 必须从上下文中的 _row_idx 字段读取（0-based）
 - 列名类参数必须来自 all_columns 中的真实列名
 - 同一数据集可能同时存在多个问题，全部输出
-- 只输出符合 schema 的 JSON，不要附加解释"""
+
+─── JSON 输出格式 ───
+严格只输出如下结构的 JSON 对象，不要附加任何解释文字：
+{
+  "issues": [
+    {
+      "issue_type": "subtotal_rows",
+      "decision": "auto",
+      "confidence": 0.95,
+      "user_message": "检测到第7行是合计行",
+      "params": {"row_indices": [7]}
+    }
+  ]
+}
+如果没有发现任何问题，输出 {"issues": []}"""
 
 
 class DataPreprocessor:
@@ -471,7 +485,7 @@ class DataPreprocessor:
             default=str,
         )
         request_kwargs = {
-            "model": "deepseek-chat",
+            "model": get_model(ModelRole.STRUCT_JSON),
             "messages": [
                 {"role": "system", "content": PREPROCESS_SYSTEM_PROMPT},
                 {"role": "user", "content": user_content},
@@ -482,27 +496,29 @@ class DataPreprocessor:
         }
 
         content = ""
-        try:
-            response = self.client.chat.completions.create(
-                **request_kwargs,
-                response_format={
-                    "type": "json_schema",
-                    "json_schema": {
-                        "name": "preprocess_diagnosis",
-                        "strict": True,
-                        "schema": PREPROCESS_RESPONSE_SCHEMA,
-                    },
-                },
-            )
-            content = response.choices[0].message.content or ""
-        except Exception as exc:
-            logger.warning("[preprocess] 结构化输出调用失败，回退纯 JSON 解析: %s", exc)
+        max_retries = 2
+        for attempt in range(1 + max_retries):
             try:
-                response = self.client.chat.completions.create(**request_kwargs)
+                response = self.client.chat.completions.create(
+                    **request_kwargs,
+                    response_format={"type": "json_object"},
+                )
                 content = response.choices[0].message.content or ""
-            except Exception as inner_exc:
-                logger.warning("[preprocess] 预处理 LLM 调用失败: %s", inner_exc)
-                return None
+                if content.strip():
+                    break
+                if attempt < max_retries:
+                    logger.warning("[preprocess] JSON mode 返回空 content，重试 %d/%d", attempt + 1, max_retries)
+            except Exception as exc:
+                if attempt < max_retries:
+                    logger.warning("[preprocess] json_object 调用失败，重试 %d/%d: %s", attempt + 1, max_retries, exc)
+                else:
+                    logger.warning("[preprocess] json_object 调用失败，回退纯 JSON 解析: %s", exc)
+                    try:
+                        response = self.client.chat.completions.create(**request_kwargs)
+                        content = response.choices[0].message.content or ""
+                    except Exception as inner_exc:
+                        logger.warning("[preprocess] 预处理 LLM 调用失败: %s", inner_exc)
+                        return None
 
         parsed = self._extract_json_payload(content)
         if not isinstance(parsed, dict):
@@ -1168,6 +1184,7 @@ class DataPreprocessor:
                 temperature=0.2,
                 timeout=get_timeout(ModelRole.STRUCT_JSON),
                 max_tokens=800,
+                response_format={"type": "json_object"},
             )
             raw = extract_json_text(response.choices[0].message.content.strip())
             # 提取第一个 JSON 数组
@@ -1508,6 +1525,7 @@ class DataPreprocessor:
                     temperature=0.1,
                     timeout=get_timeout(ModelRole.STRUCT_JSON),
                     max_tokens=700,
+                    response_format={"type": "json_object"},
                 )
                 raw = extract_json_text((response.choices[0].message.content or "").strip())
                 match = re.search(r"\[.*\]", raw, re.DOTALL)
@@ -1620,7 +1638,8 @@ class DataPreprocessor:
                 ],
                 temperature=0.1,
                 timeout=get_timeout(ModelRole.STRUCT_JSON),
-                max_tokens=320,
+                max_tokens=500,
+                response_format={"type": "json_object"},
             )
             raw = extract_json_text((response.choices[0].message.content or "").strip())
             match = re.search(r"\{.*\}", raw, re.DOTALL)

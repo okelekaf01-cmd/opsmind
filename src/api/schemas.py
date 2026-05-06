@@ -395,7 +395,8 @@ class TableItem(BaseModel):
 class ChatRequest(BaseModel):
     session_id: str
     query: str
-    deep_thinking: bool = False
+    deep_thinking: bool = False  # Deprecated: 使用 model_preset 替代
+    model_preset: Optional[str] = None  # "fast" | "deep" | "pro"
 
 
 # ── 文件清除 ────────────────────────────────────────────────────────────────

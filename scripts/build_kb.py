@@ -163,18 +163,33 @@ def _make_deepseek_callable():
     last_sample: dict = {"prompt": None, "response": None}
 
     def call(prompt: str) -> str:
-        try:
-            resp = client.chat.completions.create(
-                model=model,
-                messages=[{"role": "user", "content": prompt}],
-                temperature=0.1,
-                response_format={"type": "json_object"},
-                timeout=60,
-            )
-            content = resp.choices[0].message.content or ""
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[build_kb] DeepSeek 调用失败: %s", exc)
-            raise
+        # DeepSeek json_object 模式要求 prompt 必须包含 "json" 一词
+        messages = [
+            {"role": "system", "content": "你只输出 JSON 对象，不输出其他内容。严格按照用户要求的 JSON 格式输出。"},
+            {"role": "user", "content": prompt},
+        ]
+        content = ""
+        max_retries = 2
+        for attempt in range(1 + max_retries):
+            try:
+                resp = client.chat.completions.create(
+                    model=model,
+                    messages=messages,
+                    temperature=0.1,
+                    response_format={"type": "json_object"},
+                    timeout=60,
+                )
+                content = resp.choices[0].message.content or ""
+                if content.strip():
+                    break
+                if attempt < max_retries:
+                    logger.warning("[build_kb] JSON mode 返回空 content，重试 %d/%d", attempt + 1, max_retries)
+            except Exception as exc:  # noqa: BLE001
+                if attempt < max_retries:
+                    logger.warning("[build_kb] DeepSeek 调用重试 %d/%d: %s", attempt + 1, max_retries, exc)
+                else:
+                    logger.warning("[build_kb] DeepSeek 调用最终失败: %s", exc)
+                    raise
         last_sample["prompt"] = prompt
         last_sample["response"] = content
         return content

@@ -2623,7 +2623,9 @@ class OpsMindCore:
         session_id: str = None,
         status_callback=None,
         user_id: Optional[str] = None,
-        deep_thinking: bool = False,
+        # model_preset: "fast"(默认) | "deep" | "pro"
+        # deep_thinking=True 会被上游 chat.py 映射为 "deep"
+        model_preset: str = "fast",
     ) -> Dict[str, Any]:
         """
         处理用户查询的主流程。
@@ -2842,8 +2844,8 @@ class OpsMindCore:
                     run_kwargs["session_id"] = session_id
                 if "session_metadata" in signature.parameters:
                     run_kwargs["session_metadata"] = session_metadata
-                if "deep_thinking" in signature.parameters:
-                    run_kwargs["deep_thinking"] = deep_thinking
+                if "model_preset" in signature.parameters:
+                    run_kwargs["model_preset"] = model_preset
                 result = agent.run(**run_kwargs)
 
             # 补充会话/时间信息

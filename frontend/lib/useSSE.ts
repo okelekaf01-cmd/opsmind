@@ -72,7 +72,7 @@ export function useSSE() {
     query:        string,
     opts:         UseSSEOptions,
     signal:       AbortSignal,
-    deepThinking: boolean = false,
+    modelPreset:  string = 'fast',
   ): void => {
     // Liveness timer: reset on every frame, fire if silent for 45s
     let livenessTimer: ReturnType<typeof setTimeout> | null = null
@@ -108,7 +108,7 @@ export function useSSE() {
         'Content-Type': 'application/json',
         ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
       },
-      body: JSON.stringify({ session_id: sessionId, query, deep_thinking: deepThinking }),
+      body: JSON.stringify({ session_id: sessionId, query, model_preset: modelPreset }),
       signal: abortController.signal,
 
       async onopen(res) {

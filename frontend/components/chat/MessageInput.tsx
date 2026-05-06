@@ -5,12 +5,20 @@ import { clearFile, uploadFile } from '@/lib/api'
 import { useAppContext } from '@/lib/context'
 import { ArrowUp, ChevronDown, Database, FileClock, FileSpreadsheet, Plus, Square, Upload, X } from 'lucide-react'
 
+type ModelPreset = 'fast' | 'deep' | 'pro'
+
+const PRESET_OPTIONS: { value: ModelPreset; label: string; sub: string }[] = [
+  { value: 'fast', label: '快速模式', sub: '标准分析，10–30 秒' },
+  { value: 'deep', label: '深度思考', sub: 'Agent 自主推理，60–120 秒' },
+  { value: 'pro',  label: 'Pro 模式',  sub: '旗舰模型，最强推理' },
+]
+
 interface MessageInputProps {
   isStreaming:          boolean
   disabled:             boolean
   disabledReason?:      string
-  deepThinking:         boolean
-  onDeepThinkingChange: (val: boolean) => void
+  modelPreset:          ModelPreset
+  onModelPresetChange:  (val: ModelPreset) => void
   onSend:               (query: string) => void
   onStop:               () => void
   onOpenKnowledgeBase?: () => void
@@ -20,8 +28,8 @@ export function MessageInput({
   isStreaming,
   disabled,
   disabledReason,
-  deepThinking,
-  onDeepThinkingChange,
+  modelPreset,
+  onModelPresetChange,
   onSend,
   onStop,
   onOpenKnowledgeBase,
@@ -487,20 +495,20 @@ export function MessageInput({
                   <button
                     onClick={() => !isStreaming && setModeMenuOpen(prev => !prev)}
                     disabled={isStreaming}
-                    title={deepThinking ? '当前：深度分析模式' : '当前：快速模式'}
+                    title={`当前：${PRESET_OPTIONS.find(o => o.value === modelPreset)?.label ?? '快速模式'}`}
                     style={{
                       display:      'flex',
                       alignItems:   'center',
                       gap:          '4px',
                       padding:      '6px 12px',
                       borderRadius: '999px',
-                      border:       deepThinking
+                      border:       modelPreset !== 'fast'
                         ? '1px solid color-mix(in srgb, var(--brand) 40%, transparent)'
                         : '1px solid var(--layer-border)',
-                      background:   deepThinking
+                      background:   modelPreset !== 'fast'
                         ? 'color-mix(in srgb, var(--brand) 8%, transparent)'
                         : 'transparent',
-                      color:        deepThinking ? 'var(--brand)' : 'var(--text)',
+                      color:        modelPreset !== 'fast' ? 'var(--brand)' : 'var(--text)',
                       cursor:       isStreaming ? 'default' : 'pointer',
                       opacity:      isStreaming ? 0.4 : 1,
                       fontSize:     '14px',
@@ -510,7 +518,7 @@ export function MessageInput({
                       transition:   'background 0.15s ease, border-color 0.15s ease, color 0.15s ease',
                     }}
                   >
-                    <span>{deepThinking ? '深度' : '快速'}</span>
+                    <span>{PRESET_OPTIONS.find(o => o.value === modelPreset)?.label ?? '快速模式'}</span>
                     <ChevronDown size={13} strokeWidth={2} style={{
                       transform:  modeMenuOpen ? 'rotate(180deg)' : 'rotate(0deg)',
                       transition: 'transform 0.15s ease',
@@ -531,15 +539,12 @@ export function MessageInput({
                       padding:        '6px',
                       zIndex:         30,
                     }}>
-                      {([
-                        { value: false, label: '快速模式', sub: '标准分析，30–60 秒' },
-                        { value: true,  label: '深度分析', sub: 'Agent 自主决策，60–120 秒' },
-                      ] as const).map(opt => {
-                        const active = deepThinking === opt.value
+                      {PRESET_OPTIONS.map(opt => {
+                        const active = modelPreset === opt.value
                         return (
                           <button
-                            key={String(opt.value)}
-                            onClick={() => { onDeepThinkingChange(opt.value); setModeMenuOpen(false) }}
+                            key={opt.value}
+                            onClick={() => { onModelPresetChange(opt.value); setModeMenuOpen(false) }}
                             style={{
                               width:          '100%',
                               display:        'flex',

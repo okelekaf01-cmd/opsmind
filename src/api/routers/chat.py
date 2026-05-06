@@ -103,6 +103,8 @@ async def stream_chat(
 
     async def run_query():
         try:
+            # 解析模型预设：model_preset 优先，否则 deep_thinking 映射
+            resolved_preset = body.model_preset or ("deep" if body.deep_thinking else "fast")
             result = await asyncio.wait_for(
                 asyncio.to_thread(
                     core.process_query,
@@ -110,7 +112,7 @@ async def stream_chat(
                     session_id,
                     status_callback,
                     current_user["id"],
-                    body.deep_thinking,
+                    resolved_preset,
                 ),
                 timeout=API_REQUEST_TIMEOUT_SECONDS,
             )

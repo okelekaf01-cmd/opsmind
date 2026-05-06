@@ -296,8 +296,10 @@ def _llm_fallback_judge(
             model = get_model(ModelRole.ROUTE)
             timeout = get_timeout(ModelRole.ROUTE)
         except Exception:  # noqa: BLE001
-            model = "deepseek-chat"
-            timeout = 30
+            from src.utils.model_config import ModelRole, get_role_config, ModelPreset
+            _fallback_cfg = get_role_config(ModelRole.ROUTE, ModelPreset.FAST)
+            model = _fallback_cfg.model
+            timeout = _fallback_cfg.timeout
         resp = client.chat.completions.create(
             model=model,
             messages=[
@@ -305,8 +307,9 @@ def _llm_fallback_judge(
                 {"role": "user", "content": prompt},
             ],
             temperature=0,
-            max_tokens=200,
+            max_tokens=400,
             timeout=timeout,
+            response_format={"type": "json_object"},
         )
         raw = resp.choices[0].message.content or ""
         m = re.search(r"\{[\s\S]*\}", raw)

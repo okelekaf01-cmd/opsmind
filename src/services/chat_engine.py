@@ -19,8 +19,9 @@ load_dotenv()
 class ChatAssistantEngine:
     """面向纯对话场景的轻量助手，不调用工具。"""
 
-    def __init__(self, model: str = "deepseek-chat"):
-        self.model = model
+    def __init__(self, model: str = None):
+        from src.utils.model_config import ModelRole, get_role_config, ModelPreset
+        self.model = model or get_role_config(ModelRole.SYNTHESIS, ModelPreset.FAST).model
         self.client: Optional[OpenAI] = None
 
     def _get_client(self) -> OpenAI:

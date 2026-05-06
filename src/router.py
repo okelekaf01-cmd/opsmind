@@ -408,8 +408,9 @@ def classify_query(user_query: str) -> IntentResult:
                 {"role": "user", "content": user_query},
             ],
             temperature=0.1,
-            max_tokens=60,
+            max_tokens=200,
             timeout=get_timeout(ModelRole.ROUTE),
+            response_format={"type": "json_object"},
         )
 
         raw = response.choices[0].message.content.strip()

@@ -112,7 +112,7 @@ export default function ChatPage() {
   const [streaming,     setStreaming]     = useState<SessionStreamingState | null>(null)
   const [currentQuery,  setCurrentQuery]  = useState('')
   const [activePanel,   setActivePanel]   = useState<WorkspacePanel>(null)
-  const [deepThinking,  setDeepThinking]  = useState(false)
+  const [modelPreset,  setModelPreset]  = useState<'fast' | 'deep' | 'pro'>('fast')
   const abortRef = useRef<AbortController | null>(null)
   // F8: attach_space URL 参数自动挂载
   const [attachToast, setAttachToast] = useState<string | null>(null)
@@ -328,10 +328,10 @@ export default function ChatPage() {
         },
       },
       ac.signal,
-      deepThinking,
+      modelPreset,
     )
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.activeSessionId, deepThinking, dispatch, send])
+  }, [state.activeSessionId, modelPreset, dispatch, send])
 
   // ── 流式完成 → 写入 context ──────────────────────────────────
   const finalize = useCallback((sid: string) => {
@@ -457,7 +457,7 @@ export default function ChatPage() {
       flexDirection: 'column',
       overflow:      'hidden',
     }}>
-      <StatusBar />
+      <StatusBar modelPreset={modelPreset} />
       <WorkspaceToolbar
         activePanel={activePanel}
         onToggle={handleTogglePanel}
@@ -470,8 +470,8 @@ export default function ChatPage() {
         isStreaming={isStreamingForActiveSession}
         disabled={inputDisabled}
         disabledReason={inputDisabledReason}
-        deepThinking={deepThinking}
-        onDeepThinkingChange={setDeepThinking}
+        modelPreset={modelPreset}
+        onModelPresetChange={setModelPreset}
         onSend={handleSend}
         onStop={handleStop}
         onOpenKnowledgeBase={handleOpenKnowledgeBase}

@@ -1392,7 +1392,8 @@ class ChartRecommender:
                 ],
                 temperature=0.3,
                 timeout=get_timeout(ModelRole.STRUCT_JSON),
-                max_tokens=500
+                max_tokens=800,
+                response_format={"type": "json_object"},
             )
             
             import json
@@ -1888,7 +1889,8 @@ class ChartRecommender:
                 ],
                 temperature=0.3,
                 timeout=get_timeout(ModelRole.STRUCT_JSON),
-                max_tokens=200
+                max_tokens=500,
+                response_format={"type": "json_object"},
             )
             
             import json
