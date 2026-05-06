@@ -1409,25 +1409,25 @@ class DataAnalysisEngine:
         raw_output: Dict[str, Any] = {}
         try:
             result_text = ""
-        for _retry in range(3):
-            response = self.client.chat.completions.create(
-                model=get_model(ModelRole.STRUCT_JSON),
-                messages=[
-                    {"role": "system",
-                     "content": "你是数据分析配置专家，根据数据详情和字段规范输出精确的列映射 JSON，不输出其他内容。"},
-                    {"role": "user", "content": prompt}
-                ],
-                temperature=0.05,
-                timeout=get_timeout(ModelRole.STRUCT_JSON),
-                max_tokens=2000,
-                response_format={"type": "json_object"},
-            )
-            result_text = response.choices[0].message.content or ""
-            if result_text.strip():
-                break
-            logger.warning("[table_config] JSON mode 返回空 content，重试 %d/2", _retry + 1)
-        raw_output = json.loads(extract_json_text(result_text))
-        logger.info(f"[table_config] LLM 返回 keys: {list(raw_output.keys())}")
+            for _retry in range(3):
+                response = self.client.chat.completions.create(
+                    model=get_model(ModelRole.STRUCT_JSON),
+                    messages=[
+                        {"role": "system",
+                         "content": "你是数据分析配置专家，根据数据详情和字段规范输出精确的列映射 JSON，不输出其他内容。"},
+                        {"role": "user", "content": prompt}
+                    ],
+                    temperature=0.05,
+                    timeout=get_timeout(ModelRole.STRUCT_JSON),
+                    max_tokens=2000,
+                    response_format={"type": "json_object"},
+                )
+                result_text = response.choices[0].message.content or ""
+                if result_text.strip():
+                    break
+                logger.warning("[table_config] JSON mode 返回空 content，重试 %d/2", _retry + 1)
+            raw_output = json.loads(extract_json_text(result_text))
+            logger.info(f"[table_config] LLM 返回 keys: {list(raw_output.keys())}")
         except Exception as e:
             logger.warning(f"[table_config] LLM 调用/解析失败: {e}，全部表格设为 skip")
             raw_output = {tt: {"status": "skip", "reason": f"LLM 配置生成失败: {e}"}
