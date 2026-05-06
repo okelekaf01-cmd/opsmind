@@ -6,7 +6,7 @@ import { flushSync } from 'react-dom'
 import { useAppContext }                  from '@/lib/context'
 import { extractResponseBlocks }          from '@/lib/responseBlocks'
 import { useSSE }                         from '@/lib/useSSE'
-import { attachDataSpaceToSession, createSession } from '@/lib/api'
+import { attachDataSpaceToSession, createSession, stopChat } from '@/lib/api'
 import type { AgentTraceEntry, ChartItem, DBQueryExport, PreprocessingIssues, TableItem, ToolCall } from '@/types'
 import { ChatPanel }                      from '@/components/chat/ChatPanel'
 import { MessageInput }                   from '@/components/chat/MessageInput'
@@ -400,7 +400,14 @@ export default function ChatPage() {
   }, [dispatch])
 
   // ── 停止生成 ─────────────────────────────────────────────────
+  // 三步走：(1) 通知后端释放 session 锁 + 设置 cancel flag
+  //       (2) abort 本地 SSE 连接
+  //       (3) UI 立即恢复可输入状态
+  // 后端 ReAct 循环会在下一轮检查时退出（最多 1-3 秒），但锁已立即释放，
+  // 用户可马上发新问题，不必等老 task 真正结束。
   const handleStop = useCallback(() => {
+    const sid = streamingSessionRef.current
+    if (sid) stopChat(sid)  // fire-and-forget：不 await，避免阻塞 UI
     abortRef.current?.abort()
     abortRef.current = null
     commitStreaming(prev => prev ? {

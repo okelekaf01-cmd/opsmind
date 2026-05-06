@@ -770,7 +770,8 @@ class OpsMindAgent:
             session_messages: Optional[List[Dict]] = None,
             progress_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None,
             deep_thinking: bool = False,
-            model_preset: Optional[str] = None) -> Dict[str, Any]:
+            model_preset: Optional[str] = None,
+            cancel_event: Optional[Any] = None) -> Dict[str, Any]:
         """
         入口分发器：根据请求类型选择最优执行路径。
 
@@ -789,6 +790,8 @@ class OpsMindAgent:
         self._last_plan_chart_config_file = None
         self._last_plan_table_config_file = None
         self._last_plan_chart_column_mappings = None
+        # cancel_event：本轮请求的取消信号（来自 chat.py /chat/stop endpoint）
+        self._cancel_event = cancel_event
         self._last_plan_table_column_mappings = None
         self._current_session_id = session_id
         self._current_session_metadata = session_metadata or {}
@@ -1124,10 +1127,22 @@ class OpsMindAgent:
 
         # ── ReAct 循环 ───────────────────────────────────────────────────────
         # max_iterations 按 preset 分级（FAST=10 / DEEP=20 / PRO=40）
-        # 双重护栏：单轮 LLM 超时 + 总时限 + 重复指纹拦截，不会失控
+        # 三重护栏：单轮 LLM 超时 + 总时限 + 重复指纹拦截 + cancel 信号
         preset_max_iter = get_max_iterations(preset.value)
         preset_total_timeout = get_agent_timeout(preset.value)
+        cancel_event = getattr(self, "_cancel_event", None)
         for iteration in range(preset_max_iter):
+            # 取消检查：用户点了"停止"按钮 → chat.py set 了 cancel_event
+            if cancel_event is not None and cancel_event.is_set():
+                logger.info(f"[Agent] 收到 cancel 信号，提前终止 ReAct 循环（已完成 {iteration} 轮）")
+                self._record_trace(
+                    agent_trace,
+                    progress_callback,
+                    "用户取消，整理已有结果。",
+                    phase="cancel",
+                    level="info",
+                )
+                break
             remaining_budget = self._remaining_agent_budget(started_at, preset)
             if remaining_budget <= 0:
                 logger.warning(f"[Agent] 达到总时限 {preset_total_timeout}s（preset={preset.value}），停止继续迭代")

@@ -2626,6 +2626,7 @@ class OpsMindCore:
         # model_preset: "fast"(默认) | "deep" | "pro"
         # deep_thinking=True 会被上游 chat.py 映射为 "deep"
         model_preset: str = "fast",
+        cancel_event: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """
         处理用户查询的主流程。
@@ -2846,6 +2847,8 @@ class OpsMindCore:
                     run_kwargs["session_metadata"] = session_metadata
                 if "model_preset" in signature.parameters:
                     run_kwargs["model_preset"] = model_preset
+                if "cancel_event" in signature.parameters:
+                    run_kwargs["cancel_event"] = cancel_event
                 result = agent.run(**run_kwargs)
 
             # 补充会话/时间信息

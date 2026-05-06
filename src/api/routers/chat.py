@@ -46,6 +46,34 @@ _ACTIVE_CHAT_SESSION_LOCK = threading.Lock()
 _ACTIVE_CHAT_SESSIONS: dict[str, float] = {}   # session_id → start timestamp
 _SESSION_TIMEOUT = 300  # 5 分钟后自动释放孤立 session
 
+# session-level cancel 注册表：session_id → threading.Event（agent ReAct 循环检查）
+_CANCEL_EVENTS: dict[str, threading.Event] = {}
+_CANCEL_LOCK = threading.Lock()
+
+
+def _register_cancel_event(session_id: str) -> threading.Event:
+    """为 session 注册一个 cancel event，已存在则覆盖（旧的清掉）。"""
+    ev = threading.Event()
+    with _CANCEL_LOCK:
+        _CANCEL_EVENTS[session_id] = ev
+    return ev
+
+
+def _pop_cancel_event(session_id: str) -> None:
+    """work 协程结束时清理 cancel event 注册表项。"""
+    with _CANCEL_LOCK:
+        _CANCEL_EVENTS.pop(session_id, None)
+
+
+def _signal_cancel(session_id: str) -> bool:
+    """外部（stop endpoint）触发取消。返回 True 表示找到了事件并设置成功。"""
+    with _CANCEL_LOCK:
+        ev = _CANCEL_EVENTS.get(session_id)
+    if ev is None:
+        return False
+    ev.set()
+    return True
+
 # Plotly HTML 包装模板（用字符串拼接避免 .format() 解析 JSON 里的花括号）
 _PLOTLY_PRE = """\
 <!DOCTYPE html>
@@ -91,6 +119,9 @@ async def stream_chat(
             )
         _ACTIVE_CHAT_SESSIONS[session_id] = time.time()
 
+    # 注册 cancel event（每个新请求覆盖旧的）
+    cancel_event = _register_cancel_event(session_id)
+
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue()
 
@@ -113,6 +144,7 @@ async def stream_chat(
                     status_callback,
                     current_user["id"],
                     resolved_preset,
+                    cancel_event,
                 ),
                 timeout=API_REQUEST_TIMEOUT_SECONDS,
             )
@@ -138,6 +170,7 @@ async def stream_chat(
         finally:
             with _ACTIVE_CHAT_SESSION_LOCK:
                 _ACTIVE_CHAT_SESSIONS.pop(session_id, None)
+            _pop_cancel_event(session_id)
             loop.call_soon_threadsafe(queue.put_nowait, None)
 
     asyncio.create_task(run_query())
@@ -248,6 +281,30 @@ async def stream_chat(
             "Connection": "keep-alive",
         },
     )
+
+
+@router.post("/chat/stop")
+async def stop_chat(
+    request: Request,
+    current_user=Depends(get_current_user),
+):
+    """触发指定 session 的取消信号，让 ReAct 循环在下一轮检查时退出。
+
+    返回不阻塞：set 完 event 立即返回。
+    锁释放和 cancel 真正生效在 work 协程的 finally 中（约 1-3 秒后）。
+    """
+    body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
+    session_id = (body.get("session_id") or "").strip()
+    if not session_id:
+        return JSONResponse(status_code=400, content={"detail": "session_id 不能为空"})
+
+    found = _signal_cancel(session_id)
+
+    # 立即把锁释放掉，让用户能马上发新请求（旧 task 检测到 cancel 后会自然退出）
+    with _ACTIVE_CHAT_SESSION_LOCK:
+        _ACTIVE_CHAT_SESSIONS.pop(session_id, None)
+
+    return JSONResponse(content={"ok": True, "cancel_signaled": found})
 
 
 def _sse(event: str, data: dict) -> str:

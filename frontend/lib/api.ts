@@ -347,6 +347,29 @@ export async function getStatus(sessionId?: string | null): Promise<SystemStatus
   return request(`/api/status${query}`)
 }
 
+// 通知后端取消正在跑的 ReAct 循环（立即释放 session 锁，agent 在下一轮检查时退出）。
+// 不阻塞：fire-and-forget 风格，2 秒超时即视为成功（后端立即返回设置 cancel flag）。
+export async function stopChat(sessionId: string): Promise<void> {
+  if (!sessionId) return
+  try {
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), 2000)
+    await fetch(resolveApiUrl('/api/chat/stop'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
+      },
+      body: JSON.stringify({ session_id: sessionId }),
+      signal: ctrl.signal,
+      credentials: 'include',
+    }).finally(() => clearTimeout(timer))
+  } catch {
+    // 静默：即使 stop 端点失败，前端 abort SSE 后用户也能继续操作
+    // 后端会在 cancel_event 超时（5 分钟 _SESSION_TIMEOUT）后自动释放锁
+  }
+}
+
 // ── 文件上传 ──────────────────────────────────────────────────
 
 const CHUNK_SIZE = 10 * 1024 * 1024  // 10 MB per chunk
