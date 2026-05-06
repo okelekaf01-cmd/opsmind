@@ -1486,11 +1486,19 @@ class OpsMindAgent:
         """
         分发工具调用，返回 JSON 字符串
 
-        file_path 是会话级默认文件，工具参数中的 file_path 优先
+        file_path 是会话级默认文件。
+        优先级：db_exported_fp（本轮SQL导出，服务端权威）> args["file_path"]（LLM提供）> file_path（会话默认）
         """
         # DB 模式下 db_execute_sql 会挂载 parquet 为会话文件，
         # 后续 plan/execute/run_code 在同一轮 ReAct 内也需能读到该 fallback
         db_exported_fp = getattr(self, "_session_attached_db_file", None)
+
+        # ── 工具状态 vs 对话上下文严格隔离 ──────────────────────────────────
+        # db_exported_fp 是本轮 db_execute_sql 的权威数据源（服务端状态）。
+        # LLM 生成的 args["file_path"] 来自对 chat history 的推断，可能携带
+        # 上一轮的过期路径。DB 模式下，服务端状态必须优先，不允许被 LLM 覆盖。
+        if db_exported_fp:
+            args = {**args, "file_path": db_exported_fp}
 
         try:
             if name == "query_knowledge_base":
