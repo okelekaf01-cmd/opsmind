@@ -83,6 +83,9 @@ export default function KnowledgeGraph({ spaceId, height = 520 }: Props) {
               edgeLength: [120, 280],
               gravity: 0.08,
             },
+            // ECharts graph type 要求 series 里声明 categories，
+            // 否则 nodes.category 索引无法解析 → 整图不渲染
+            categories: data.categories ?? [],
             data: data.nodes.map(n => ({
               ...n,
               itemStyle: { color: CATEGORY_COLORS[n.category % CATEGORY_COLORS.length] },
