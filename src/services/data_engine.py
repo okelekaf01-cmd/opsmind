@@ -3951,6 +3951,18 @@ class DataAnalysisEngine:
             table_types        = table_plan.get("table_types", [])
             table_col_mappings = table_plan.get("column_mappings", {})
             table_config_file  = table_plan.get("config_file")
+
+            # 兼容 LLM/Agent 自拼装时把每张图的列配置放到顶层（而非 column_mappings 下）
+            # 例如：chart_plan = {"chart_types": ["bar"], "bar": {"x_col":..., "y_col":...}}
+            # 自动迁移到 column_mappings.bar，让下游验证/渲染统一走标准路径。
+            for ct in chart_types:
+                if ct in chart_plan and ct not in column_mappings and isinstance(chart_plan[ct], dict):
+                    column_mappings = dict(column_mappings)
+                    column_mappings[ct] = chart_plan[ct]
+            for tt in table_types:
+                if tt in table_plan and tt not in table_col_mappings and isinstance(table_plan[tt], dict):
+                    table_col_mappings = dict(table_col_mappings)
+                    table_col_mappings[tt] = table_plan[tt]
             expected_fingerprint = (
                 chart_plan.get("preprocess_fingerprint")
                 or table_plan.get("preprocess_fingerprint")
