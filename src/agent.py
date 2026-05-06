@@ -506,10 +506,13 @@ class OpsMindAgent:
         self._last_sandbox_shadow_result: Optional[Dict[str, Any]] = None
         # 数据仓库模式：最近一次 db_execute_sql 的导出元数据（供前端显示预览/下载）
         self._last_db_query_export: Optional[Dict[str, Any]] = None
-        # 工具状态：最近一次 plan_analysis 生成的 config_file 路径
-        # 由后端权威保存，execute_analysis 调用时强制注入，不依赖 LLM 透传
+        # 工具状态：最近一次 plan_analysis 生成的 config_file 与 column_mappings
+        # 均为后端 LLM 精心生成的配置（含字段验证、title 等），不允许 ReAct LLM
+        # 在 execute_analysis 调用时擅自修改。execute 阶段由 agent 强制注入回去。
         self._last_plan_chart_config_file: Optional[str] = None
         self._last_plan_table_config_file: Optional[str] = None
+        self._last_plan_chart_column_mappings: Optional[Dict[str, Any]] = None
+        self._last_plan_table_column_mappings: Optional[Dict[str, Any]] = None
 
         logger.info("OpsMindAgent 初始化完成")
 
@@ -774,6 +777,8 @@ class OpsMindAgent:
         self._session_attached_db_file: Optional[str] = None
         self._last_plan_chart_config_file = None
         self._last_plan_table_config_file = None
+        self._last_plan_chart_column_mappings = None
+        self._last_plan_table_column_mappings = None
         self._current_session_id = session_id
         self._current_session_metadata = session_metadata or {}
         started_at = monotonic()
@@ -2428,16 +2433,21 @@ class OpsMindAgent:
                 ensure_ascii=False,
             )
 
-        # ── 工具状态隔离：config_file 由后端权威保存，不暴露给 LLM ──────────
-        # 历史 bug：把 config_file 塞进 chart_plan/table_plan 让 LLM 透传，
-        # 但 LLM 不稳定地保留该字段，导致下游 build_table_items 失去 type_lookup,
-        # table_item.ref 退化为中文标题，与 response_blocks.table_ref.ref 对不上。
+        # ── 工具状态隔离：config_file 与 column_mappings 由后端权威保存 ──
+        # 历史 bug 1：把 config_file 塞进 plan 让 LLM 透传，LLM 会丢字段。
+        # 历史 bug 2：column_mappings.title 被 LLM 在 execute 阶段改写，
+        #             导致 xlsx 文件名后缀与 config_file 里的 title 对不上，
+        #             type_lookup 失败 → table_item.ref 退化为中文。
+        # 修复：两个字段都从 plan 里 pop 到 instance，execute 阶段后端注入。
         chart_plan_full = dict(result.get("chart_plan", {}) or {})
         table_plan_full = dict(result.get("table_plan", {}) or {})
         self._last_plan_chart_config_file = chart_plan_full.pop("config_file", None)
         self._last_plan_table_config_file = table_plan_full.pop("config_file", None)
+        self._last_plan_chart_column_mappings = chart_plan_full.pop("column_mappings", None)
+        self._last_plan_table_column_mappings = table_plan_full.pop("column_mappings", None)
 
-        # 返回给 LLM 的 plan 不含 config_file（LLM 看不到也不会丢）
+        # 返回给 LLM 的 plan 只含元数据（chart_types/table_types/binned_columns/fingerprint），
+        # column_mappings 与 config_file 不暴露 —— LLM 看不到也改不了
         payload = {
             "success": True,
             "data_shape": result.get("data_shape", ""),
@@ -2445,7 +2455,7 @@ class OpsMindAgent:
             "ok_charts": result.get("ok_charts", []),
             "skip_charts": result.get("skip_charts", {}),
             "ok_tables": result.get("ok_tables", []),
-            # plan 字段（去除 config_file 后透传，execute_analysis 阶段后端注入）
+            # plan 仅保留元数据；详细 mappings 与 config_file 由后端注入
             "chart_plan": chart_plan_full,
             "table_plan": table_plan_full,
         }
@@ -2479,15 +2489,19 @@ class OpsMindAgent:
                 ensure_ascii=False,
             )
 
-        # ── 工具状态注入：用后端保存的 config_file 覆盖（LLM 可能丢弃了字段）
-        # 与 plan_analysis 配合：plan 阶段 pop 出来存到 instance，execute 阶段注入回去。
-        # config_file 是后端生成的 artifact 路径，必须由后端控制，不依赖 LLM 透传。
+        # ── 工具状态注入：config_file 与 column_mappings 强制覆盖 LLM 透传 ──
+        # 与 plan_analysis 配合：plan 阶段 pop 到 instance，execute 阶段注入回去。
+        # 两者都是后端权威配置，必须由后端控制，不依赖 LLM 透传。
         chart_plan = dict(chart_plan or {})
         table_plan = dict(table_plan or {})
         if self._last_plan_chart_config_file:
             chart_plan["config_file"] = self._last_plan_chart_config_file
         if self._last_plan_table_config_file:
             table_plan["config_file"] = self._last_plan_table_config_file
+        if self._last_plan_chart_column_mappings is not None:
+            chart_plan["column_mappings"] = self._last_plan_chart_column_mappings
+        if self._last_plan_table_column_mappings is not None:
+            table_plan["column_mappings"] = self._last_plan_table_column_mappings
 
         try:
             exec_sig = inspect.signature(self._get_data_engine().execute_analysis)
