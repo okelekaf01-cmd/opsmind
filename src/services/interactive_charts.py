@@ -525,7 +525,7 @@ class InteractiveChartGenerator:
     def _setup_theme(self):
         """设置 Plotly 主题"""
         pio.templates.default = self.theme
-        template = pio.templates.get(self.theme) or pio.templates["plotly_white"]
+        template = pio.templates[self.theme] if self.theme in pio.templates else pio.templates["plotly_white"]
         template.layout.font = ChartTheme.CHINESE_FONT
         template.layout.title.font = ChartTheme.CHINESE_FONT
         template.layout.xaxis.title.font = ChartTheme.CHINESE_FONT
