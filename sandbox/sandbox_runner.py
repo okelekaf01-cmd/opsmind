@@ -67,11 +67,9 @@ def declare_chart(df, chart_type, title='', **config):
     将已聚合/计算好的 DataFrame 存为 CSV，由 host 端
     InteractiveChartGenerator 负责渲染为 Plotly HTML。
 
-    chart_type  与 InteractiveChartGenerator.CHART_RENDER_SPEC 键名对齐，
-                如 bar / line / pie / scatter / heatmap / boxplot 等。
-    title       图表标题（字符串）。
-    **config    列映射参数，与对应 create_*() 方法签名对齐，
-                如 x_col="月份", y_col="销售额", agg_func="sum"。
+    自动 print 占位符 [[chart_ref:sandbox_{idx}_{chart_type}]]，
+    LLM 无需手动写——前后的 print 业务文字会自然包夹这个占位，
+    前端按 response_blocks 顺序渲染时图表会出现在正确位置。
     \"\"\"
     _idx  = len(_render_spec)
     _key  = _hl.md5(f"{chart_type}_{title}_{_idx}".encode()).hexdigest()[:8]
@@ -84,18 +82,13 @@ def declare_chart(df, chart_type, title='', **config):
         "data_file":  _fname,
         "config":     {k: v for k, v in config.items() if v is not None},
     })
-    print(f"[chart] {chart_type}: {title}")
+    # ref 命名必须与 host 端 _render_spec_items 中的 stem 一致：sandbox_{idx}_{chart_type}
+    print(f"[[chart_ref:sandbox_{_idx}_{chart_type}]]")
 
 
 def declare_table(df, table_type='sorted', title='', **config):
     \"\"\"
-    声明一个表格。
-    将已处理好的 DataFrame 存为 CSV，由 host 端渲染为 HTML 表格。
-
-    table_type  描述性字符串，如 sorted / groupby / pivot /
-                crosstab / correlation / basic_stats（仅作元数据）。
-    title       表格标题。
-    **config    可选列配置（元数据，供未来扩展）。
+    声明一个表格。自动 print 占位符 [[table_ref:sandbox_{idx}_{table_type}]]。
     \"\"\"
     _idx  = len(_render_spec)
     _key  = _hl.md5(f"{table_type}_{title}_{_idx}".encode()).hexdigest()[:8]
@@ -108,7 +101,7 @@ def declare_table(df, table_type='sorted', title='', **config):
         "data_file":  _fname,
         "config":     {k: v for k, v in config.items() if v is not None},
     })
-    print(f"[table] {table_type}: {title}")
+    print(f"[[table_ref:sandbox_{_idx}_{table_type}]]")
 
 
 def save_plotly(fig, filename=None, chart_type='custom', title=''):
