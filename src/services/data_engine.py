@@ -3955,14 +3955,26 @@ class DataAnalysisEngine:
             # 兼容 LLM/Agent 自拼装时把每张图的列配置放到顶层（而非 column_mappings 下）
             # 例如：chart_plan = {"chart_types": ["bar"], "bar": {"x_col":..., "y_col":...}}
             # 自动迁移到 column_mappings.bar，让下游验证/渲染统一走标准路径。
+            #
+            # 触发条件：(a) column_mappings[ct] 不存在；或 (b) 已存在但状态为 skip
+            # （后者意味着 plan_analysis 自身失败，LLM 自拼的配置可作为补救）
+            def _is_skip(m): return isinstance(m, dict) and str(m.get("status", "")).lower() == "skip"
             for ct in chart_types:
-                if ct in chart_plan and ct not in column_mappings and isinstance(chart_plan[ct], dict):
+                top_cfg = chart_plan.get(ct)
+                if not isinstance(top_cfg, dict) or _is_skip(top_cfg):
+                    continue
+                existing = column_mappings.get(ct)
+                if existing is None or _is_skip(existing):
                     column_mappings = dict(column_mappings)
-                    column_mappings[ct] = chart_plan[ct]
+                    column_mappings[ct] = top_cfg
             for tt in table_types:
-                if tt in table_plan and tt not in table_col_mappings and isinstance(table_plan[tt], dict):
+                top_cfg = table_plan.get(tt)
+                if not isinstance(top_cfg, dict) or _is_skip(top_cfg):
+                    continue
+                existing = table_col_mappings.get(tt)
+                if existing is None or _is_skip(existing):
                     table_col_mappings = dict(table_col_mappings)
-                    table_col_mappings[tt] = table_plan[tt]
+                    table_col_mappings[tt] = top_cfg
             expected_fingerprint = (
                 chart_plan.get("preprocess_fingerprint")
                 or table_plan.get("preprocess_fingerprint")
