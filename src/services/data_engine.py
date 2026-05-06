@@ -547,25 +547,29 @@ class DataAnalysisEngine:
   "reason": "用户询问各城市销售占比，需要条形图和饼图"
 }}"""
             
-            response = self.client.chat.completions.create(
-                model=get_model(ModelRole.STRUCT_JSON),
-                messages=[
-                    {
-                        "role": "system",
-                        "content": "你是一个数据可视化专家，能够准确判断需要什么类型的图表。"
-                    },
-                    {
-                        "role": "user",
-                        "content": prompt
-                    }
-                ],
-                temperature=0.3,
-                timeout=get_timeout(ModelRole.STRUCT_JSON),
-                max_tokens=500,
-                response_format={"type": "json_object"},
-            )
-            
-            result_text = response.choices[0].message.content or ""
+            result_text = ""
+            for _retry in range(3):
+                response = self.client.chat.completions.create(
+                    model=get_model(ModelRole.STRUCT_JSON),
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": "你是一个数据可视化专家，能够准确判断需要什么类型的图表。"
+                        },
+                        {
+                            "role": "user",
+                            "content": prompt
+                        }
+                    ],
+                    temperature=0.3,
+                    timeout=get_timeout(ModelRole.STRUCT_JSON),
+                    max_tokens=500,
+                    response_format={"type": "json_object"},
+                )
+                result_text = response.choices[0].message.content or ""
+                if result_text.strip():
+                    break
+                logger.warning("[chart_types] JSON mode 返回空 content，重试 %d/2", _retry + 1)
 
             try:
                 result = json.loads(extract_json_text(result_text))
@@ -791,6 +795,8 @@ class DataAnalysisEngine:
         # ── 6. LLM 调用 ───────────────────────────────────────────────────────
         raw_output: Dict[str, Any] = {}
         try:
+            result_text = ""
+        for _retry in range(3):
             response = self.client.chat.completions.create(
                 model=get_model(ModelRole.STRUCT_JSON),
                 messages=[
@@ -804,8 +810,11 @@ class DataAnalysisEngine:
                 response_format={"type": "json_object"},
             )
             result_text = response.choices[0].message.content or ""
-            raw_output = json.loads(extract_json_text(result_text))
-            logger.info(f"[chart_config] LLM 返回 keys: {list(raw_output.keys())}")
+            if result_text.strip():
+                break
+            logger.warning("[chart_config] JSON mode 返回空 content，重试 %d/2", _retry + 1)
+        raw_output = json.loads(extract_json_text(result_text))
+        logger.info(f"[chart_config] LLM 返回 keys: {list(raw_output.keys())}")
         except Exception as e:
             logger.warning(f"[chart_config] LLM 调用/解析失败: {e}，全部图表设为 skip")
             raw_output = {ct: {"status": "skip", "reason": f"LLM 配置生成失败: {e}"}
@@ -999,17 +1008,23 @@ class DataAnalysisEngine:
   "<chart_type>": {{"status":"ok", "title":"<简洁中文名称≤15字>", "<field>":"<列名>", ...}}
 }}"""
             try:
-                retry_resp = self.client.chat.completions.create(
-                    model=get_model(ModelRole.STRUCT_JSON),
-                    messages=[
-                        {"role": "system", "content": "你是数据可视化配置专家，只返回JSON，不返回其他内容。"},
-                        {"role": "user", "content": retry_prompt},
-                    ],
-                    temperature=0,
-                    timeout=get_timeout(ModelRole.STRUCT_JSON),
-                    max_tokens=800,
-                )
-                retry_text = retry_resp.choices[0].message.content or ""
+                retry_text = ""
+                for _r2 in range(3):
+                    retry_resp = self.client.chat.completions.create(
+                        model=get_model(ModelRole.STRUCT_JSON),
+                        messages=[
+                            {"role": "system", "content": "你是数据可视化配置专家，只返回JSON，不返回其他内容。"},
+                            {"role": "user", "content": retry_prompt},
+                        ],
+                        temperature=0,
+                        timeout=get_timeout(ModelRole.STRUCT_JSON),
+                        max_tokens=2000,
+                        response_format={"type": "json_object"},
+                    )
+                    retry_text = retry_resp.choices[0].message.content or ""
+                    if retry_text.strip():
+                        break
+                    logger.warning("[chart_config] 重试 JSON mode 返回空 content，%d/2", _r2 + 1)
                 retry_output = json.loads(extract_json_text(retry_text))
 
                 for ct, retry_m in retry_output.items():
@@ -1249,25 +1264,29 @@ class DataAnalysisEngine:
 
 只返回 JSON，不要其他内容。"""
             
-            response = self.client.chat.completions.create(
-                model=get_model(ModelRole.STRUCT_JSON),
-                messages=[
-                    {
-                        "role": "system",
-                        "content": "你是一个数据分析专家，能够准确判断需要什么类型的表格。"
-                    },
-                    {
-                        "role": "user",
-                        "content": prompt
-                    }
-                ],
-                temperature=0.3,
-                timeout=get_timeout(ModelRole.STRUCT_JSON),
-                max_tokens=500,
-                response_format={"type": "json_object"},
-            )
-            
-            result_text = response.choices[0].message.content or ""
+            result_text = ""
+            for _retry in range(3):
+                response = self.client.chat.completions.create(
+                    model=get_model(ModelRole.STRUCT_JSON),
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": "你是一个数据分析专家，能够准确判断需要什么类型的表格。"
+                        },
+                        {
+                            "role": "user",
+                            "content": prompt
+                        }
+                    ],
+                    temperature=0.3,
+                    timeout=get_timeout(ModelRole.STRUCT_JSON),
+                    max_tokens=500,
+                    response_format={"type": "json_object"},
+                )
+                result_text = response.choices[0].message.content or ""
+                if result_text.strip():
+                    break
+                logger.warning("[table_types] JSON mode 返回空 content，重试 %d/2", _retry + 1)
 
             try:
                 result = json.loads(extract_json_text(result_text))
@@ -1389,6 +1408,8 @@ class DataAnalysisEngine:
         # ── 4. LLM 调用 ───────────────────────────────────────────────────────
         raw_output: Dict[str, Any] = {}
         try:
+            result_text = ""
+        for _retry in range(3):
             response = self.client.chat.completions.create(
                 model=get_model(ModelRole.STRUCT_JSON),
                 messages=[
@@ -1402,8 +1423,11 @@ class DataAnalysisEngine:
                 response_format={"type": "json_object"},
             )
             result_text = response.choices[0].message.content or ""
-            raw_output = json.loads(extract_json_text(result_text))
-            logger.info(f"[table_config] LLM 返回 keys: {list(raw_output.keys())}")
+            if result_text.strip():
+                break
+            logger.warning("[table_config] JSON mode 返回空 content，重试 %d/2", _retry + 1)
+        raw_output = json.loads(extract_json_text(result_text))
+        logger.info(f"[table_config] LLM 返回 keys: {list(raw_output.keys())}")
         except Exception as e:
             logger.warning(f"[table_config] LLM 调用/解析失败: {e}，全部表格设为 skip")
             raw_output = {tt: {"status": "skip", "reason": f"LLM 配置生成失败: {e}"}
@@ -3675,18 +3699,24 @@ class DataAnalysisEngine:
 }}"""
 
         try:
-            resp = self.client.chat.completions.create(
-                model=get_model(ModelRole.STRUCT_JSON),
-                messages=[
-                    {"role": "system", "content": "你是数据可视化与分析专家，输出严格JSON。"},
-                    {"role": "user",   "content": prompt},
-                ],
-                temperature=0.3,
-                timeout=get_timeout(ModelRole.STRUCT_JSON),
-                max_tokens=600,
-                response_format={"type": "json_object"},
-            )
-            result = json.loads(extract_json_text(resp.choices[0].message.content or ""))
+            raw_text = ""
+            for _retry in range(3):
+                resp = self.client.chat.completions.create(
+                    model=get_model(ModelRole.STRUCT_JSON),
+                    messages=[
+                        {"role": "system", "content": "你是数据可视化与分析专家，输出严格JSON。"},
+                        {"role": "user",   "content": prompt},
+                    ],
+                    temperature=0.3,
+                    timeout=get_timeout(ModelRole.STRUCT_JSON),
+                    max_tokens=600,
+                    response_format={"type": "json_object"},
+                )
+                raw_text = resp.choices[0].message.content or ""
+                if raw_text.strip():
+                    break
+                logger.warning("[plan_analysis] JSON mode 返回空 content，重试 %d/2", _retry + 1)
+            result = json.loads(extract_json_text(raw_text))
             chart_types  = result.get("chart_types", [])
             table_types  = result.get("table_types", [])
             binned_cols  = result.get("binned_columns", [])
