@@ -26,9 +26,12 @@ import {
   getDataSpaceTaskStatus,
   ingestDataSpace,
   rebuildDataSpaceKB,
+  uploadDataSpaceFilesChunked,
+  LARGE_FILE_THRESHOLD,
 } from '@/lib/api'
 import type {
   DataSpaceDetailResponse,
+  DataSpaceIngestResponse,
   DataSpaceTaskInfo,
   DataSpaceTaskStatus,
 } from '@/types'
@@ -107,6 +110,7 @@ export default function DataSpaceDetailPage() {
   const [expandedPKTables, setExpandedPKTables] = useState<Set<string>>(new Set())
 
   const [task, setTask] = useState<DataSpaceTaskInfo | null>(null)
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null)
   const pollTimer = useRef<ReturnType<typeof setInterval> | null>(null)
 
   const fetchDetail = useCallback(async () => {
@@ -172,6 +176,7 @@ export default function DataSpaceDetailPage() {
     setSubmitting(true)
     setError(null)
     setTask(null)
+    setUploadProgress(null)
     try {
       // F6: 只传有实际变化的 overrides（与推断名不同的才算用户手动指定）
       const effectiveOverrides: Record<string, string> = {}
@@ -182,11 +187,27 @@ export default function DataSpaceDetailPage() {
           effectiveOverrides[f.name.replace(/\.csv$/i, '')] = override
         }
       }
-      const r = await ingestDataSpace(spaceId, {
-        files: uploadMode === 'files' ? files : undefined,
-        archive: uploadMode === 'archive' && archive ? archive : undefined,
-        tableNameOverrides: Object.keys(effectiveOverrides).length > 0 ? effectiveOverrides : undefined,
-      })
+
+      let r: DataSpaceIngestResponse
+      const needsChunked = uploadMode === 'files' && files.some(f => f.size > LARGE_FILE_THRESHOLD)
+
+      if (needsChunked) {
+        setUploadProgress(0)
+        r = await uploadDataSpaceFilesChunked(
+          spaceId,
+          files,
+          pct => setUploadProgress(pct),
+          Object.keys(effectiveOverrides).length > 0 ? effectiveOverrides : undefined,
+        )
+        setUploadProgress(null)
+      } else {
+        r = await ingestDataSpace(spaceId, {
+          files: uploadMode === 'files' ? files : undefined,
+          archive: uploadMode === 'archive' && archive ? archive : undefined,
+          tableNameOverrides: Object.keys(effectiveOverrides).length > 0 ? effectiveOverrides : undefined,
+        })
+      }
+
       setTask({
         task_id: r.task_id,
         space_id: spaceId,
@@ -201,6 +222,7 @@ export default function DataSpaceDetailPage() {
       setError(err instanceof Error ? err.message : '上传失败')
     } finally {
       setSubmitting(false)
+      setUploadProgress(null)
     }
   }
 
@@ -366,9 +388,28 @@ export default function DataSpaceDetailPage() {
                 }
                 style={primaryButtonStyle}
               >
-                {submitting ? '提交中…' : '上传并构建'}
+                {submitting && uploadProgress === null ? '提交中…' : submitting ? '上传中…' : '上传并构建'}
               </button>
             </div>
+
+            {uploadProgress !== null && (
+              <div style={{ display: 'grid', gap: '6px' }}>
+                <div style={{ color: 'var(--text-muted)', fontSize: '12px' }}>
+                  文件上传中… {uploadProgress}%
+                </div>
+                <div style={{
+                  width: '100%', height: '6px', borderRadius: '999px',
+                  background: 'rgba(255,255,255,0.05)', overflow: 'hidden',
+                }}>
+                  <div style={{
+                    width: `${uploadProgress}%`,
+                    height: '100%',
+                    background: 'var(--brand)',
+                    transition: 'width 0.2s ease',
+                  }} />
+                </div>
+              </div>
+            )}
           </section>
 
           {/* 进度 */}

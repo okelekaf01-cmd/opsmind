@@ -20,8 +20,10 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 import threading
+import time
 import uuid
 import zipfile
 from datetime import datetime
@@ -79,6 +81,12 @@ _MAX_BATCH_FILE_COUNT = 200                    # 单批最多 200 个 CSV
 
 _ALLOWED_CSV_EXT = ".csv"
 _ALLOWED_ARCHIVE_EXTS = (".zip",)
+
+# ── 分块上传常量 ──────────────────────────────────────────────────────────────
+_CHUNK_DIR_ROOT = Path("./data/dataspaces/_chunks")
+_MAX_CHUNK_BYTES = 10 * 1024 * 1024            # 每块 10 MB
+_MAX_CHUNKED_FILE_BYTES = 2 * 1024 * 1024 * 1024  # 单文件上限 2 GB
+_CHUNK_TTL_SECONDS = 86400                     # 孤儿分块保留 24 h
 
 
 def _registry() -> DataSpaceRegistry:
@@ -362,6 +370,24 @@ def _cleanup_upload_batch(csv_dir: Path, task_id: str) -> None:
         logger.warning("[ingest_chain:%s] 清理上传目录失败 %s", task_id, csv_dir, exc_info=True)
 
 
+def _cleanup_stale_chunks() -> None:
+    """删除超过 TTL 的未完成分块上传目录（孤儿清理）。"""
+    if not _CHUNK_DIR_ROOT.exists():
+        return
+    cutoff = time.time() - _CHUNK_TTL_SECONDS
+    for space_dir in _CHUNK_DIR_ROOT.iterdir():
+        if not space_dir.is_dir():
+            continue
+        for upload_dir in space_dir.iterdir():
+            if not upload_dir.is_dir():
+                continue
+            try:
+                if upload_dir.stat().st_mtime < cutoff:
+                    shutil.rmtree(upload_dir, ignore_errors=True)
+            except Exception:  # noqa: BLE001
+                pass
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # 端点：DataSpace CRUD
 # ─────────────────────────────────────────────────────────────────────────────
@@ -552,6 +578,168 @@ async def ingest_dataspace(
         raise HTTPException(status_code=500, detail=f"上传失败: {exc}") from exc
 
     # 创建任务 + 排队 background
+    task_id = uuid.uuid4().hex
+    db = core.context_manager.db
+    db.create_dataspace_task(task_id, space_id, status="pending")
+
+    report_path = Path(space.db_path).parent / f"{space_id}.import_report.json"
+    background_tasks.add_task(
+        _run_ingest_chain,
+        task_id=task_id,
+        space_id=space_id,
+        owner_user_id=current_user["id"],
+        csv_dir=batch_dir,
+        db_path_str=space.db_path,
+        report_path_str=str(report_path),
+        db_handle=db,
+        table_name_overrides=_table_name_overrides,
+    )
+
+    return DataSpaceIngestResponse(
+        task_id=task_id,
+        space_id=space_id,
+        status="pending",
+        accepted_files=accepted,
+    )
+
+
+@router.post("/dataspaces/{space_id}/upload/chunk")
+async def upload_chunk(
+    space_id: str,
+    upload_id: str = Form(...),
+    chunk_index: int = Form(...),
+    total_chunks: int = Form(...),
+    filename: str = Form(...),
+    chunk: UploadFile = File(...),
+    current_user=Depends(get_current_user),
+):
+    """接收单个分块。chunk_index 从 0 开始，total_chunks 为总块数。"""
+    _space_or_404(space_id, current_user["id"])
+
+    if not re.fullmatch(r"[0-9a-f]{32}", upload_id):
+        raise HTTPException(status_code=400, detail="无效的 upload_id")
+    if total_chunks < 1 or total_chunks > 2000:
+        raise HTTPException(status_code=400, detail="total_chunks 超出合理范围 [1, 2000]")
+    if chunk_index < 0 or chunk_index >= total_chunks:
+        raise HTTPException(status_code=400, detail=f"chunk_index {chunk_index} 超出范围 [0, {total_chunks})")
+
+    safe_filename = _validate_csv_filename(filename)
+    chunk_dir = _CHUNK_DIR_ROOT / space_id / upload_id
+    chunk_dir.mkdir(parents=True, exist_ok=True)
+
+    if chunk_index == 0:
+        meta_path = chunk_dir / "meta.json"
+        meta_path.write_text(
+            json.dumps({"filename": safe_filename, "total_chunks": total_chunks, "created_at": time.time()}),
+            encoding="utf-8",
+        )
+
+    chunk_path = chunk_dir / f"chunk_{chunk_index:05d}"
+    await _save_upload(chunk, chunk_path, _MAX_CHUNK_BYTES)
+
+    return {"upload_id": upload_id, "received": chunk_index, "total": total_chunks}
+
+
+@router.post("/dataspaces/{space_id}/upload/finalize", response_model=DataSpaceIngestResponse)
+async def finalize_chunked_upload(
+    space_id: str,
+    background_tasks: BackgroundTasks,
+    upload_ids_json: str = Form(...),
+    table_name_overrides_json: Optional[str] = Form(default=None),
+    core: OpsMindCore = Depends(get_opsmind_core),
+    current_user=Depends(get_current_user),
+):
+    """所有分块上传完毕后调用，拼装文件并触发 ingest 链。
+
+    upload_ids_json 格式：[{"upload_id": "...", "filename": "..."}]
+    """
+    space = _space_or_404(space_id, current_user["id"])
+
+    try:
+        uploads_raw = json.loads(upload_ids_json)
+        if not isinstance(uploads_raw, list) or not uploads_raw:
+            raise ValueError("upload_ids_json 必须是非空数组")
+        uploads: List[Dict[str, str]] = []
+        for item in uploads_raw:
+            if not isinstance(item, dict):
+                raise ValueError("每个元素必须是对象")
+            uid = str(item.get("upload_id") or "")
+            fname = str(item.get("filename") or "")
+            if not re.fullmatch(r"[0-9a-f]{32}", uid):
+                raise ValueError(f"无效的 upload_id: {uid}")
+            safe_fname = _validate_csv_filename(fname)
+            uploads.append({"upload_id": uid, "filename": safe_fname})
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"upload_ids_json 解析失败: {exc}") from exc
+
+    _table_name_overrides: Dict[str, str] = {}
+    if table_name_overrides_json:
+        try:
+            raw = json.loads(table_name_overrides_json)
+            if isinstance(raw, dict):
+                _table_name_overrides = {str(k): str(v) for k, v in raw.items() if k and v}
+        except Exception:  # noqa: BLE001
+            pass
+
+    _UPLOAD_ROOT.mkdir(parents=True, exist_ok=True)
+    batch_id = uuid.uuid4().hex
+    batch_dir = _UPLOAD_ROOT / space_id / batch_id
+    batch_dir.mkdir(parents=True, exist_ok=True)
+
+    accepted: List[str] = []
+
+    try:
+        total_assembled_bytes = 0
+        for upload in uploads:
+            uid = upload["upload_id"]
+            fname = upload["filename"]
+            chunk_dir = _CHUNK_DIR_ROOT / space_id / uid
+
+            if not chunk_dir.exists():
+                raise HTTPException(status_code=404, detail=f"upload_id {uid} 不存在或已过期")
+
+            meta_path = chunk_dir / "meta.json"
+            if not meta_path.exists():
+                raise HTTPException(status_code=400, detail=f"upload_id {uid} 元数据缺失")
+
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            total_chunks = int(meta["total_chunks"])
+
+            missing = [i for i in range(total_chunks) if not (chunk_dir / f"chunk_{i:05d}").exists()]
+            if missing:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"文件 {fname} 分块不完整，缺少 {len(missing)} 块（首个: {missing[0]}）",
+                )
+
+            file_bytes = sum((chunk_dir / f"chunk_{i:05d}").stat().st_size for i in range(total_chunks))
+            total_assembled_bytes += file_bytes
+            if total_assembled_bytes > _MAX_CHUNKED_FILE_BYTES:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"上传总大小超过 {_MAX_CHUNKED_FILE_BYTES} 字节上限",
+                )
+
+            assembled_path = batch_dir / fname
+            with assembled_path.open("wb") as out:
+                for i in range(total_chunks):
+                    with (chunk_dir / f"chunk_{i:05d}").open("rb") as inp:
+                        shutil.copyfileobj(inp, out, length=4 * 1024 * 1024)
+
+            shutil.rmtree(chunk_dir, ignore_errors=True)
+            accepted.append(fname)
+
+    except HTTPException:
+        shutil.rmtree(batch_dir, ignore_errors=True)
+        raise
+    except Exception as exc:
+        shutil.rmtree(batch_dir, ignore_errors=True)
+        raise HTTPException(status_code=500, detail=f"分块拼装失败: {exc}") from exc
+
+    _cleanup_stale_chunks()
+
     task_id = uuid.uuid4().hex
     db = core.context_manager.db
     db.create_dataspace_task(task_id, space_id, status="pending")

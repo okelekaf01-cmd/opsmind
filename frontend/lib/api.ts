@@ -348,6 +348,9 @@ export async function getStatus(sessionId?: string | null): Promise<SystemStatus
 
 // ── 文件上传 ──────────────────────────────────────────────────
 
+const CHUNK_SIZE = 10 * 1024 * 1024  // 10 MB per chunk
+export const LARGE_FILE_THRESHOLD = 50 * 1024 * 1024  // 50 MB → use chunked upload
+
 export async function uploadFile(
   file: File,
   sessionId: string,
@@ -360,6 +363,67 @@ export async function uploadFile(
     method: 'POST',
     body: form,
   })
+}
+
+export async function uploadDataSpaceFilesChunked(
+  spaceId: string,
+  files: File[],
+  onProgress: (percent: number) => void,
+  tableNameOverrides?: Record<string, string>,
+): Promise<DataSpaceIngestResponse> {
+  const token = getToken()
+  const authHeaders: Record<string, string> = {}
+  if (token) authHeaders['Authorization'] = `Bearer ${token}`
+
+  const totalChunks = files.reduce((sum, f) => sum + Math.ceil(f.size / CHUNK_SIZE), 0)
+  let chunksUploaded = 0
+  const uploadMetas: Array<{ upload_id: string; filename: string }> = []
+
+  for (const file of files) {
+    const uploadId = crypto.randomUUID().replace(/-/g, '')
+    const fileChunks = Math.ceil(file.size / CHUNK_SIZE)
+
+    for (let i = 0; i < fileChunks; i++) {
+      const start = i * CHUNK_SIZE
+      const end = Math.min(start + CHUNK_SIZE, file.size)
+      const form = new FormData()
+      form.append('upload_id', uploadId)
+      form.append('chunk_index', String(i))
+      form.append('total_chunks', String(fileChunks))
+      form.append('filename', file.name)
+      form.append('chunk', file.slice(start, end), file.name)
+
+      const res = await fetch(
+        resolveApiUrl(`/api/dataspaces/${encodeURIComponent(spaceId)}/upload/chunk`),
+        { method: 'POST', body: form, headers: authHeaders, credentials: 'include' },
+      )
+      if (!res.ok) {
+        const text = await res.text().catch(() => '')
+        throw new Error(text || `分块上传失败 (HTTP ${res.status})`)
+      }
+
+      chunksUploaded++
+      onProgress(Math.round((chunksUploaded / totalChunks) * 100))
+    }
+
+    uploadMetas.push({ upload_id: uploadId, filename: file.name })
+  }
+
+  const finalForm = new FormData()
+  finalForm.append('upload_ids_json', JSON.stringify(uploadMetas))
+  if (tableNameOverrides && Object.keys(tableNameOverrides).length > 0) {
+    finalForm.append('table_name_overrides_json', JSON.stringify(tableNameOverrides))
+  }
+
+  const finalRes = await fetch(
+    resolveApiUrl(`/api/dataspaces/${encodeURIComponent(spaceId)}/upload/finalize`),
+    { method: 'POST', body: finalForm, headers: authHeaders, credentials: 'include' },
+  )
+  if (!finalRes.ok) {
+    const text = await finalRes.text().catch(() => '')
+    throw new Error(text || `分块合并失败 (HTTP ${finalRes.status})`)
+  }
+  return finalRes.json() as Promise<DataSpaceIngestResponse>
 }
 
 // ── 知识库 ────────────────────────────────────────────────────
