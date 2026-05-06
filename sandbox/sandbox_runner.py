@@ -111,23 +111,20 @@ def declare_table(df, table_type='sorted', title='', **config):
     print(f"[table] {table_type}: {title}")
 
 
-def save_plotly(fig, filename, chart_type='custom', title=''):
+def save_plotly(fig, filename=None, chart_type='custom', title=''):
     \"\"\"
-    逃生通道：InteractiveChartGenerator 不支持的特殊图类型才用此函数。
-    绝大多数情况应优先使用 declare_chart()。
+    [已禁用] 此前的 plotly 自由出图通道现已关闭，改用 declare_chart()。
+
+    原因：自由 plotly 代码常踩 dt.strftime / 类型推断等坑，渲染成功率低。
+    declare_chart() 走标准 InteractiveChartGenerator 渲染路径，稳定且参数白名单明确。
     \"\"\"
-    # 自动追加 .html 扩展名（否则 provider 端 _ALLOWED_EXTS 过滤后 chart 为空）
-    if not filename.endswith(('.html', '.htm', '.png', '.svg', '.jpeg', '.jpg')):
-        filename = f"{filename}.html"
-    fig.update_layout(
-        height=480,
-        margin=dict(l=48, r=24, t=56, b=48),
-        font=dict(family='Arial Unicode MS, Arial', size=12),
+    raise NotImplementedError(
+        "save_plotly() 已禁用。请改用 declare_chart(df, chart_type='bar'/'line'/'scatter'/...)"
+        "InteractiveChartGenerator 支持 39 种图表类型（bar/line/scatter/heatmap/boxplot/violin/"
+        "stacked_bar/grouped_bar/area/percent_stacked_bar/treemap/funnel/sankey/radar/bubble/"
+        "kpi_card/waterfall/histogram/pie/...）。"
+        "如果只是想做组合图（如柱+折线叠加），分别 declare 多个图表即可，由前端纵向排列。"
     )
-    import plotly.io as _pio
-    _pio.write_html(fig, f"{OUTPUT_DIR}/{filename}", include_plotlyjs='cdn', full_html=True)
-    _manifest.append({"filename": filename, "chart_type": chart_type, "title": title})
-    print(f"[chart:custom] {chart_type}: {title}")
 
 
 def ttest_groups(df, group_col, value_col, group_a, group_b):

@@ -137,9 +137,9 @@ class _RunCodeParams(BaseModel):
     code: str = Field(description=(
         "完整 Python 分析代码。"
         "不需要读取文件（df 已就绪）；"
-        "优先使用 declare_chart()/declare_table() 输出结果；"
-        "必要时使用 save_plotly() 输出自定义 Plotly 图表；"
-        "不要直接调用 fig.write_html()；"
+        "图表/表格统一用 declare_chart()/declare_table() 输出（标准化路径，稳定）；"
+        "禁止使用 save_plotly() 或 fig.write_html()——这些路径已禁用；"
+        "如需多图叠加（如柱+折线），分别 declare 多张图即可，前端会纵向排列；"
         "print() 输出的文字将作为分析结论返回给用户。"
     ))
     description: Optional[str] = Field(None, description="本次分析意图，一句话（用于进度展示）")
@@ -246,10 +246,10 @@ TOOLS: List[Dict] = [
         "run_code",
         "在安全隔离沙箱中执行 Python 数据分析代码。"
         "沙箱已预加载：df（当前数据文件的 DataFrame）、OUTPUT_DIR（图表输出目录）。"
-        "优先使用 declare_chart(df, chart_type, title='', **config) 和 "
-        "declare_table(df, table_type='sorted', title='', **config) 声明图表和表格。"
-        "仅当主路径无法覆盖时，才使用 save_plotly(fig, filename, chart_type, title) 作为逃生通道。"
-        "严禁直接调用 fig.write_html()。"
+        "图表/表格统一用 declare_chart(df, chart_type, title='', **config) 和 "
+        "declare_table(df, table_type='sorted', title='', **config) 输出。"
+        "禁止使用 save_plotly() / fig.write_html()——这些路径已禁用，调用会抛错。"
+        "如需多图叠加（如柱+折线），拆成多个 declare_chart 即可，前端纵向排列。"
         "分析结论用 print() 输出（支持内联图表标记 [[chart_ref:bar]]）。"
         "若执行失败，返回值包含 stderr 和 available_columns，可据此修正代码后重试。"
         "调用前请先通过 get_data_info 确认列名，避免 KeyError。",
@@ -4365,9 +4365,10 @@ tr:hover{{background:#eff6ff}}
                    "  · table_type sorted / groupby / pivot / basic_stats / correlation（描述性字符串）\n"
                    "  · 示例：declare_table(product_summary, 'groupby', title='产品销售汇总')\n"
                    "\n"
-                   "■ 逃生通道（仅当 declare_chart 覆盖不了时使用）：save_plotly(fig, filename, chart_type, title)\n"
-                   "  · 适用于 InteractiveChartGenerator 不支持的完全自定义图表\n"
-                   "  · 严禁直接调用 fig.write_html()\n"
+                   "■ 已禁用：save_plotly() / fig.write_html() / matplotlib / seaborn\n"
+                   "  · 调用 save_plotly() 会抛 NotImplementedError\n"
+                   "  · 多图叠加需求拆成多个 declare_chart（如柱图 + 折线图分别 declare）\n"
+                   "  · InteractiveChartGenerator 39 种图表类型已能覆盖 99% 需求\n"
                    "\n"
                    "- 结论用 print() 输出，图表数量不限，每个维度一个 declare_chart\n"
                    "- 严禁使用 matplotlib（plt）或 import seaborn——渲染完全在 host 端\n\n"
