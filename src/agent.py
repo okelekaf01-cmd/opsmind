@@ -144,6 +144,9 @@ class _RunCodeParams(BaseModel):
     ))
     description: Optional[str] = Field(None, description="本次分析意图，一句话（用于进度展示）")
 
+class _LookupChartParams(BaseModel):
+    chart_types: List[str] = Field(description="要查询的图表类型列表，如 ['waterfall', 'bar', 'grouped_bar']")
+
 class _ExportExcelParams(BaseModel):
     file_path: str = Field(description="要导出的数据文件路径（.xlsx / .csv / .parquet）")
     sheet_name: Optional[str] = Field(None, description="Sheet 名称，默认「数据」")
@@ -252,8 +255,15 @@ TOOLS: List[Dict] = [
         "如需多图叠加（如柱+折线），拆成多个 declare_chart 即可，前端纵向排列。"
         "分析结论用 print() 输出（支持内联图表标记 [[chart_ref:bar]]）。"
         "若执行失败，返回值包含 stderr 和 available_columns，可据此修正代码后重试。"
-        "调用前请先通过 get_data_info 确认列名，避免 KeyError。",
+        "调用前请先通过 get_data_info 确认列名；调用 declare_chart 前请用 lookup_chart_params 确认参数名。",
         _RunCodeParams,
+    ),
+    _make_tool(
+        "lookup_chart_params",
+        "查询指定图表类型的 declare_chart config 参数规范（必填/可选字段名）。"
+        "写 run_code 前调用此工具确认参数名，避免因参数名不对导致渲染失败。"
+        "一次可查询多个图表类型。",
+        _LookupChartParams,
     ),
     _make_tool(
         "export_to_excel",
@@ -477,7 +487,7 @@ TOOLS_DB: List[Dict] = [
 ]
 
 # 深度模式下的数据仓库工具集（额外允许 run_code 对查询结果做复杂计算）
-TOOLS_DB_DEEP: List[Dict] = TOOLS_DB + [t for t in TOOLS if t["function"]["name"] == "run_code"]
+TOOLS_DB_DEEP: List[Dict] = TOOLS_DB + [t for t in TOOLS if t["function"]["name"] in ("run_code", "lookup_chart_params")]
 
 # ─────────────────────────────────────────────────────────────────────────────
 # OpsMindAgent
@@ -1673,6 +1683,9 @@ class OpsMindAgent:
                     agent_trace=agent_trace,
                 )
 
+            elif name == "lookup_chart_params":
+                return self._handle_lookup_chart_params(args.get("chart_types", []))
+
             elif name == "export_to_excel":
                 fp = args.get("file_path") or file_path or db_exported_fp
                 if not fp:
@@ -1770,6 +1783,7 @@ class OpsMindAgent:
         "execute_analysis": ["chart_plan", "table_plan"],
         "db_execute_sql": ["sql"],
         "run_code": ["code"],
+        "lookup_chart_params": ["chart_types"],
     }
 
     def _pre_tool_hook(self, tool_name: str, args: Dict) -> Optional[str]:
@@ -1844,6 +1858,9 @@ class OpsMindAgent:
         if tool_name == "run_code":
             desc = (args.get("description") or "").strip()
             return (f"执行代码：{desc}" if desc else "执行分析代码")[:60]
+        if tool_name == "lookup_chart_params":
+            types = args.get("chart_types", [])
+            return (f"查阅图表参数：{', '.join(types)}")[:60]
         return tool_name[:60]
 
     def _record_trace(
@@ -2373,6 +2390,7 @@ class OpsMindAgent:
             "db_describe_table": "正在读取表结构...",
             "db_sample_table": "正在采样表数据...",
             "db_execute_sql": "正在执行 SQL 查询...",
+            "lookup_chart_params": "正在查阅图表参数规范...",
         }.get(tool_name, f"正在执行 {tool_name} ...")
 
     # ─────────────────────────────────────────────────────────────────────────
@@ -2884,16 +2902,18 @@ class OpsMindAgent:
         )
 
         # render_errors 回流给 LLM 让它自主纠正非法参数。
-        # 关键：当全部 declare_chart/declare_table 都渲染失败时（chart_items 和
-        # table_items 都为空但 render_spec 非空），success 必须设为 false，
-        # 否则 LLM 看 success=true 会以为成功，不读 stderr 也不重试。
-        all_renders_failed = (
-            bool(render_errors)
-            and not chart_items
-            and not table_items
-        )
+        # 判定：声明了 N 个 chart/table 但实际只渲染出 M 个（M<N）→ 视为部分失败
+        # → success=false，让 LLM 在下一轮看到失败信号并重写代码。
+        # 老逻辑"全部失败才 false"在实测中不够——常见场景是 chart 全失败但 table
+        # 一个成功，导致 success=true，LLM 看不到失败信号直接放过。
+        declared_charts = sum(1 for it in render_spec if it.get("type") == "chart")
+        declared_tables = sum(1 for it in render_spec if it.get("type") == "table")
+        chart_render_partial_fail = declared_charts > 0 and len(chart_items) < declared_charts
+        table_render_partial_fail = declared_tables > 0 and len(table_items) < declared_tables
+        any_render_failure = bool(render_errors) and (chart_render_partial_fail or table_render_partial_fail)
+
         result_payload: Dict[str, Any] = {
-            "success": not all_renders_failed,
+            "success": not any_render_failure,
             "charts": chart_items,
             "tables": table_items,
             "stdout": stdout_text[:8000],
@@ -2901,23 +2921,34 @@ class OpsMindAgent:
         }
         if render_errors:
             result_payload["render_errors"] = render_errors
+            # 计算成功部分摘要，让 LLM 知道哪些已渲染好（不必重做）
+            done_summary = []
+            if chart_items:
+                done_summary.append(f"已成功渲染 {len(chart_items)}/{declared_charts} 个图表（"
+                                    + ", ".join(c.get("title", "")[:25] for c in chart_items) + "）")
+            if table_items:
+                done_summary.append(f"已成功渲染 {len(table_items)}/{declared_tables} 个表格（"
+                                    + ", ".join(t.get("title", "")[:25] for t in table_items) + "）")
             result_payload["render_warning"] = (
-                f"以下 {len(render_errors)} 项渲染失败，未能生成图表/表格："
-                f"{'; '.join(render_errors[:3])}"
-                f"{'...' if len(render_errors) > 3 else ''}。"
-                "请仔细阅读上面的 TypeError 错误信息，按 CHART_RENDER_SPEC "
-                "修正 declare_chart/declare_table 参数（去掉 x_label/y_label/color_order "
-                "等不在 spec 中的非法参数），然后重试。"
+                f"以下 {len(render_errors)} 项渲染失败：\n"
+                + "\n".join(f"  • {e}" for e in render_errors[:6])
+                + (f"\n  ...还有 {len(render_errors) - 6} 项" if len(render_errors) > 6 else "")
+                + (f"\n\n{' / '.join(done_summary)}，无需重做这些。" if done_summary else "")
+                + "\n\n下一步：先调用 lookup_chart_params 查询失败图表类型的合法参数，"
+                "然后重写 run_code 修正参数（去掉 x_label / y_label / color_order 等非法参数）。"
             )
-            if all_renders_failed:
+            if any_render_failure:
                 result_payload["error_type"] = "render_failure"
                 result_payload["error"] = (
-                    f"全部 {len(render_errors)} 项 declare_chart/declare_table 渲染失败。"
-                    "必须修正参数后重试。"
+                    f"{len(render_errors)} 项渲染失败"
+                    f"（charts: {len(chart_items)}/{declared_charts}, tables: {len(table_items)}/{declared_tables}）。"
+                    "必须修正参数后重试失败的部分。"
                 )
             logger.warning(
-                "[Agent] run_code 渲染失败 charts=%d tables=%d errors=%d all_failed=%s",
-                len(chart_items), len(table_items), len(render_errors), all_renders_failed,
+                "[Agent] run_code 渲染部分失败 charts=%d/%d tables=%d/%d errors=%d any_fail=%s",
+                len(chart_items), declared_charts,
+                len(table_items), declared_tables,
+                len(render_errors), any_render_failure,
             )
         return json.dumps(result_payload, ensure_ascii=False)
 
@@ -2996,7 +3027,17 @@ class OpsMindAgent:
                         "title":      title,
                     })
                 except Exception as exc:
-                    err = f"chart/{title} ({chart_type}): {type(exc).__name__}: {exc}"
+                    # 富化错误：附上该 chart_type 的合法参数 hint，让 LLM 知道改成什么
+                    spec = getattr(InteractiveChartGenerator, "CHART_RENDER_SPEC", {}).get(chart_type, {})
+                    legal_kwargs = sorted(set(
+                        list((spec.get("required") or {}).keys())
+                        + list((spec.get("optional") or {}).keys())
+                    ))
+                    legal_hint = (
+                        f" | 合法参数: {legal_kwargs}" if legal_kwargs
+                        else " | 该 chart_type 未在 CHART_RENDER_SPEC 注册，请改用 bar/line/scatter/grouped_bar 等标准类型"
+                    )
+                    err = f"chart/{title} ({chart_type}): {type(exc).__name__}: {exc}{legal_hint}"
                     logger.warning("[Agent] 渲染图表失败 %s", err)
                     render_errors.append(err)
 
@@ -4321,10 +4362,10 @@ tr:hover{{background:#eff6ff}}
                     "     【标准路径】get_data_info → plan_analysis → execute_analysis\n"
                     "       适用：用户要标准图表/统计，原始列直接聚合即可\n"
                     "       例：各区域销售额、产品占比、月度排名\n"
-                    "     【代码路径】get_data_info → run_code（你的核心优势）\n"
+                    "     【代码路径】get_data_info → lookup_chart_params → run_code\n"
                     "       适用：需要自定义计算、衍生指标、用户指定逻辑\n"
                     "       例：同比/环比、移动平均、RFM评分、cohort、统计检验、自定义图表\n"
-                    "       → run_code 一次解决，不叠加 execute_analysis\n\n"
+                    "       先 lookup_chart_params 确认参数名，再 run_code 一次解决，不叠加 execute_analysis\n\n"
                     "收敛条件（满足任一即停止）：\n"
                     "- execute_analysis 成功返回图表/洞察\n"
                     "- run_code 成功执行并输出结论\n"
@@ -4334,9 +4375,9 @@ tr:hover{{background:#eff6ff}}
             else:
                 routing_block = (
                     "数据分析路由规则（先判断再选路）：\n"
-                    "  【首选路径】get_data_info → run_code\n"
+                    "  【首选路径】get_data_info → lookup_chart_params → run_code\n"
                     "    适用：几乎所有分析任务（pandas 自由预处理 + declare_chart 声明图表）\n"
-                    "    run_code 失败 → 根据 available_columns 修正后重试，最多 2 次\n"
+                    "    先 lookup_chart_params 确认参数名，再 run_code；失败则根据 available_columns 修正后重试，最多 2 次\n"
                     "  【降级路径】get_data_info → plan_analysis → execute_analysis\n"
                     "    适用：run_code 连续 2 次失败后自动降级\n\n"
                 )
@@ -4348,10 +4389,11 @@ tr:hover{{background:#eff6ff}}
                 + "你拥有以下工具：\n"
                 + "1. query_knowledge_base：查询企业知识库（政策/制度/规范/流程/薪资/报销等）\n"
                 + "2. search_product_docs：OpsMind 产品操作手册（用户问如何使用产品时调用）\n"
-                + "2. get_data_info：获取数据文件结构（列名、类型、缺失率、高基数标记）\n"
-                + "3. run_code：在安全沙箱中执行 Python 分析代码，直接生成图表和分析结论\n"
-                + "4. plan_analysis：制定分析计划（确定图表/表格类型和列映射），不渲染图表\n"
-                + "5. execute_analysis：执行分析计划（渲染图表、生成表格、撰写洞察）\n"
+                + "3. get_data_info：获取数据文件结构（列名、类型、缺失率、高基数标记）\n"
+                + "4. lookup_chart_params：查询图表类型的具体参数名（写 declare_chart 前必调）\n"
+                + "5. run_code：在安全沙箱中执行 Python 分析代码，直接生成图表和分析结论\n"
+                + "6. plan_analysis：制定分析计划（确定图表/表格类型和列映射），不渲染图表\n"
+                + "7. execute_analysis：执行分析计划（渲染图表、生成表格、撰写洞察）\n"
                 + "\n"
                 + "工作原则：\n"
                 + "- 知识类问题（政策/制度/流程）→ 直接调用 query_knowledge_base，无需数据工具\n"
@@ -4375,9 +4417,18 @@ tr:hover{{background:#eff6ff}}
                    "               bar / line / pie / scatter / heatmap / boxplot / violin /\n"
                    "               area / stacked_bar / grouped_bar / histogram / kde /\n"
                    "               waterfall / funnel / treemap / radar / gauge 等\n"
-                   "  · config    列映射参数，必须严格按下方规范中的参数名填写：\n"
-                   + self._chart_spec_text() + "\n"
-                   "  · 示例：monthly['yoy'] = ...; declare_chart(monthly, 'line', title='同比趋势', x_col='月份', y_cols=['yoy'])\n"
+                   "  · config    列映射参数：每个图表类型有专属参数名（如 bar 用 x_col/y_col，\n"
+                   "              waterfall 用 category_col/value_col，funnel 用 stage_col/value_col）。\n"
+                   "              写 declare_chart 前必须先用 lookup_chart_params 查询目标类型的参数名！\n"
+                   "  · 示例：先调 lookup_chart_params(['bar', 'line'])，再根据返回写 config\n"
+                   "  · 快速参考 — 全部可用 chart_type：\n"
+                   "    bar / line / pie / scatter / heatmap / boxplot / violin / histogram / kde\n"
+                   "    area / stacked_bar / grouped_bar / stacked_area / percent_stacked_bar\n"
+                   "    waterfall / funnel / treemap / sunburst / sankey\n"
+                   "    radar / bubble / kpi_card / gauge / bullet / step\n"
+                   "    candlestick / hexbin / qqplot / correlation_heatmap\n"
+                   "    mirror_bar / polar_bar / choropleth / pareto / control_chart / gantt / waffle\n"
+                   "    population_pyramid / pairplot\n"
                    "\n"
                    "■ 声明表格（主路径）：declare_table(df, table_type='sorted', title='', **config)\n"
                    "  · df        已处理好的 DataFrame（host 端渲染为 HTML 表格）\n"
@@ -4401,6 +4452,34 @@ tr:hover{{background:#eff6ff}}
                 + "- run_code 超时 → 告知用户，建议简化计算或用 df.sample() 减少量\n"
                 + "- 任何工具失败 → 告知原因，不重复相同参数，可换策略或直接给出结论\n"
             )
+
+    @staticmethod
+    def _handle_lookup_chart_params(chart_types: list) -> str:
+        """查询指定图表类型的 declare_chart 参数规范，返回 compact text。"""
+        from src.services.interactive_charts import InteractiveChartGenerator
+        spec = InteractiveChartGenerator.CHART_RENDER_SPEC
+        results = []
+        for ct in chart_types:
+            if not isinstance(ct, str) or not ct.strip():
+                continue
+            ct = ct.strip()
+            s = spec.get(ct)
+            if s is None:
+                results.append(f"{ct}: 未知图表类型")
+                continue
+            parts = [ct]
+            if s.get("required"):
+                parts.append("必填: " + ", ".join(s["required"].keys()))
+            if s.get("optional"):
+                parts.append("可选: " + ", ".join(s["optional"].keys()))
+            note = s.get("note", "")
+            if note:
+                parts.append("提示: " + note)
+            results.append("  ".join(parts))
+        return json.dumps(
+            {"chart_specs": results or ["未提供有效 chart_types 参数"]},
+            ensure_ascii=False,
+        )
 
     @staticmethod
     def _chart_spec_text() -> str:
