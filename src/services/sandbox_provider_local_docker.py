@@ -106,12 +106,22 @@ class LocalDockerSandboxProvider:
             return self._err(started_at, "missing_snapshot", f"数据快照不存在: {snapshot}")
 
         try:
-            if snapshot.suffix.lower() in (".xlsx", ".xls"):
-                import pandas as _pd  # 延迟导入，provider 被加载时 pandas 已就绪
+            suffix = snapshot.suffix.lower()
+            if suffix in (".xlsx", ".xls"):
+                import pandas as _pd
                 df = _pd.read_excel(snapshot)
                 df.to_csv(dest_csv, index=False, encoding="utf-8-sig")
-            else:
+            elif suffix == ".parquet":
+                import pandas as _pd
+                df = _pd.read_parquet(snapshot)
+                df.to_csv(dest_csv, index=False, encoding="utf-8-sig")
+            elif suffix in (".csv", ".tsv", ".txt"):
                 shutil.copy2(snapshot, dest_csv)
+            else:
+                # 未知格式：尝试 pandas 自动检测并转 CSV
+                import pandas as _pd
+                df = _pd.read_parquet(snapshot) if suffix == ".parquet" else _pd.read_csv(snapshot)
+                df.to_csv(dest_csv, index=False, encoding="utf-8-sig")
         except Exception as exc:
             return self._err(started_at, "provider_error", f"准备输入数据失败: {exc}")
 
