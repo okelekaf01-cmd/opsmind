@@ -1521,14 +1521,31 @@ class OpsMindAgent:
 
         final_messages = self._prepare_messages_for_llm(messages)
         _syn_cfg = get_role_config(ModelRole.SYNTHESIS, getattr(self, '_current_preset', ModelPreset.FAST))
-        final_response = self._get_client().chat.completions.create(
-            model=_syn_cfg.model,
-            messages=final_messages,
-            temperature=0.2,
-            max_tokens=2000,
-            timeout=min(_syn_cfg.timeout, remaining_budget),
-        )
-        final_text = final_response.choices[0].message.content or ""
+
+        # 取消感知：用户已点停止时，给 SYNTHESIS LLM 一次 5s 短超时机会
+        # 5 秒内拿到润色版就用，超时/异常就直接拼 fallback summary，不让用户多等
+        _cancelled = (cancel_event is not None and cancel_event.is_set())
+        _syn_timeout = 5 if _cancelled else min(_syn_cfg.timeout, remaining_budget)
+
+        try:
+            final_response = self._get_client().chat.completions.create(
+                model=_syn_cfg.model,
+                messages=final_messages,
+                temperature=0.2,
+                max_tokens=2000,
+                timeout=_syn_timeout,
+            )
+            final_text = final_response.choices[0].message.content or ""
+        except Exception as exc:  # noqa: BLE001
+            if _cancelled:
+                logger.info(f"[Agent] 取消模式下 SYNTHESIS 失败/超时 ({type(exc).__name__})，使用 fallback")
+                final_text = (
+                    "已停止生成。基于已完成步骤的阶段性结论：\n\n"
+                    f"{summary_text}"
+                )
+            else:
+                raise
+
         self._emit_final_answer_events(
             final_text,
             tools_used,
@@ -2294,8 +2311,13 @@ class OpsMindAgent:
             "3. 如有失败项或证据缺口，要明确说明，但不要因此重复发起分析。"
         )
 
+        # 取消感知：用户已点停止时，5s 短超时尝试润色，超时直接 fallback
+        _cancel_event = getattr(self, "_cancel_event", None)
+        _cancelled = (_cancel_event is not None and _cancel_event.is_set())
+
         try:
             _syn2_cfg = get_role_config(ModelRole.SYNTHESIS, getattr(self, '_current_preset', ModelPreset.FAST))
+            _syn2_timeout = 5 if _cancelled else min(_syn2_cfg.timeout, remaining_budget)
             response = self._get_client().chat.completions.create(
                 model=_syn2_cfg.model,
                 messages=[
@@ -2307,11 +2329,12 @@ class OpsMindAgent:
                 ],
                 temperature=0.2,
                 max_tokens=1600,
-                timeout=min(_syn2_cfg.timeout, remaining_budget),
+                timeout=_syn2_timeout,
             )
             return response.choices[0].message.content or fallback_text
         except Exception:
-            logger.warning("[Agent] synthesis after completed analysis failed", exc_info=True)
+            if not _cancelled:
+                logger.warning("[Agent] synthesis after completed analysis failed", exc_info=True)
             return fallback_text
 
     def _tool_status_message(self, tool_name: str) -> str:
