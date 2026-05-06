@@ -164,7 +164,12 @@ class DatasetIngestor:
 
         _overrides = table_name_overrides or {}
         report = IngestReport(db_path=str(self.db_path), csv_dir=str(self.csv_dir))
-        csv_files = sorted(p for p in self.csv_dir.glob("*.csv") if p.is_file())
+        # 支持 CSV / Excel（.xlsx / .xls），按扩展名分发到对应建表方法
+        _SUPPORTED_EXTS = {".csv", ".xlsx", ".xls"}
+        csv_files = sorted(
+            p for p in self.csv_dir.iterdir()
+            if p.is_file() and p.suffix.lower() in _SUPPORTED_EXTS
+        )
 
         conn = duckdb.connect(str(self.db_path))
         try:
@@ -183,7 +188,10 @@ class DatasetIngestor:
                     continue
 
                 try:
-                    self._create_table_from_csv(conn, table_name, csv_path)
+                    if csv_path.suffix.lower() in (".xlsx", ".xls"):
+                        self._create_table_from_excel(conn, table_name, csv_path)
+                    else:
+                        self._create_table_from_csv(conn, table_name, csv_path)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("[Ingestor] %s 建表失败: %s", csv_path.name, exc)
                     report.skipped_files.append({
@@ -288,6 +296,23 @@ class DatasetIngestor:
             "SELECT * FROM read_csv_auto(?, SAMPLE_SIZE=-1, ALL_VARCHAR=FALSE, HEADER=TRUE)",
             [str(csv_path)],
         )
+
+    def _create_table_from_excel(self, conn: Any, table_name: str, xlsx_path: Path) -> None:
+        """通过 pandas 读取 Excel（首个 sheet），注册为 DuckDB 表。
+
+        多 sheet 文件目前仅取第一个，与 data_engine.load_data 行为一致。
+        .xlsx 依赖 openpyxl，.xls 依赖 xlrd。
+        """
+        import pandas as pd  # 延迟导入
+
+        if self.overwrite_tables:
+            conn.execute(f'DROP TABLE IF EXISTS "{table_name}"')
+        df = pd.read_excel(str(xlsx_path))
+        conn.register("_tmp_xlsx_df", df)
+        try:
+            conn.execute(f'CREATE TABLE "{table_name}" AS SELECT * FROM _tmp_xlsx_df')
+        finally:
+            conn.unregister("_tmp_xlsx_df")
 
     def _profile_table(self, conn: Any, table: str, csv_path: Path) -> TableProfile:
         """逐列计算 null_pct / unique_pct / 样本值。"""
