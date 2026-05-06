@@ -10,6 +10,7 @@ import type {
   DataSpaceBuildKBResponse,
   DataSpaceDeleteResponse,
   DataSpaceDetailResponse,
+  DataSpaceGraphResponse,
   DataSpaceIngestResponse,
   DataSpaceInfo,
   DataSpaceListResponse,
@@ -661,6 +662,12 @@ export async function rebuildDataSpaceKB(
   })
 }
 
+
+export async function getDataSpaceGraph(
+  spaceId: string,
+): Promise<DataSpaceGraphResponse> {
+  return request(`/api/dataspaces/${encodeURIComponent(spaceId)}/graph`)
+}
 
 export async function attachDataSpaceToSession(
   sessionId: string,

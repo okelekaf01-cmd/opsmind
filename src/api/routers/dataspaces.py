@@ -814,6 +814,127 @@ def rebuild_kb(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# 知识图谱可视化端点
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+@router.get("/dataspaces/{space_id}/graph")
+def get_relation_graph(
+    space_id: str,
+    current_user=Depends(get_current_user),
+):
+    """返回 DataSpace 的表关系图谱数据，供前端 ECharts 渲染交互式 ER 图。
+
+    返回格式：{nodes: [{id, name, category, symbolSize}], edges: [{source, target, label, value}]}
+    category 按表名前缀自动推断业务域，symbolSize 按参与的 JOIN 边数加权。
+    """
+    space = _space_or_404(space_id, current_user["id"])
+
+    graph_path = Path(space.db_path).parent / f"{space_id}.relation_graph.json"
+    if not graph_path.exists():
+        return {"nodes": [], "edges": []}
+
+    try:
+        data = json.loads(graph_path.read_text(encoding="utf-8"))
+    except Exception:
+        return {"nodes": [], "edges": []}
+
+    edges_raw = data.get("edges") or []
+
+    # ── 收集所有节点（表名） ──────────────────────────────────────────────
+    tables: Dict[str, Dict[str, Any]] = {}  # name → {category, degree}
+    for e in edges_raw:
+        ft = e.get("from_table", "")
+        tt = e.get("to_table", "")
+        if ft:
+            tables.setdefault(ft, {"category": _table_category(ft), "degree": 0})
+            tables[ft]["degree"] += 1
+        if tt:
+            tables.setdefault(tt, {"category": _table_category(tt), "degree": 0})
+            tables[tt]["degree"] += 1
+
+    # 尝试从 ingest report 补充未出现边的表（孤立的单表）
+    if space.ingest_report_path:
+        try:
+            report = json.loads(Path(space.ingest_report_path).read_text(encoding="utf-8"))
+            for t in (report.get("tables") or []):
+                name = t.get("table", "")
+                if name and name not in tables:
+                    tables[name] = {"category": _table_category(name), "degree": 0}
+        except Exception:
+            pass
+
+    category_ids: Dict[str, int] = {}
+    nodes: List[Dict[str, Any]] = []
+    for name, info in tables.items():
+        cat = info["category"]
+        if cat not in category_ids:
+            category_ids[cat] = len(category_ids)
+        nodes.append({
+            "id": name,
+            "name": name,
+            "category": category_ids[cat],
+            "symbolSize": max(18, min(50, 18 + info["degree"] * 6)),
+        })
+
+    edges: List[Dict[str, Any]] = []
+    cardinality_style: Dict[str, Dict[str, str]] = {
+        "1:1":  {"color": "#54A24B", "dash": "solid"},
+        "1:N":  {"color": "#4C78A8", "dash": "solid"},
+        "N:1":  {"color": "#4C78A8", "dash": "solid"},
+        "N:N":  {"color": "#E45756", "dash": "dashed"},
+    }
+    for e in edges_raw:
+        card = e.get("cardinality", "N:1")
+        style = cardinality_style.get(card, {"color": "#999", "dash": "solid"})
+        edges.append({
+            "source": e.get("from_table", ""),
+            "target": e.get("to_table", ""),
+            "label": f"{e.get('from_col', '')} → {e.get('to_col', '')}",
+            "value": e.get("confidence", 0.5),
+            "lineStyle": {
+                "color": style["color"],
+                "type": style["dash"],
+                "width": 1.2 + e.get("confidence", 0.5) * 1.6,
+            },
+        })
+
+    return {
+        "nodes": nodes,
+        "edges": edges,
+        "categories": [{"name": c} for c in sorted(category_ids, key=lambda c: category_ids[c])],
+    }
+
+
+def _table_category(table_name: str) -> str:
+    """根据表名前缀推断业务域分类。"""
+    t = table_name.lower()
+    if t.startswith("dim_"):
+        return "维度表"
+    if t.startswith("fact_"):
+        return "事实表"
+    if any(t.startswith(p) for p in ("stg_", "tmp_", "temp_")):
+        return "临时/中间表"
+    if any(k in t for k in ("user", "account", "member")):
+        return "用户"
+    if any(k in t for k in ("tenant", "org", "workspace", "team")):
+        return "租户与组织"
+    if any(k in t for k in ("sub", "pay", "bill", "invoice", "plan", "price")):
+        return "付费与订阅"
+    if any(k in t for k in ("event", "action", "log", "session", "usage", "activity")):
+        return "产品使用行为"
+    if any(k in t for k in ("content", "doc", "file", "page", "message", "chat", "comment")):
+        return "协作与内容"
+    if any(k in t for k in ("ticket", "support", "help", "cs_")):
+        return "客户支持"
+    if any(k in t for k in ("experiment", "ab_test", "growth", "survey", "nps", "feedback")):
+        return "增长与实验"
+    if any(k in t for k in ("ai", "ml", "model", "recommend", "predict")):
+        return "AI 与调查"
+    return "其他"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # 内部工具
 # ─────────────────────────────────────────────────────────────────────────────
 

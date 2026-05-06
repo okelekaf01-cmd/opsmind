@@ -500,6 +500,29 @@ export interface DataSpaceDeleteResponse {
   db_file_dropped:  boolean
 }
 
+// ── 知识图谱可视化 ──────────────────────────────────────────────────────
+
+export interface GraphNode {
+  id:          string
+  name:        string
+  category:    number
+  symbolSize:  number
+}
+
+export interface GraphEdge {
+  source:     string
+  target:     string
+  label:      string
+  value:      number
+  lineStyle:  { color: string; type: string; width: number }
+}
+
+export interface DataSpaceGraphResponse {
+  nodes:       GraphNode[]
+  edges:       GraphEdge[]
+  categories:  { name: string }[]
+}
+
 export interface SessionAttachDataspaceResponse {
   success:        boolean
   session_id:     string

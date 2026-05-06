@@ -15,12 +15,14 @@ import {
   Database,
   FileArchive,
   FileSpreadsheet,
+  GitGraph,
   Hammer,
   Loader2,
   RefreshCw,
   UploadCloud,
 } from 'lucide-react'
 import { AppShell } from '@/components/layout/AppShell'
+import KnowledgeGraph from '@/components/KnowledgeGraph'
 import {
   getDataSpace,
   getDataSpaceTaskStatus,
@@ -573,6 +575,23 @@ export default function DataSpaceDetailPage() {
                   立即重建
                 </button>
               </div>
+            </section>
+          )}
+
+          {/* 知识图谱可视化 */}
+          {detail?.last_task_status === 'done' && (
+            <section style={cardStyle}>
+              <div style={sectionHeaderStyle}>
+                <div style={iconWrapStyle}><GitGraph size={16} /></div>
+                <div style={{ flex: 1 }}>
+                  <div style={sectionTitleStyle}>表关系图谱</div>
+                  <div style={sectionDescStyle}>
+                    交互式 ER 图——拖拽移动、滚轮缩放、悬停查看关联细节。
+                    颜色按业务域分类，连线颜色表示基数类型（绿=1:1 · 蓝=1:N · 红=N:N 虚线）。
+                  </div>
+                </div>
+              </div>
+              <KnowledgeGraph spaceId={spaceId} height={480} />
             </section>
           )}
 

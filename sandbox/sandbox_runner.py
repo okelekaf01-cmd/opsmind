@@ -54,6 +54,7 @@ import hashlib as _hl
 
 import plotly.express as px
 import plotly.graph_objects as go
+from scipy import stats as _scipy_stats
 
 OUTPUT_DIR = '/sandbox/output'
 _render_spec = []   # declare_chart / declare_table 的声明队列
@@ -127,6 +128,60 @@ def save_plotly(fig, filename, chart_type='custom', title=''):
     _pio.write_html(fig, f"{OUTPUT_DIR}/{filename}", include_plotlyjs='cdn', full_html=True)
     _manifest.append({"filename": filename, "chart_type": chart_type, "title": title})
     print(f"[chart:custom] {chart_type}: {title}")
+
+
+def ttest_groups(df, group_col, value_col, group_a, group_b):
+    \"\"\"独立样本 t 检验：比较两组在数值指标上的均值差异是否显著。
+    返回 {test, statistic, p_value, significant, mean_a, mean_b}。\"\"\"
+    a = df[df[group_col] == group_a][value_col].dropna()
+    b = df[df[group_col] == group_b][value_col].dropna()
+    stat, p = _scipy_stats.ttest_ind(a, b)
+    return {"test": "independent t-test", "statistic": float(stat), "p_value": float(p),
+            "significant": bool(p < 0.05), "mean_a": float(a.mean()), "mean_b": float(b.mean()),
+            "n_a": len(a), "n_b": len(b)}
+
+
+def anova_test(df, group_col, value_col):
+    \"\"\"单因素 ANOVA：检验多个组在数值指标上的均值是否存在显著差异。
+    返回 {test, statistic, p_value, significant, group_means}。\"\"\"
+    groups = [g[value_col].dropna().values for _, g in df.groupby(group_col)]
+    stat, p = _scipy_stats.f_oneway(*groups)
+    means = {str(k): float(g[value_col].mean()) for k, g in df.groupby(group_col)}
+    return {"test": "one-way ANOVA", "statistic": float(stat), "p_value": float(p),
+            "significant": bool(p < 0.05), "group_means": means}
+
+
+def chi2_test(df, col1, col2):
+    \"\"\"卡方独立性检验：判断两个分类变量是否相关。
+    返回 {test, statistic, p_value, dof, significant}。\"\"\"
+    table = pd.crosstab(df[col1], df[col2])
+    stat, p, dof, _ = _scipy_stats.chi2_contingency(table)
+    return {"test": "chi-square independence", "statistic": float(stat), "p_value": float(p),
+            "dof": int(dof), "significant": bool(p < 0.05)}
+
+
+def correlation_test(df, col1, col2, method='pearson'):
+    \"\"\"相关性检验：计算两个数值列的相关性及显著性。
+    method: 'pearson' | 'spearman'。
+    返回 {test, coefficient, p_value, significant}。\"\"\"
+    a = df[col1].dropna()
+    b = df[col2].dropna()
+    idx = a.index.intersection(b.index)
+    if method == 'pearson':
+        r, p = _scipy_stats.pearsonr(a[idx], b[idx])
+    else:
+        r, p = _scipy_stats.spearmanr(a[idx], b[idx])
+    return {"test": f"{method} correlation", "coefficient": float(r), "p_value": float(p),
+            "significant": bool(p < 0.05), "n": len(idx)}
+
+
+def proportion_ztest(count_a, nobs_a, count_b, nobs_b):
+    \"\"\"两样本比例 Z 检验：比较两组的转化率/比率是否显著不同。
+    返回 {test, statistic, p_value, significant, rate_a, rate_b}。\"\"\"
+    from statsmodels.stats.proportion import proportions_ztest
+    stat, p = proportions_ztest([count_a, count_b], [nobs_a, nobs_b])
+    return {"test": "two-sample proportion z-test", "statistic": float(stat), "p_value": float(p),
+            "significant": bool(p < 0.05), "rate_a": count_a / nobs_a, "rate_b": count_b / nobs_b}
 
 
 def _write_specs():
