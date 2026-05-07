@@ -104,36 +104,44 @@ type WorkspacePanel = 'tools' | 'status' | null
 // ── Module-level SSE store（组件 mount/unmount 不影响连接） ────
 // ChatPage 在 Next.js 路由切换时会 unmount，但 SSE stream 应该继续跑。
 // 此 store 存在模块作用域，不受 React 生命周期控制。
-const _globalStream = {
-  state: null as SessionStreamingState | null,
-  abortController: null as AbortController | null,
-  sessionId: null as string | null,
-  currentQuery: '' as string,
-  donePayload: {} as {
-    verified?: boolean; packId?: string; executionMode?: string; toolCallsLog?: unknown[]
-  },
-  _listeners: new Set<() => void>(),
-  subscribe(fn: () => void) {
-    this._listeners.add(fn)
-    return () => { this._listeners.delete(fn) }
-  },
-  _notify() {
-    this._listeners.forEach(fn => fn())
-  },
-  setState(updater: SessionStreamingState | null | ((prev: SessionStreamingState | null) => SessionStreamingState | null)) {
-    const next = typeof updater === 'function' ? updater(this.state) : updater
-    this.state = next
-    this._notify()
-  },
-  reset() {
-    this.state = null
-    this.abortController = null
-    this.sessionId = null
-    this.currentQuery = ''
-    this.donePayload = {}
-    this._notify()
-  },
-}
+const _globalStream = (() => {
+  type DoneP = { verified?: boolean; packId?: string; executionMode?: string; toolCallsLog?: unknown[] }
+  let _state: SessionStreamingState | null = null
+  let _abortController: AbortController | null = null
+  let _sessionId: string | null = null
+  let _currentQuery = ''
+  let _donePayload: DoneP = {}
+  const _listeners = new Set<() => void>()
+
+  return {
+    get state() { return _state },
+    set state(v) { _state = v },
+    get abortController() { return _abortController },
+    set abortController(v) { _abortController = v },
+    get sessionId() { return _sessionId },
+    set sessionId(v) { _sessionId = v },
+    get currentQuery() { return _currentQuery },
+    set currentQuery(v) { _currentQuery = v },
+    get donePayload() { return _donePayload },
+    set donePayload(v) { _donePayload = v },
+    subscribe(fn: () => void) {
+      _listeners.add(fn)
+      return () => { _listeners.delete(fn) }
+    },
+    setState(updater: SessionStreamingState | null | ((prev: SessionStreamingState | null) => SessionStreamingState | null)) {
+      _state = typeof updater === 'function' ? updater(_state) : updater
+      _listeners.forEach(fn => fn())
+    },
+    reset() {
+      _state = null
+      _abortController = null
+      _sessionId = null
+      _currentQuery = ''
+      _donePayload = {}
+      _listeners.forEach(fn => fn())
+    },
+  }
+})()
 
 // 浏览器标签页关闭时清理
 if (typeof window !== 'undefined') {
@@ -189,13 +197,9 @@ export default function ChatPage() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // 镜像 streaming 状态，供 finalize 在 updater 外部同步读取
-  // 现在 streaming 来自 _globalStream，ref 直接用 store 即可
-  const streamingRef = _globalStream
-
   // 标识当前正在流式的会话（防止跨会话污染）
   // 使用 store.sessionId 而非 local ref
-  const streamingSessionRef = useRef<string | null>(null)
+  const streamingSessionRef = _globalStream
   // done 事件携带的可信凭证字段
   // 使用 store.donePayload
 
