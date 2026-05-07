@@ -97,7 +97,9 @@ export function useSSE() {
     // Internal abort controller so the liveness timer can abort independently
     // of the caller's signal
     const abortController = new AbortController()
+    let intentionalAbort = false
     signal.addEventListener('abort', () => {
+      intentionalAbort = true
       clearLiveness()
       abortController.abort()
     })
@@ -149,7 +151,15 @@ export function useSSE() {
       onerror(err) {
         clearLiveness()
 
-        if ((err as Error)?.name === 'AbortError') return
+        // 只对用户主动停止（点击 Stop）的 AbortError 静默忽略；
+        // 浏览器后台切标签页也可能抛 AbortError，此时不 retry
+        if ((err as Error)?.name === 'AbortError') {
+          if (intentionalAbort) return
+          // 非主动中止 → 当作断联处理，不触发库自动重连
+          opts.onError('连接已断开，请重新发送消息')
+          opts.onDone()
+          throw err
+        }
 
         if (err instanceof Error && err.message === 'HTTP 409') {
           opts.onError('当前会话仍在处理中，请稍后再试')
