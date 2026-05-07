@@ -151,13 +151,15 @@ export function useSSE() {
       onerror(err) {
         clearLiveness()
 
-        // 只对用户主动停止（点击 Stop）的 AbortError 静默忽略；
-        // 浏览器后台切标签页也可能抛 AbortError，此时不 retry
+        // AbortError 三种来源：
+        //   1) intentionalAbort=true：用户点 Stop → 直接 return 静默（让上层处理结果）
+        //   2) Next.js 路由切换 / 组件 unmount：浏览器取消 fetch 抛 AbortError
+        //   3) 浏览器后台切标签页：同样抛 AbortError
+        // 第 2、3 两种情况，用户已离开聊天界面或在切换中，弹"连接已断开"反而吓人。
+        // 关键：throw err 阻止 @microsoft/fetch-event-source 自动重连（避免新 POST 撞 409 锁），
+        // 但不调用 onError / onDone（不污染 streaming 状态，用户切回可继续看完结果）。
         if ((err as Error)?.name === 'AbortError') {
           if (intentionalAbort) return
-          // 非主动中止 → 当作断联处理，不触发库自动重连
-          opts.onError('连接已断开，请重新发送消息')
-          opts.onDone()
           throw err
         }
 
