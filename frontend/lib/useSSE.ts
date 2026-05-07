@@ -112,6 +112,7 @@ export function useSSE() {
       },
       body: JSON.stringify({ session_id: sessionId, query, model_preset: modelPreset }),
       signal: abortController.signal,
+      openWhenHidden: true,
 
       async onopen(res) {
         if (!res.ok) {
