@@ -1,5 +1,9 @@
 'use client'
 
+// 禁用预渲染：避免 Next.js 16 把 chat 页缓存为静态 HTML（s-maxage=31536000）
+// 导致部署后请求命中旧预渲染产物，新代码不生效
+export const dynamic = 'force-dynamic'
+
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { flushSync } from 'react-dom'
