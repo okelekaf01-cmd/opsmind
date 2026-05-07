@@ -18,7 +18,7 @@ _LLM_TIMEOUT_BY_PRESET: dict[str, int] = {
 }
 
 _AGENT_TIMEOUT_BY_PRESET: dict[str, int] = {
-    "fast": 90,    # 简单任务足够
+    "fast": 180,   # 3 分钟 — 多步分析 + SYNTHESIS 足够
     "deep": 360,   # 6 分钟深度思考
     "pro":  720,   # 12 分钟旗舰任务
 }

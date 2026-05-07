@@ -53,7 +53,7 @@ _PRESETS: dict[ModelPreset, dict[ModelRole, RoleConfig]] = {
         ModelRole.FAST_PLAN:   RoleConfig("deepseek-v4-flash", timeout=30),
         ModelRole.STRUCT_JSON: RoleConfig("deepseek-v4-flash", timeout=30),
         ModelRole.INSIGHT:     RoleConfig("deepseek-v4-flash", timeout=120),
-        ModelRole.SYNTHESIS:   RoleConfig("deepseek-v4-flash", timeout=45),
+        ModelRole.SYNTHESIS:   RoleConfig("deepseek-v4-flash", timeout=60),
         ModelRole.ROUTE:       RoleConfig("deepseek-v4-flash", timeout=15),
     },
     ModelPreset.DEEP: {
@@ -61,7 +61,7 @@ _PRESETS: dict[ModelPreset, dict[ModelRole, RoleConfig]] = {
         ModelRole.FAST_PLAN:   RoleConfig("deepseek-v4-flash", timeout=30),
         ModelRole.STRUCT_JSON: RoleConfig("deepseek-v4-flash", timeout=30),
         ModelRole.INSIGHT:     RoleConfig("deepseek-v4-flash", thinking_mode=True, reasoning_effort="high", timeout=120),
-        ModelRole.SYNTHESIS:   RoleConfig("deepseek-v4-flash", timeout=45),
+        ModelRole.SYNTHESIS:   RoleConfig("deepseek-v4-flash", timeout=60),
         ModelRole.ROUTE:       RoleConfig("deepseek-v4-flash", timeout=15),
     },
     ModelPreset.PRO: {
@@ -69,7 +69,7 @@ _PRESETS: dict[ModelPreset, dict[ModelRole, RoleConfig]] = {
         ModelRole.FAST_PLAN:   RoleConfig("deepseek-v4-flash", timeout=30),
         ModelRole.STRUCT_JSON: RoleConfig("deepseek-v4-flash", timeout=30),
         ModelRole.INSIGHT:     RoleConfig("deepseek-v4-pro", thinking_mode=True, reasoning_effort="high", timeout=120),
-        ModelRole.SYNTHESIS:   RoleConfig("deepseek-v4-flash", timeout=45),
+        ModelRole.SYNTHESIS:   RoleConfig("deepseek-v4-flash", timeout=60),
         ModelRole.ROUTE:       RoleConfig("deepseek-v4-flash", timeout=15),
     },
 }

@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { flushSync } from 'react-dom'
 import { useAppContext }                  from '@/lib/context'
@@ -101,6 +101,48 @@ type SessionStreamingState = StreamingState & {
 
 type WorkspacePanel = 'tools' | 'status' | null
 
+// ── Module-level SSE store（组件 mount/unmount 不影响连接） ────
+// ChatPage 在 Next.js 路由切换时会 unmount，但 SSE stream 应该继续跑。
+// 此 store 存在模块作用域，不受 React 生命周期控制。
+const _globalStream = {
+  state: null as SessionStreamingState | null,
+  abortController: null as AbortController | null,
+  sessionId: null as string | null,
+  currentQuery: '' as string,
+  donePayload: {} as {
+    verified?: boolean; packId?: string; executionMode?: string; toolCallsLog?: unknown[]
+  },
+  _listeners: new Set<() => void>(),
+  subscribe(fn: () => void) {
+    this._listeners.add(fn)
+    return () => { this._listeners.delete(fn) }
+  },
+  _notify() {
+    this._listeners.forEach(fn => fn())
+  },
+  setState(updater: SessionStreamingState | null | ((prev: SessionStreamingState | null) => SessionStreamingState | null)) {
+    const next = typeof updater === 'function' ? updater(this.state) : updater
+    this.state = next
+    this._notify()
+  },
+  reset() {
+    this.state = null
+    this.abortController = null
+    this.sessionId = null
+    this.currentQuery = ''
+    this.donePayload = {}
+    this._notify()
+  },
+}
+
+// 浏览器标签页关闭时清理
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeunload', () => {
+    _globalStream.abortController?.abort()
+    _globalStream.reset()
+  })
+}
+
 // ── Page ──────────────────────────────────────────────────────
 
 export default function ChatPage() {
@@ -109,11 +151,13 @@ export default function ChatPage() {
   const { state, dispatch } = useAppContext()
   const { send }            = useSSE()
 
-  const [streaming,     setStreaming]     = useState<SessionStreamingState | null>(null)
-  const [currentQuery,  setCurrentQuery]  = useState('')
+  // 用 useSyncExternalStore 订阅模块级 store，组件 remount 时自动恢复
+  const streaming = useSyncExternalStore(
+    _globalStream.subscribe,
+    () => _globalStream.state,
+  )
   const [activePanel,   setActivePanel]   = useState<WorkspacePanel>(null)
   const [modelPreset,  setModelPreset]  = useState<'fast' | 'deep' | 'pro'>('fast')
-  const abortRef = useRef<AbortController | null>(null)
   // F8: attach_space URL 参数自动挂载
   const [attachToast, setAttachToast] = useState<string | null>(null)
   const attachHandledRef = useRef(false)
@@ -146,25 +190,20 @@ export default function ChatPage() {
   }, [])
 
   // 镜像 streaming 状态，供 finalize 在 updater 外部同步读取
-  const streamingRef = useRef<SessionStreamingState | null>(null)
-  streamingRef.current = streaming
+  // 现在 streaming 来自 _globalStream，ref 直接用 store 即可
+  const streamingRef = _globalStream
 
   // 标识当前正在流式的会话（防止跨会话污染）
+  // 使用 store.sessionId 而非 local ref
   const streamingSessionRef = useRef<string | null>(null)
   // done 事件携带的可信凭证字段
-  const donePayloadRef = useRef<{
-    verified?: boolean; packId?: string; executionMode?: string; toolCallsLog?: unknown[]
-  }>({})
+  // 使用 store.donePayload
 
+  // commitStreaming 现在写模块 store
   const commitStreaming = useCallback((
     updater: SessionStreamingState | null | ((prev: SessionStreamingState | null) => SessionStreamingState | null),
   ) => {
-    const next =
-      typeof updater === 'function'
-        ? (updater as (prev: SessionStreamingState | null) => SessionStreamingState | null)(streamingRef.current)
-        : updater
-    streamingRef.current = next
-    setStreaming(next)
+    _globalStream.setState(updater)
   }, [])
 
   // ── 发送消息 ─────────────────────────────────────────────────
@@ -173,10 +212,10 @@ export default function ChatPage() {
     // 用 ref 而非 state 做判断：commitStreaming 会同步更新 ref，
     // 防止 React 批量更新期间两次调用都通过 streaming===null 的检查
     if (!sid) return
-    if (streamingRef.current !== null) return
+    if (_globalStream.state !== null) return
 
-    setCurrentQuery(query)
-    streamingSessionRef.current = sid
+    _globalStream.currentQuery = query
+    _globalStream.sessionId = sid
 
     // 1. 添加用户消息到 context
     dispatch({
@@ -196,17 +235,17 @@ export default function ChatPage() {
 
     // 3. 发起 SSE
     const ac = new AbortController()
-    abortRef.current = ac
+    _globalStream.abortController = ac
 
     send(
       sid,
       query,
       {
         onMessage(msg) {
-          if (streamingSessionRef.current !== sid) return
+          if (_globalStream.sessionId !== sid) return
           if (msg.event === 'done') {
             const d = msg.data as Record<string, unknown>
-            donePayloadRef.current = {
+            _globalStream.donePayload = {
               verified:      d.verified as boolean | undefined,
               packId:        d.pack_id as string | undefined,
               executionMode: d.execution_mode as string | undefined,
@@ -335,12 +374,12 @@ export default function ChatPage() {
 
   // ── 流式完成 → 写入 context ──────────────────────────────────
   const finalize = useCallback((sid: string) => {
-    const prev = streamingRef.current
+    const prev = _globalStream.state
     if (!prev) return
     if (prev.sessionId !== sid) return
     if (prev.error) {
       dispatch({ type: 'SET_STREAMING', isStreaming: false })
-      streamingSessionRef.current = null
+      _globalStream.sessionId = null
       return
     }
 
@@ -361,7 +400,7 @@ export default function ChatPage() {
     if (!hasRenderableResult) {
       flushSync(() => commitStreaming(null))
       dispatch({ type: 'SET_STREAMING', isStreaming: false })
-      streamingSessionRef.current = null
+      _globalStream.sessionId = null
       return
     }
 
@@ -388,15 +427,15 @@ export default function ChatPage() {
           ? prev.preprocessingIssues
           : undefined,
         dbQueryExport:  prev.dbQueryExport,
-        verified:       donePayloadRef.current.verified,
-        packId:         donePayloadRef.current.packId,
-        executionMode:  donePayloadRef.current.executionMode,
-        toolCallsLog:   donePayloadRef.current.toolCallsLog as import('@/types').ToolCallLogEntry[] | undefined,
+        verified:       _globalStream.donePayload.verified,
+        packId:         _globalStream.donePayload.packId,
+        executionMode:  _globalStream.donePayload.executionMode,
+        toolCallsLog:   _globalStream.donePayload.toolCallsLog as import('@/types').ToolCallLogEntry[] | undefined,
       },
     })
-    donePayloadRef.current = {}
+    _globalStream.donePayload = {}
     dispatch({ type: 'SET_STREAMING', isStreaming: false })
-    streamingSessionRef.current = null
+    _globalStream.sessionId = null
   }, [dispatch])
 
   // ── 停止生成 ─────────────────────────────────────────────────
@@ -406,10 +445,10 @@ export default function ChatPage() {
   // 后端 ReAct 循环会在下一轮检查时退出（最多 1-3 秒），但锁已立即释放，
   // 用户可马上发新问题，不必等老 task 真正结束。
   const handleStop = useCallback(() => {
-    const sid = streamingSessionRef.current
+    const sid = _globalStream.sessionId
     if (sid) stopChat(sid)  // fire-and-forget：不 await，避免阻塞 UI
-    abortRef.current?.abort()
-    abortRef.current = null
+    _globalStream.abortController?.abort()
+    _globalStream.abortController = null
     commitStreaming(prev => prev ? {
       ...prev,
       error: true,
@@ -420,17 +459,17 @@ export default function ChatPage() {
 
   // ── 重新发送 ─────────────────────────────────────────────────
   const handleRetry = useCallback(() => {
-    const sid = streamingRef.current?.sessionId
+    const sid = _globalStream.state?.sessionId
     if (sid) stopChat(sid)  // 通知后端取消旧 task，防止旧结果污染新请求
-    abortRef.current?.abort()
-    abortRef.current = null
+    _globalStream.abortController?.abort()
+    _globalStream.abortController = null
     commitStreaming(null)
     dispatch({ type: 'SET_STREAMING', isStreaming: false })
-    if (currentQuery) {
+    if (_globalStream.currentQuery) {
       // 等本轮渲染后重发，避免 streaming 状态竞争
-      setTimeout(() => handleSend(currentQuery), 0)
+      setTimeout(() => handleSend(_globalStream.currentQuery), 0)
     }
-  }, [commitStreaming, currentQuery, handleSend, dispatch])
+  }, [commitStreaming, handleSend, dispatch])
 
   const handleTogglePanel = useCallback((panel: Exclude<WorkspacePanel, null>) => {
     setActivePanel(prev => (prev === panel ? null : panel))
