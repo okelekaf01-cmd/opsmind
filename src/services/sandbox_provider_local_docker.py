@@ -98,45 +98,52 @@ class LocalDockerSandboxProvider:
         charts_path = Path(os.environ.get("CHARTS_PATH") or _default_charts_path())
         job_id = str(uuid.uuid4())
 
-        # ── Step 1：准备输入 CSV 快照 ─────────────────────────────────────────
-        input_dir = jobs_base / job_id / "input"
-        try:
-            input_dir.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            return self._err(started_at, "provider_error", f"无法创建任务目录: {exc}")
+        # ── Step 1：根据 workspace_mode 走不同的输入准备 ──────────────────────
+        if request.workspace_mode:
+            # workspace 模式：不准备 input/data.csv 快照，沙箱直接挂载
+            # /srv/opsmind/sessions/{sid}/workspace 到容器的 /workspace。
+            dest_csv = ""
+        else:
+            input_dir = jobs_base / job_id / "input"
+            try:
+                input_dir.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                return self._err(started_at, "provider_error", f"无法创建任务目录: {exc}")
 
-        dest_csv = input_dir / "data.csv"
-        snapshot = Path(request.snapshot_path)
+            dest_csv_path = input_dir / "data.csv"
+            snapshot = Path(request.snapshot_path)
 
-        if not snapshot.exists():
-            return self._err(started_at, "missing_snapshot", f"数据快照不存在: {snapshot}")
+            if not snapshot.exists():
+                return self._err(started_at, "missing_snapshot", f"数据快照不存在: {snapshot}")
 
-        try:
-            suffix = snapshot.suffix.lower()
-            if suffix in (".xlsx", ".xls"):
-                import pandas as _pd
-                df = _pd.read_excel(snapshot)
-                df.to_csv(dest_csv, index=False, encoding="utf-8-sig")
-            elif suffix == ".parquet":
-                import pandas as _pd
-                df = _pd.read_parquet(snapshot)
-                df.to_csv(dest_csv, index=False, encoding="utf-8-sig")
-            elif suffix in (".csv", ".tsv", ".txt"):
-                shutil.copy2(snapshot, dest_csv)
-            else:
-                # 未知格式：尝试 pandas 自动检测并转 CSV
-                import pandas as _pd
-                df = _pd.read_parquet(snapshot) if suffix == ".parquet" else _pd.read_csv(snapshot)
-                df.to_csv(dest_csv, index=False, encoding="utf-8-sig")
-        except Exception as exc:
-            return self._err(started_at, "provider_error", f"准备输入数据失败: {exc}")
+            try:
+                suffix = snapshot.suffix.lower()
+                if suffix in (".xlsx", ".xls"):
+                    import pandas as _pd
+                    df = _pd.read_excel(snapshot)
+                    df.to_csv(dest_csv_path, index=False, encoding="utf-8-sig")
+                elif suffix == ".parquet":
+                    import pandas as _pd
+                    df = _pd.read_parquet(snapshot)
+                    df.to_csv(dest_csv_path, index=False, encoding="utf-8-sig")
+                elif suffix in (".csv", ".tsv", ".txt"):
+                    shutil.copy2(snapshot, dest_csv_path)
+                else:
+                    # 未知格式：尝试 pandas 自动检测并转 CSV
+                    import pandas as _pd
+                    df = _pd.read_parquet(snapshot) if suffix == ".parquet" else _pd.read_csv(snapshot)
+                    df.to_csv(dest_csv_path, index=False, encoding="utf-8-sig")
+            except Exception as exc:
+                return self._err(started_at, "provider_error", f"准备输入数据失败: {exc}")
+            dest_csv = str(dest_csv_path)
 
         # ── Step 2：调用沙箱服务 ──────────────────────────────────────────────
         payload = {
             "job_id": job_id,
             "session_id": request.session_id or "",
             "code": request.code,
-            "input_file_path": str(dest_csv),  # 沙箱服务在出错时用于读取列名
+            "input_file_path": dest_csv,
+            "workspace_mode": bool(request.workspace_mode),
         }
         http_timeout = float(request.timeout_seconds) + 10  # 留给网络往返的余量
 
@@ -164,7 +171,24 @@ class LocalDockerSandboxProvider:
                 },
             )
 
-        # ── Step 3：收集输出图表，复制到主应用 charts 目录 ────────────────────
+        # ── Step 3：收集产物 ─────────────────────────────────────────────────
+        # workspace_mode：LLM 写的 parquet 都在 /workspace（host 端 sessions/...），
+        # 不需要从 jobs/output 复制 chart 文件，纯粹拿 stdout/stderr 回流。
+        if request.workspace_mode:
+            logger.info(
+                "[sandbox:local_docker] job=%s ok (workspace_mode), time=%dms",
+                job_id[:8], elapsed_ms,
+            )
+            return SandboxExecutionResult(
+                provider=self.name,
+                status="success",
+                success=True,
+                execution_time_ms=elapsed_ms,
+                stdout=data.get("stdout", ""),
+                stderr=data.get("stderr", ""),
+                metadata={"job_id": job_id, "workspace_mode": True},
+            )
+
         artifacts, render_spec = self._collect_artifacts(
             sandbox_charts=data.get("charts", []),
             jobs_base=jobs_base,

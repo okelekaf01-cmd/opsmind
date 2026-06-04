@@ -100,6 +100,16 @@ async def upload_file(
     except Exception:
         raise HTTPException(status_code=500, detail=f"set_uploaded_file 失败: {traceback.format_exc()}")
 
+    # 新链路：把数据落到 session workspace，让 inspect_data / run_python / declare_chart 可见
+    try:
+        from src.services import workspace_manager
+        workspace_manager.adopt_upload(session_id, file_path)
+    except Exception as _ws_exc:  # workspace 落地失败不阻塞主上传流程
+        import logging as _logging
+        _logging.getLogger(__name__).warning(
+            "[upload] workspace adopt 失败 (session=%s): %s", session_id, _ws_exc,
+        )
+
     try:
         preview_df = df.head(5).fillna("")
         preview_df.columns = preview_df.columns.astype(str)

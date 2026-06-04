@@ -132,6 +132,15 @@ def delete_session(
     success = core.delete_session(session_id, user_id=current_user["id"])
     if not success:
         raise HTTPException(status_code=404, detail="会话不存在")
+    # 同步清理 session workspace 目录（含 LLM 写入的 parquet 等中间文件）
+    try:
+        from src.services import workspace_manager
+        workspace_manager.cleanup_session(session_id)
+    except Exception as _ws_exc:
+        import logging as _logging
+        _logging.getLogger(__name__).warning(
+            "[session.delete] workspace cleanup 失败 (session=%s): %s", session_id, _ws_exc,
+        )
     return DeleteSessionResponse(success=True)
 
 

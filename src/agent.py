@@ -177,6 +177,75 @@ class _DBExecuteSQLParams(BaseModel):
     purpose: Optional[str] = Field(None, description="本次查询的业务目的（一句话）")
     limit: Optional[int] = Field(None, description="行数上限，默认 1000，最大 10000")
 
+
+# ── 新工作流参数（workspace + inspect + declare 链路） ────────────────────────
+
+class _InspectDataParams(BaseModel):
+    file: Optional[str] = Field(None, description=(
+        "workspace 内的相对文件名（如 'data.csv' / 'cleaned.parquet'）。"
+        "不填则列出 workspace 下全部文件（档1，ls 风格）。"
+    ))
+    columns: Optional[List[str]] = Field(None, description=(
+        "要深入查看的列名列表（仅在 file 已指定时生效）。"
+    ))
+    deep: Optional[bool] = Field(None, description=(
+        "True 表示对 columns 深挖统计（分位数/直方图/outlier）；与 sample 互斥。"
+    ))
+    sample: Optional[int] = Field(None, description=(
+        "返回指定列前 N 个原始取值（1-20）；与 deep 互斥，sample 优先。"
+    ))
+
+
+class _RunPythonParams(BaseModel):
+    code: str = Field(description=(
+        "完整 Python 代码，在 workspace 目录中执行。"
+        "已注入 pandas (pd)、numpy (np)、scipy.stats (_scipy_stats)；"
+        "工作目录已 chdir 到 /workspace，直接用相对路径读写文件即可。"
+        "禁止写绘图代码（matplotlib/plotly/seaborn）——图表请用 declare_chart 工具生成。"
+        "可用统计辅助：ttest_groups / anova_test / chi2_test / correlation_test / proportion_ztest。"
+        "标准用法：先 inspect_data 看 schema，再 run_python 做清洗/聚合并 to_parquet('xxx.parquet')，"
+        "随后 inspect_data 验证产出，最后用 declare_chart 渲染图表。"
+    ))
+    description: Optional[str] = Field(None, description="本次执行意图，一句话（用于进度展示）")
+
+
+class _DeclareChartParams(BaseModel):
+    data_file: str = Field(description=(
+        "workspace 内的相对路径（如 'cleaned.parquet'），数据必须已经聚合好。"
+        "由 host 端直接读取并渲染，不进沙箱。"
+    ))
+    chart_type: str = Field(description=(
+        "图表类型，与 lookup_chart_params 返回值对齐"
+        "（bar / line / pie / scatter / grouped_bar / waterfall / funnel / ...）"
+    ))
+    title: Optional[str] = Field("", description="图表标题（用于前端展示，非列名）")
+    params: Optional[Dict[str, Any]] = Field(None, description=(
+        "chart-type 专属参数（x_col / y_col / color_col / agg_func 等）。"
+        "调用前请先用 lookup_chart_params(chart_type) 查询合法字段名。"
+    ))
+
+
+class _DeclareTableParams(BaseModel):
+    data_file: str = Field(description="workspace 内的相对路径，由 host 端读取并渲染表格")
+    table_type: str = Field(description=(
+        "表格类型："
+        "basic_stats / crosstab / pivot / groupby / sorted / correlation / comparison / trend"
+    ))
+    title: Optional[str] = Field("", description="表格标题")
+    params: Optional[Dict[str, Any]] = Field(None, description=(
+        "table-type 专属参数（value_cols / group_col / sort_col 等）。"
+    ))
+
+
+class _FinalizeAnalysisParams(BaseModel):
+    message: str = Field(description=(
+        "面向用户的最终中文回答。"
+        "图表/表格可用 [[chart_ref:xxx]] 或 [[table_ref:xxx]] 内联占位符插入"
+        "（ref 来自 declare_chart / declare_table 的返回值）。"
+        "未显式插入的图表会按调用顺序追加到答复末尾。"
+    ))
+
+
 class _PlanOutput(BaseModel):
     """plan_analysis 工具返回值的结构契约，用于校验数据引擎输出。"""
     success: bool
@@ -264,6 +333,52 @@ TOOLS: List[Dict] = [
         "写 run_code 前调用此工具确认参数名，避免因参数名不对导致渲染失败。"
         "一次可查询多个图表类型。",
         _LookupChartParams,
+    ),
+    # ── 新工作流（workspace + inspect + declare） ──────────────────────────────
+    _make_tool(
+        "inspect_data",
+        "探查 workspace 文件结构。"
+        "不带参数 → 列出 workspace 下所有文件（rows/n_cols 元数据）；"
+        "传 file → 返回该文件 schema + 每列 role_hint (含 confidence)；"
+        "传 file + columns + sample=N → 返回这些列的前 N 条原始取值；"
+        "传 file + columns + deep=True → 返回数值列分位数/outlier/直方图深挖。"
+        "deep 与 sample 互斥，sample 优先。该工具不进沙箱，毫秒级返回。"
+        "当 role_hint confidence 是 medium/low 时，再用 deep 或 sample 复核。",
+        _InspectDataParams,
+    ),
+    _make_tool(
+        "run_python",
+        "在沙箱中执行 Python 代码做清洗/聚合/计算。"
+        "工作目录已切到 /workspace，已注入 pandas/numpy/scipy.stats 及 5 个统计检验辅助。"
+        "禁止写绘图代码（plotly/matplotlib/seaborn）；图表统一由 declare_chart 渲染。"
+        "用法：读 workspace 内的 csv/parquet → pandas 处理 → df.to_parquet('xxx.parquet') 写回 workspace。"
+        "下一步通常先 inspect_data 验证产出，再 declare_chart 渲染。",
+        _RunPythonParams,
+    ),
+    _make_tool(
+        "declare_chart",
+        "host 端渲染图表（不进沙箱、毫秒级）。data_file 必须是 workspace 已存在的相对路径。"
+        "数据应已经聚合到目标粒度——declare_chart 直接按 chart_type 的契约调用对应 Plotly 渲染函数。"
+        "调用前先用 lookup_chart_params(chart_type) 查清楚 params 的合法字段名。"
+        "成功返回 {success: true, ref: 'sandbox_<sid>_<idx>_<chart_type>'}；"
+        "在最终回答里用 [[chart_ref:<ref>]] 即可插入到指定位置。",
+        _DeclareChartParams,
+    ),
+    _make_tool(
+        "declare_table",
+        "host 端渲染表格。table_type ∈ "
+        "{basic_stats, crosstab, pivot, groupby, sorted, correlation, comparison, trend}。"
+        "和 declare_chart 同样要求 data_file 已存在于 workspace，且 params 与 TABLE_RENDER_SPEC 对齐。"
+        "成功返回的 ref 可在最终回答中用 [[table_ref:<ref>]] 插入。",
+        _DeclareTableParams,
+    ),
+    _make_tool(
+        "finalize_analysis",
+        "在所有 declare_chart / declare_table 都完成后调用，结束本轮分析并给出面向用户的最终回答。"
+        "message 是中文回答正文，可在其中内联 [[chart_ref:xxx]] 与 [[table_ref:xxx]] 占位符；"
+        "未显式插入的资源会按调用顺序追加到答复末尾。"
+        "调用此工具后不要再调用其他工具——一旦 finalize 后框架立即收尾。",
+        _FinalizeAnalysisParams,
     ),
     _make_tool(
         "export_to_excel",
@@ -1686,6 +1801,60 @@ class OpsMindAgent:
             elif name == "lookup_chart_params":
                 return self._handle_lookup_chart_params(args.get("chart_types", []))
 
+            # ── 新工作流：workspace + inspect + declare 链路 ───────────────────
+            elif name == "inspect_data":
+                if not session_id:
+                    return json.dumps({"error": "inspect_data 需要 session_id"}, ensure_ascii=False)
+                return self._handle_inspect_data(
+                    session_id=session_id,
+                    file=args.get("file"),
+                    columns=args.get("columns"),
+                    deep=bool(args.get("deep")) if args.get("deep") is not None else False,
+                    sample=args.get("sample"),
+                )
+
+            elif name == "run_python":
+                if not session_id:
+                    return json.dumps({"error": "run_python 需要 session_id"}, ensure_ascii=False)
+                if not args.get("code", "").strip():
+                    return json.dumps({"error": "code 参数不能为空"}, ensure_ascii=False)
+                return self._handle_run_python(
+                    code=args["code"],
+                    session_id=session_id,
+                    description=args.get("description", ""),
+                    progress_callback=progress_callback,
+                    agent_trace=agent_trace,
+                )
+
+            elif name == "declare_chart":
+                if not session_id:
+                    return json.dumps({"error": "declare_chart 需要 session_id"}, ensure_ascii=False)
+                return self._handle_declare_chart(
+                    session_id=session_id,
+                    data_file=args.get("data_file", ""),
+                    chart_type=args.get("chart_type", ""),
+                    title=args.get("title", "") or "",
+                    params=args.get("params") or {},
+                    progress_callback=progress_callback,
+                )
+
+            elif name == "declare_table":
+                if not session_id:
+                    return json.dumps({"error": "declare_table 需要 session_id"}, ensure_ascii=False)
+                return self._handle_declare_table(
+                    session_id=session_id,
+                    data_file=args.get("data_file", ""),
+                    table_type=args.get("table_type", ""),
+                    title=args.get("title", "") or "",
+                    params=args.get("params") or {},
+                    progress_callback=progress_callback,
+                )
+
+            elif name == "finalize_analysis":
+                return self._handle_finalize_analysis(
+                    message=args.get("message", "") or "",
+                )
+
             elif name == "export_to_excel":
                 fp = args.get("file_path") or file_path or db_exported_fp
                 if not fp:
@@ -1784,6 +1953,10 @@ class OpsMindAgent:
         "db_execute_sql": ["sql"],
         "run_code": ["code"],
         "lookup_chart_params": ["chart_types"],
+        "run_python": ["code"],
+        "declare_chart": ["data_file", "chart_type"],
+        "declare_table": ["data_file", "table_type"],
+        "finalize_analysis": ["message"],
     }
 
     def _pre_tool_hook(self, tool_name: str, args: Dict) -> Optional[str]:
@@ -1803,15 +1976,35 @@ class OpsMindAgent:
                     ensure_ascii=False,
                 )
 
-        # ── run_code：阻断危险系统调用 ────────────────────────────────────
-        if tool_name == "run_code":
+        # ── run_code / run_python：阻断危险系统调用 ────────────────────────
+        if tool_name in ("run_code", "run_python"):
             code = str(args.get("code", ""))
             for pattern, label in self._RUN_CODE_DANGER_PATTERNS:
                 if re.search(pattern, code):
                     return json.dumps(
-                        {"error": f"硬约束拦截：run_code 检测到危险操作 {label}，禁止执行"},
+                        {"error": f"硬约束拦截：{tool_name} 检测到危险操作 {label}，禁止执行"},
                         ensure_ascii=False,
                     )
+            # run_python 额外阻断绘图相关 import / 调用（必须用 declare_chart）
+            if tool_name == "run_python":
+                _drawing_patterns = [
+                    (r"\bimport\s+matplotlib", "matplotlib"),
+                    (r"\bimport\s+seaborn", "seaborn"),
+                    (r"\bimport\s+plotly", "plotly"),
+                    (r"from\s+matplotlib", "matplotlib"),
+                    (r"from\s+seaborn", "seaborn"),
+                    (r"from\s+plotly", "plotly"),
+                    (r"\.write_html\s*\(", "write_html()"),
+                    (r"\.savefig\s*\(", "savefig()"),
+                ]
+                for pat, label in _drawing_patterns:
+                    if re.search(pat, code):
+                        return json.dumps({
+                            "error": (
+                                f"硬约束拦截：run_python 内禁止使用 {label}。"
+                                f"图表/表格请用 declare_chart / declare_table 工具生成。"
+                            )
+                        }, ensure_ascii=False)
 
         # ── 通用：必填参数非空验证 ────────────────────────────────────────
         for param in self._REQUIRED_PARAMS.get(tool_name, []):
@@ -1861,6 +2054,28 @@ class OpsMindAgent:
         if tool_name == "lookup_chart_params":
             types = args.get("chart_types", [])
             return (f"查阅图表参数：{', '.join(types)}")[:60]
+        if tool_name == "inspect_data":
+            f = args.get("file")
+            cols = args.get("columns") or []
+            if f and cols:
+                tag = "深挖" if args.get("deep") else ("看样" if args.get("sample") else "看列")
+                return f"探查 {f}.{tag} {','.join(cols)}"[:60]
+            if f:
+                return f"探查 {f}"[:60]
+            return "列 workspace 文件"[:60]
+        if tool_name == "run_python":
+            desc = (args.get("description") or "").strip()
+            return (f"workspace Python：{desc}" if desc else "workspace Python 计算")[:60]
+        if tool_name == "declare_chart":
+            ct = args.get("chart_type", "")
+            t = args.get("title") or ""
+            return (f"声明图表 {ct}：{t}")[:60]
+        if tool_name == "declare_table":
+            tt = args.get("table_type", "")
+            t = args.get("title") or ""
+            return (f"声明表格 {tt}：{t}")[:60]
+        if tool_name == "finalize_analysis":
+            return "提交最终回答"
         return tool_name[:60]
 
     def _record_trace(
@@ -2280,6 +2495,9 @@ class OpsMindAgent:
             return False
 
         analysis_result = self._last_analysis_result or {}
+        if tool_name == "finalize_analysis":
+            # 显式收尾路径：finalize_analysis 一旦成功就立即触发整理回答
+            return bool(tool_result.get("finalized")) or analysis_result.get("pre_finalized") is True
         if tool_name == "execute_analysis":
             return analysis_result.get("status") == "success"
         if tool_name == "run_code":
@@ -2296,6 +2514,9 @@ class OpsMindAgent:
     ) -> str:
         """Summarize a successful analysis result without reopening tool use."""
         analysis_result = self._last_analysis_result or {}
+        # 显式 finalize_analysis 已经给出最终回答，跳过二次 LLM 润色
+        if analysis_result.get("pre_finalized"):
+            return str(analysis_result.get("response") or "").strip() or "（分析已完成）"
         base_text = str(analysis_result.get("response") or "").strip()
 
         chart_items = analysis_result.get("chart_items")
@@ -2391,6 +2612,11 @@ class OpsMindAgent:
             "db_sample_table": "正在采样表数据...",
             "db_execute_sql": "正在执行 SQL 查询...",
             "lookup_chart_params": "正在查阅图表参数规范...",
+            "inspect_data": "正在探查 workspace 数据...",
+            "run_python": "正在 workspace 中跑 Python...",
+            "declare_chart": "正在渲染图表...",
+            "declare_table": "正在渲染表格...",
+            "finalize_analysis": "正在整理最终回答...",
         }.get(tool_name, f"正在执行 {tool_name} ...")
 
     # ─────────────────────────────────────────────────────────────────────────
@@ -2951,6 +3177,273 @@ class OpsMindAgent:
                 len(render_errors), any_render_failure,
             )
         return json.dumps(result_payload, ensure_ascii=False)
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # 新工作流处理器：inspect_data / run_python / declare_chart / declare_table / finalize_analysis
+    # ─────────────────────────────────────────────────────────────────────────
+
+    def _next_declare_idx(self) -> int:
+        """累积器序号：现有 chart_items + table_items 总数即下一张资源的 idx。"""
+        prev = self._last_analysis_result or {}
+        return len(prev.get("chart_items") or []) + len(prev.get("table_items") or [])
+
+    @staticmethod
+    def _session_short(session_id: Optional[str]) -> str:
+        return (session_id or "anon").replace("-", "")[:8] or "anon"
+
+    def _handle_inspect_data(
+        self,
+        session_id: str,
+        file: Optional[str] = None,
+        columns: Optional[List[str]] = None,
+        deep: bool = False,
+        sample: Optional[int] = None,
+    ) -> str:
+        """探查 workspace 文件结构（不进沙箱）。"""
+        from src.services import data_profiler
+        try:
+            result = data_profiler.inspect(
+                session_id=session_id,
+                file=file,
+                columns=columns,
+                deep=deep,
+                sample=sample,
+            )
+        except ValueError as exc:
+            return json.dumps({"error": str(exc)}, ensure_ascii=False)
+        except Exception as exc:
+            logger.error("[Agent] inspect_data 异常: %s", exc, exc_info=True)
+            return json.dumps({"error": f"inspect_data 失败: {exc}"}, ensure_ascii=False)
+        return json.dumps(result, ensure_ascii=False, default=str)
+
+    def _handle_run_python(
+        self,
+        code: str,
+        session_id: str,
+        description: str = "",
+        progress_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+        agent_trace: Optional[List[Dict[str, Any]]] = None,
+    ) -> str:
+        """workspace 模式跑 Python 代码：挂载 session workspace，纯计算路径。"""
+        from src.services import workspace_manager
+        from src.services.declare_renderer import scrub_stderr
+        from src.services.sandbox_runner import SandboxRunner
+        from src.services.sandbox_types import SandboxExecutionRequest, SandboxSettings
+
+        label = description or "run_python"
+        self._record_trace(agent_trace, progress_callback, f"workspace 沙箱：{label}", phase="sandbox_exec")
+        self._emit_progress(progress_callback, "status", {"message": "正在 workspace 中执行 Python..."})
+
+        # 提前确保 workspace 存在
+        try:
+            workspace_manager.init_session(session_id)
+        except ValueError as exc:
+            return json.dumps({"error": str(exc)}, ensure_ascii=False)
+
+        _t_run = monotonic()
+        settings = SandboxSettings.from_env()
+        runner = SandboxRunner(settings=settings)
+        request = SandboxExecutionRequest(
+            query=description,
+            code=code,
+            snapshot_path="",
+            session_id=session_id,
+            timeout_seconds=settings.timeout_seconds,
+            workspace_mode=True,
+        )
+
+        result = runner.run(request)
+        duration_ms = int((monotonic() - _t_run) * 1000)
+
+        if not result.success:
+            err_text = scrub_stderr(result.stderr or result.error_message or "", session_id)
+            return json.dumps({
+                "success": False,
+                "error_type": result.error_type or "runtime",
+                "stderr": err_text[:4000],
+                "execution_time_ms": duration_ms,
+            }, ensure_ascii=False)
+
+        # 配额检查（host 端，sandbox 内无法约束）
+        quota_err = workspace_manager.check_quota(session_id)
+        stdout_text = result.stdout or ""
+        warning: Optional[str] = None
+        if quota_err:
+            warning = quota_err
+            logger.warning("[Agent] run_python workspace 超限: %s", quota_err)
+
+        payload: Dict[str, Any] = {
+            "success": True,
+            "stdout": stdout_text[:8000],
+            "execution_time_ms": duration_ms,
+        }
+        # 把 workspace 当前文件清单回流给 LLM，省一次 inspect_data 调用
+        try:
+            payload["workspace_files"] = [f["name"] for f in workspace_manager.list_files(session_id)]
+        except Exception:
+            pass
+        if warning:
+            payload["warning"] = warning
+        return json.dumps(payload, ensure_ascii=False)
+
+    def _accumulate_chart_item(
+        self,
+        item: Dict[str, Any],
+        progress_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+    ) -> None:
+        prev = self._last_analysis_result or {}
+        self._last_analysis_result = {
+            **prev,
+            "success": True,
+            "sandbox": True,  # 复用现有 _build_result 的 sandbox 分支
+            "chart_items": (prev.get("chart_items") or []) + [item],
+            "table_items": prev.get("table_items") or [],
+        }
+        self._emit_progress(progress_callback, "charts", {"files": [item]})
+
+    def _accumulate_table_item(
+        self,
+        item: Dict[str, Any],
+        progress_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+    ) -> None:
+        prev = self._last_analysis_result or {}
+        self._last_analysis_result = {
+            **prev,
+            "success": True,
+            "sandbox": True,
+            "chart_items": prev.get("chart_items") or [],
+            "table_items": (prev.get("table_items") or []) + [item],
+        }
+        self._emit_progress(progress_callback, "tables", {"files": [item]})
+
+    def _handle_declare_chart(
+        self,
+        session_id: str,
+        data_file: str,
+        chart_type: str,
+        title: str,
+        params: Dict[str, Any],
+        progress_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+    ) -> str:
+        from src.services import declare_renderer
+        if not data_file:
+            return json.dumps({"error": "data_file 不能为空"}, ensure_ascii=False)
+        if not chart_type:
+            return json.dumps({"error": "chart_type 不能为空"}, ensure_ascii=False)
+
+        idx = self._next_declare_idx()
+        # ref_idx 拼上 session_short，避免跨 session 文件名冲突
+        prefixed_idx = f"{self._session_short(session_id)}_{idx}"
+        item = declare_renderer.render_chart(
+            session_id=session_id,
+            data_file=data_file,
+            chart_type=chart_type,
+            title=title,
+            params=params or {},
+            ref_idx=prefixed_idx,
+            charts_path=self.charts_path,
+        )
+        if item.get("error"):
+            return json.dumps({
+                "success": False,
+                "error": item["error"],
+            }, ensure_ascii=False)
+
+        self._accumulate_chart_item(item, progress_callback)
+        return json.dumps({
+            "success": True,
+            "ref": item["ref"],
+            "chart_type": item["chart_type"],
+            "filename": item["filename"],
+        }, ensure_ascii=False)
+
+    def _handle_declare_table(
+        self,
+        session_id: str,
+        data_file: str,
+        table_type: str,
+        title: str,
+        params: Dict[str, Any],
+        progress_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+    ) -> str:
+        from src.services import declare_renderer
+        if not data_file:
+            return json.dumps({"error": "data_file 不能为空"}, ensure_ascii=False)
+        if not table_type:
+            return json.dumps({"error": "table_type 不能为空"}, ensure_ascii=False)
+
+        idx = self._next_declare_idx()
+        prefixed_idx = f"{self._session_short(session_id)}_{idx}"
+        item = declare_renderer.render_table(
+            session_id=session_id,
+            data_file=data_file,
+            table_type=table_type,
+            title=title,
+            params=params or {},
+            ref_idx=prefixed_idx,
+            charts_path=self.charts_path,
+        )
+        if item.get("error"):
+            return json.dumps({
+                "success": False,
+                "error": item["error"],
+            }, ensure_ascii=False)
+
+        self._accumulate_table_item(item, progress_callback)
+        return json.dumps({
+            "success": True,
+            "ref": item["ref"],
+            "table_type": item["table_type"],
+            "filename": item["filename"],
+        }, ensure_ascii=False)
+
+    def _handle_finalize_analysis(self, message: str) -> str:
+        """显式收尾：把 LLM 写的最终回答（含 [[chart_ref:xxx]] 占位符）存起来，触发 finalize。"""
+        prev = self._last_analysis_result or {}
+        chart_items = prev.get("chart_items") or []
+        table_items = prev.get("table_items") or []
+        chart_refs = [c.get("ref") for c in chart_items if c.get("ref")]
+        table_refs = [t.get("ref") for t in table_items if t.get("ref")]
+
+        text = str(message or "").strip()
+        if not text:
+            return json.dumps({
+                "success": False,
+                "error": "message 不能为空，请给出面向用户的最终中文回答",
+            }, ensure_ascii=False)
+
+        # A 主：解析 LLM 写的 [[chart_ref:xxx]] / [[table_ref:xxx]]
+        blocks = parse_response_blocks(
+            text,
+            available_chart_refs=chart_refs,
+            available_table_refs=table_refs,
+        )
+        # B 兜底：没出现的 ref 按累积顺序追加到末尾
+        matched = {b.get("ref") for b in blocks if b.get("type") in {"chart_ref", "table_ref"}}
+        for ref in chart_refs:
+            if ref and ref not in matched:
+                blocks.append({"type": "chart_ref", "ref": ref})
+        for ref in table_refs:
+            if ref and ref not in matched:
+                blocks.append({"type": "table_ref", "ref": ref})
+
+        self._last_analysis_result = {
+            **prev,
+            "success": True,
+            "sandbox": True,           # 让 _is_terminal_analysis_tool_success 命中
+            "pre_finalized": True,     # 让 _build_completed_analysis_answer 直接返回 message
+            "response": text,
+            "response_blocks": blocks,
+            "chart_items": chart_items,
+            "table_items": table_items,
+        }
+
+        return json.dumps({
+            "success": True,
+            "finalized": True,
+            "chart_count": len(chart_items),
+            "table_count": len(table_items),
+        }, ensure_ascii=False)
 
     # ─────────────────────────────────────────────────────────────────────────
     # 辅助方法
@@ -4357,43 +4850,48 @@ tr:hover{{background:#eff6ff}}
                     "你不是执行者，你是审查者。每轮做两件事：\n"
                     "  1. 收敛判断：当前结果是否已满足用户需求？\n"
                     "     → 是：直接输出结论，不再调用任何工具\n"
-                    "     → 否：选择下一步路径（两条路互斥，选一条走完）\n"
-                    "  2. 路径选择（二选一，不叠加）：\n"
+                    "     → 否：选择下一步路径\n"
+                    "  2. 路径选择（首选 workspace 新链路）：\n"
+                    "     【workspace 新链路 — 推荐】\n"
+                    "       inspect_data() → inspect_data(file=...) → run_python(写 parquet) →\n"
+                    "       inspect_data(file=parquet) 验证 → lookup_chart_params →\n"
+                    "       declare_chart / declare_table（多次） → finalize_analysis(message)\n"
+                    "       适用：所有数据分析任务，先理解再产出，单点错误成本低\n"
+                    "     【run_code 一锅出 — 降级】\n"
+                    "       get_data_info → lookup_chart_params → run_code\n"
+                    "       仅当新链路连续 2 次失败时使用\n"
                     "     【标准路径】get_data_info → plan_analysis → execute_analysis\n"
-                    "       适用：用户要标准图表/统计，原始列直接聚合即可\n"
-                    "       例：各区域销售额、产品占比、月度排名\n"
-                    "     【代码路径】get_data_info → lookup_chart_params → run_code\n"
-                    "       适用：需要自定义计算、衍生指标、用户指定逻辑\n"
-                    "       例：同比/环比、移动平均、RFM评分、cohort、统计检验、自定义图表\n"
-                    "       先 lookup_chart_params 确认参数名，再 run_code 一次解决，不叠加 execute_analysis\n\n"
-                    "收敛条件（满足任一即停止）：\n"
-                    "- execute_analysis 成功返回图表/洞察\n"
-                    "- run_code 成功执行并输出结论\n"
-                    "- 已重试 2 次仍失败 → 告知用户原因，不再重试\n\n"
-                    "【重试】run_code 失败 → 根据 available_columns 修正列名后重试，最多 2 次\n\n"
+                    "       仅当用户明确要求经典图表/标准统计时\n\n"
+                    "收敛条件：finalize_analysis 成功 / execute_analysis 成功 / run_code 成功 / 重试 2 次仍失败\n\n"
                 )
             else:
                 routing_block = (
-                    "数据分析路由规则（先判断再选路）：\n"
-                    "  【首选路径】get_data_info → lookup_chart_params → run_code\n"
-                    "    适用：几乎所有分析任务（pandas 自由预处理 + declare_chart 声明图表）\n"
-                    "    先 lookup_chart_params 确认参数名，再 run_code；失败则根据 available_columns 修正后重试，最多 2 次\n"
-                    "  【降级路径】get_data_info → plan_analysis → execute_analysis\n"
-                    "    适用：run_code 连续 2 次失败后自动降级\n\n"
+                    "数据分析路由规则（首选 workspace 新链路）：\n"
+                    "  【workspace 新链路 — 推荐】\n"
+                    "    inspect_data → run_python（清洗/聚合，写 parquet）→\n"
+                    "    inspect_data 验证 → lookup_chart_params → declare_chart × N → finalize_analysis\n"
+                    "    优点：每步独立可纠错，列名错误毫秒级反馈，单点失败不需要重跑全流程\n"
+                    "  【run_code 一锅出 — 降级】\n"
+                    "    get_data_info → lookup_chart_params → run_code\n"
+                    "    仅当新链路连续失败时降级使用\n\n"
                 )
 
             return (
                 base
                 + "【当前模式：数据分析 + 混合智能】\n"
                 + f"已上传文件：{file_path}\n\n"
-                + "你拥有以下工具：\n"
+                + "你拥有以下工具（按推荐顺序）：\n"
                 + "1. query_knowledge_base：查询企业知识库（政策/制度/规范/流程/薪资/报销等）\n"
                 + "2. search_product_docs：OpsMind 产品操作手册（用户问如何使用产品时调用）\n"
-                + "3. get_data_info：获取数据文件结构（列名、类型、缺失率、高基数标记）\n"
-                + "4. lookup_chart_params：查询图表类型的具体参数名（写 declare_chart 前必调）\n"
-                + "5. run_code：在安全沙箱中执行 Python 分析代码，直接生成图表和分析结论\n"
-                + "6. plan_analysis：制定分析计划（确定图表/表格类型和列映射），不渲染图表\n"
-                + "7. execute_analysis：执行分析计划（渲染图表、生成表格、撰写洞察）\n"
+                + "── workspace 新链路（首选） ──\n"
+                + "3. inspect_data：探查 workspace 文件 / 单文件 schema + role_hint / 深挖统计 / 看样\n"
+                + "4. run_python：在 workspace 中执行 Python，做 pandas 清洗/聚合并写 parquet\n"
+                + "5. lookup_chart_params：查询图表/表格类型的合法参数名\n"
+                + "6. declare_chart：host 端渲染图表（不进沙箱、毫秒级），从 workspace 读 parquet\n"
+                + "7. declare_table：host 端渲染表格\n"
+                + "8. finalize_analysis：提交最终答复（含 [[chart_ref:xxx]] 占位符），结束本轮\n"
+                + "── 兼容路径 ──\n"
+                + "9. get_data_info / plan_analysis / execute_analysis / run_code：旧链路，仅在新链路失败时降级使用\n"
                 + "\n"
                 + "工作原则：\n"
                 + "- 知识类问题（政策/制度/流程）→ 直接调用 query_knowledge_base，无需数据工具\n"
@@ -4401,7 +4899,26 @@ tr:hover{{background:#eff6ff}}
                 + "- 混合问题（既要知识库又要分析）→ 先 query_knowledge_base，再走数据分析流程\n"
                 + "- 延续上次分析（换图/对比/追问）→ 利用已有分析记忆，只调用必要工具\n\n"
                 + routing_block
-                + ("run_code 编写规范：\n"
+                + ("workspace 新链路使用要点：\n"
+                   "- workspace 是会话级持久目录（容器内 /workspace，主机持久化）。\n"
+                   "  上传的原始数据已落在 workspace 根的 data.csv（或 data.parquet）。\n"
+                   "- inspect_data() 不带参 → 看有哪些文件；inspect_data(file='data.csv') → 看 schema。\n"
+                   "  当某列的 confidence 是 medium 或 low，再 inspect_data(file=..., columns=[c], deep=True)\n"
+                   "  或 sample=5 复核后再决定是否当作分类轴/数值轴。\n"
+                   "- run_python：写 pandas 代码，结果用 df.to_parquet('xxx.parquet') 写回 workspace。\n"
+                   "  禁止在 run_python 里写绘图代码（matplotlib/plotly/seaborn）—— hook 会硬拦截。\n"
+                   "  写完 parquet 后【一定要】inspect_data(file='xxx.parquet') 验证一次，确认列名/行数。\n"
+                   "- declare_chart：参数中 data_file 必须是 workspace 已存在的相对路径（如 'agg.parquet'）。\n"
+                   "  config 字段名由 lookup_chart_params 给出，错了会毫秒级返回友好错误，按提示改即可。\n"
+                   "  每次成功调用返回 {success:true, ref:'sandbox_xxx_N_bar'}，把这个 ref 记下来。\n"
+                   "- declare_table 同理。\n"
+                   "- 所有图表/表格 declare 完成后，调用 finalize_analysis(message=...)：\n"
+                   "    · message 是面向用户的中文最终回答；\n"
+                   "    · 在文中以 [[chart_ref:<ref>]] 或 [[table_ref:<ref>]] 单独成行插入图/表占位符；\n"
+                   "    · 未显式插入的资源会按调用顺序追加到答复末尾；\n"
+                   "    · 调用 finalize_analysis 后立即收尾，不要再调任何工具。\n"
+                   "\n"
+                   "run_code 编写规范（仅在新链路失败降级时才用）：\n"
                    "- 每次 run_code 是全新独立容器，上次定义的变量本次不可用，必须自给自足\n"
                    "- df 已预注入（原始数据），OUTPUT_DIR 已预注入，无需读取文件\n"
                    "- 用 pandas 自由做计算（衍生列、pivot、resample、统计等）\n"
@@ -4605,6 +5122,8 @@ tr:hover{{background:#eff6ff}}
         has_rag = "query_knowledge_base" in tools_used
         has_data = any(t in tools_used for t in (
             "get_data_info", "plan_analysis", "execute_analysis", "run_code",
+            "inspect_data", "run_python", "declare_chart", "declare_table",
+            "finalize_analysis",
         ))
 
         if has_rag and has_data:
@@ -4780,6 +5299,9 @@ tr:hover{{background:#eff6ff}}
         # 执行模式判定
         if "db_execute_sql" in tool_names:
             execution_mode = "db_query"
+        elif "finalize_analysis" in tool_names or "run_python" in tool_names \
+             or "declare_chart" in tool_names or "declare_table" in tool_names:
+            execution_mode = "sandbox"
         elif "run_code" in tool_names:
             execution_mode = "sandbox"
         elif "execute_analysis" in tool_names:
@@ -4793,7 +5315,11 @@ tr:hover{{background:#eff6ff}}
         if execution_mode == "analysis":
             verified = _ok("execute_analysis")
         elif execution_mode == "sandbox":
-            verified = _ok("run_code")
+            # 新链路认 finalize_analysis；旧链路认 run_code
+            if "finalize_analysis" in tool_names:
+                verified = _ok("finalize_analysis")
+            else:
+                verified = _ok("run_code")
         elif execution_mode == "db_query":
             export = self._last_db_query_export or {}
             # _last_db_query_export 用 total_rows（与 SSE / 前端字段约定一致）；

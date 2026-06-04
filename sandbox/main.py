@@ -37,7 +37,8 @@ class ExecuteRequest(BaseModel):
     job_id: str
     session_id: str
     code: str
-    input_file_path: str
+    input_file_path: str = ""
+    workspace_mode: bool = False
 
 
 @app.post("/execute")
@@ -69,6 +70,7 @@ def execute(req: ExecuteRequest):
             session_id=req.session_id,
             code=req.code,
             input_file_path=req.input_file_path,
+            workspace_mode=req.workspace_mode,
         )
     finally:
         release_session(req.session_id)

@@ -55,6 +55,8 @@ class SandboxExecutionRequest:
     session_id: Optional[str] = None
     timeout_seconds: int = 90
     metadata: Dict[str, Any] = field(default_factory=dict)
+    # 新链路：True 表示走 workspace 模式（挂载 session workspace，跳过 input 快照）
+    workspace_mode: bool = False
 
 
 @dataclass

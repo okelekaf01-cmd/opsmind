@@ -36,6 +36,7 @@ def _docker_path(p: Path) -> str:
     s = str(p.resolve())
     return s.replace("\\", "/")
 HOST_JOBS_PATH = os.environ.get("HOST_JOBS_PATH", "/srv/opsmind/jobs")
+HOST_SESSIONS_PATH = os.environ.get("HOST_SESSIONS_PATH", "/srv/opsmind/sessions")
 JOB_TIMEOUT_SECONDS = int(os.environ.get("JOB_TIMEOUT_SECONDS", "30"))
 MAX_CONCURRENT_JOBS = int(os.environ.get("MAX_CONCURRENT_JOBS", "5"))
 
@@ -193,12 +194,88 @@ else:
 """
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Workspace 模式（新链路）：
+#   - 不自动加载 df / OUTPUT_DIR
+#   - 不注入 declare_chart / save_plotly（这些已迁到 host 端独立工具）
+#   - 仅 cd /workspace + 注入 pandas/numpy/scipy + 5 个统计检验辅助
+#   - LLM 自由用 pandas 读写 workspace 内的文件，传统纯计算路径
+# ─────────────────────────────────────────────────────────────────────────────
+SLIM_PREAMBLE = """\
+# --- preamble injected by sandbox-service (workspace mode) ---
+import warnings
+warnings.filterwarnings('ignore')
+import os as _os
+import pandas as pd
+import numpy as np
+import json as _json
+from scipy import stats as _scipy_stats
+
+_os.chdir('/workspace')
+
+
+def ttest_groups(df, group_col, value_col, group_a, group_b):
+    \"\"\"独立样本 t 检验：比较两组在数值指标上的均值差异是否显著。\"\"\"
+    a = df[df[group_col] == group_a][value_col].dropna()
+    b = df[df[group_col] == group_b][value_col].dropna()
+    stat, p = _scipy_stats.ttest_ind(a, b)
+    return {"test": "independent t-test", "statistic": float(stat), "p_value": float(p),
+            "significant": bool(p < 0.05), "mean_a": float(a.mean()), "mean_b": float(b.mean()),
+            "n_a": len(a), "n_b": len(b)}
+
+
+def anova_test(df, group_col, value_col):
+    \"\"\"单因素 ANOVA：检验多个组在数值指标上的均值是否存在显著差异。\"\"\"
+    groups = [g[value_col].dropna().values for _, g in df.groupby(group_col)]
+    stat, p = _scipy_stats.f_oneway(*groups)
+    means = {str(k): float(g[value_col].mean()) for k, g in df.groupby(group_col)}
+    return {"test": "one-way ANOVA", "statistic": float(stat), "p_value": float(p),
+            "significant": bool(p < 0.05), "group_means": means}
+
+
+def chi2_test(df, col1, col2):
+    \"\"\"卡方独立性检验：判断两个分类变量是否相关。\"\"\"
+    table = pd.crosstab(df[col1], df[col2])
+    stat, p, dof, _ = _scipy_stats.chi2_contingency(table)
+    return {"test": "chi-square independence", "statistic": float(stat), "p_value": float(p),
+            "dof": int(dof), "significant": bool(p < 0.05)}
+
+
+def correlation_test(df, col1, col2, method='pearson'):
+    \"\"\"相关性检验：计算两个数值列的相关性及显著性。\"\"\"
+    a = df[col1].dropna()
+    b = df[col2].dropna()
+    idx = a.index.intersection(b.index)
+    if method == 'pearson':
+        r, p = _scipy_stats.pearsonr(a[idx], b[idx])
+    else:
+        r, p = _scipy_stats.spearmanr(a[idx], b[idx])
+    return {"test": f"{method} correlation", "coefficient": float(r), "p_value": float(p),
+            "significant": bool(p < 0.05), "n": len(idx)}
+
+
+def proportion_ztest(count_a, nobs_a, count_b, nobs_b):
+    \"\"\"两样本比例 Z 检验：比较两组的转化率/比率是否显著不同。\"\"\"
+    from statsmodels.stats.proportion import proportions_ztest
+    stat, p = proportions_ztest([count_a, count_b], [nobs_a, nobs_b])
+    return {"test": "two-sample proportion z-test", "statistic": float(stat), "p_value": float(p),
+            "significant": bool(p < 0.05), "rate_a": count_a / nobs_a, "rate_b": count_b / nobs_b}
+# --- end preamble ---
+"""
+
+
 def get_running_jobs_count() -> int:
     with _jobs_lock:
         return len(_running_jobs)
 
 
-def execute_job(job_id: str, session_id: str, code: str, input_file_path: str) -> dict:
+def execute_job(
+    job_id: str,
+    session_id: str,
+    code: str,
+    input_file_path: str,
+    workspace_mode: bool = False,
+) -> dict:
     start_time = time.time()
 
     with _jobs_lock:
@@ -213,20 +290,45 @@ def execute_job(job_id: str, session_id: str, code: str, input_file_path: str) -
         _running_jobs.add(job_id)
 
     try:
-        return _run(job_id, session_id, code, input_file_path, start_time)
+        return _run(job_id, session_id, code, input_file_path, start_time, workspace_mode)
     finally:
         with _jobs_lock:
             _running_jobs.discard(job_id)
 
 
-def _run(job_id: str, session_id: str, code: str, input_file_path: str, start_time: float) -> dict:
+def _run(
+    job_id: str,
+    session_id: str,
+    code: str,
+    input_file_path: str,
+    start_time: float,
+    workspace_mode: bool = False,
+) -> dict:
     create_job_dirs(job_id)
     write_meta(job_id, session_id, status="running")
-    write_code(job_id, PREAMBLE, code)
+    preamble = SLIM_PREAMBLE if workspace_mode else PREAMBLE
+    write_code(job_id, preamble, code)
 
     # When sandbox-service runs inside Docker, volume mounts must reference
     # the HOST path (since we're talking to the host Docker daemon via socket).
     host_job_dir = Path(HOST_JOBS_PATH) / job_id
+
+    # 卷挂载策略按 workspace_mode 切换：
+    #   - 旧 run_code 路径：input(ro) + output(rw) + code(ro)，input 装 data.csv
+    #   - run_python (workspace_mode)：去掉 input；新增 /workspace(rw) 挂 session 目录
+    volumes = {
+        _docker_path(host_job_dir / "output"): {"bind": "/sandbox/output", "mode": "rw"},
+        _docker_path(host_job_dir / "code.py"): {"bind": "/sandbox/code.py", "mode": "ro"},
+    }
+    if workspace_mode:
+        host_workspace = Path(HOST_SESSIONS_PATH) / session_id / "workspace"
+        try:
+            host_workspace.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            logger.warning("[sandbox] 无法创建 workspace 目录 %s: %s", host_workspace, exc)
+        volumes[_docker_path(host_workspace)] = {"bind": "/workspace", "mode": "rw"}
+    else:
+        volumes[_docker_path(host_job_dir / "input")] = {"bind": "/sandbox/input", "mode": "ro"}
 
     client = docker.from_env()
     container = None
@@ -241,6 +343,7 @@ def _run(job_id: str, session_id: str, code: str, input_file_path: str, start_ti
                 "opsmind.job": "true",
                 "opsmind.job_id": job_id,
                 "opsmind.session_id": session_id,
+                "opsmind.workspace_mode": "1" if workspace_mode else "0",
             },
             network_mode="none",
             mem_limit="512m",
@@ -249,11 +352,7 @@ def _run(job_id: str, session_id: str, code: str, input_file_path: str, start_ti
             pids_limit=64,
             read_only=True,
             tmpfs={"/tmp": "size=50m"},
-            volumes={
-                _docker_path(host_job_dir / "input"): {"bind": "/sandbox/input", "mode": "ro"},
-                _docker_path(host_job_dir / "output"): {"bind": "/sandbox/output", "mode": "rw"},
-                _docker_path(host_job_dir / "code.py"): {"bind": "/sandbox/code.py", "mode": "ro"},
-            },
+            volumes=volumes,
             detach=True,
         )
 
@@ -320,7 +419,6 @@ def _run(job_id: str, session_id: str, code: str, input_file_path: str, start_ti
 
     if exit_code != 0:
         update_meta_status(job_id, "failed")
-        columns = get_available_columns(input_file_path)
         cleanup_job_dir_delayed(job_id)
         response = {
             "success": False,
@@ -329,8 +427,10 @@ def _run(job_id: str, session_id: str, code: str, input_file_path: str, start_ti
             "stderr": stderr,
             "execution_time_ms": elapsed,
         }
-        if columns:
-            response["available_columns"] = columns
+        if not workspace_mode and input_file_path:
+            columns = get_available_columns(input_file_path)
+            if columns:
+                response["available_columns"] = columns
         return response
 
     # Map container output paths back to host paths
