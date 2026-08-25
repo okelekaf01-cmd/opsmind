@@ -14,6 +14,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from src.api.dependencies import get_current_user
+from src.api.deps import get_opsmind_core
+from src.main_workflow import OpsMindCore
 from src.services.evidence_pack import EvidencePack
 
 router = APIRouter()
@@ -23,8 +25,16 @@ router = APIRouter()
 def list_evidence_packs(
     session_id: str,
     current_user=Depends(get_current_user),
+    core: OpsMindCore = Depends(get_opsmind_core),
 ):
-    packs = EvidencePack.get_by_session(session_id)
+    user_id = current_user["id"]
+    if core.context_manager.db.get_session(session_id, user_id=user_id) is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    packs = EvidencePack.get_by_session(
+        session_id,
+        user_id=user_id,
+        database=core.context_manager.db,
+    )
     return {"session_id": session_id, "packs": packs, "total": len(packs)}
 
 
@@ -32,8 +42,13 @@ def list_evidence_packs(
 def get_evidence_pack(
     pack_id: str,
     current_user=Depends(get_current_user),
+    core: OpsMindCore = Depends(get_opsmind_core),
 ):
-    pack = EvidencePack.get_by_id(pack_id)
+    pack = EvidencePack.get_by_id(
+        pack_id,
+        user_id=current_user["id"],
+        database=core.context_manager.db,
+    )
     if pack is None:
         raise HTTPException(status_code=404, detail="Evidence Pack 不存在")
     return pack
@@ -46,10 +61,16 @@ def list_events(
     end: Optional[str] = Query(None),
     format: Optional[str] = Query(None, description="传 csv 时返回 CSV 文件"),
     current_user=Depends(get_current_user),
+    core: OpsMindCore = Depends(get_opsmind_core),
 ):
     if not current_user.get("is_admin"):
         raise HTTPException(status_code=403, detail="仅管理员可访问")
-    events = EvidencePack.list_events(event_type=event_type, start=start, end=end)
+    events = EvidencePack.list_events(
+        event_type=event_type,
+        start=start,
+        end=end,
+        database=core.context_manager.db,
+    )
 
     if format == "csv":
         import csv, io

@@ -52,8 +52,16 @@ data/**
 # 分析技能文件（代码相关，需跟踪）
 !data/skills/**
 
-# 测试文件
-tests/
+# 测试文件（历史资产默认忽略；可信自动化套件显式纳入版本控制）
+tests/**
+!tests/automated/
+!tests/automated/**
+!tests/benchmarks/
+tests/benchmarks/**
+!tests/benchmarks/__init__.py
+!tests/benchmarks/bird_eval.py
+!tests/benchmarks/quick_eval.py
+!tests/benchmarks/sql_only_eval.py
 test_pyramid.py
 
 # 文档与博客（开发过程文件）
@@ -64,12 +72,10 @@ PROJECT_STRUCTURE.md
 # Sandbox 日志
 sandbox/*.log
 
-# Claude Code 本地配置（任意目录层级）
+# Agent 本地配置
 .claude/
-CLAUDE.md
-AGENTS.md
-**/CLAUDE.md
-**/AGENTS.md
+
+# AGENTS.md / CLAUDE.md 是项目规则，必须进入版本控制。
 
 # SSH 密钥（严禁提交）
 ssh/
@@ -81,7 +87,16 @@ PRD_DataSpace_Analytics.md
 # 临时文件
 *.tmp
 .cache/
+__pycache__/
 .pytest_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+junit.xml
+.test-results/
+.test-artifacts/
+data/pytest-cache-files-*/
 
 # Playwright MCP 页面快照（浏览器自动化副产物）
 .playwright-mcp/

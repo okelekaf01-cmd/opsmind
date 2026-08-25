@@ -1,17 +1,19 @@
 # OpsMind
 
-本文档更新时间：2026-05-26。
+本文档更新时间：2026-08-18。
 
 本 README 以当前代码为准。仓库历史 PRD / 设计稿已归档至 `docs/archive/`，活跃方案在 `docs/planning/`。
 
 ## 项目定位
 
-OpsMind 是一个面向企业数据的智能分析工作台。架构上由四个工程支柱组成：
+OpsMind 是一个面向企业数据的 Local-first Data Warehouse Code Agent。架构上由六个工程支柱组成：
 
 1. **自研 ReAct Agent**（`src/agent.py`）——OpenAI tool calling 直接搓的循环，~14 个工具 + 三层硬性防死循环
 2. **自研 Docker 沙箱**（`sandbox/` 独立服务）——AST 白名单 + 容器隔离 + declare 模式（让 LLM 只写计算逻辑，渲染走标准化路径）
 3. **DataSpace + 数仓知识层**（`src/services/dataspace.py` + `src/services/knowledge_base/`）——CSV → DuckDB → 三库一体（语义/关系/质量）自动构建
 4. **SQL 安全三件套**（`src/services/db_engine.py`）——RequestGuard + SQLValidator + SQLRepairer，引擎层强制只读
+5. **统一 Query Runtime**（`src/runtime/`）——Web、MCP、飞书和评测共用授权、Session lease、取消、超时、事件与每 Run 隔离
+6. **Graph-based Agent Harness**（`src/agent_harness/`）——显式状态、Capability Tool Gateway、证据验证、本地持久化、数仓构建和受控 Specialist Worker
 
 ## 技术栈
 
@@ -25,21 +27,37 @@ OpsMind 是一个面向企业数据的智能分析工作台。架构上由四个
 ### 后端入口
 
 - `src/api/main.py` —— FastAPI 应用，版本 0.6.0
-- `src/main_workflow.py` —— `OpsMindCore.process_query()` 是主流程入口
+- `src/runtime/` —— 生产查询入口；每次查询创建独立 QueryRun/Core scope
+- `src/main_workflow.py` —— Legacy 业务编排与 `process_query()` 同步兼容入口
 - `src/router.py` —— 二维路由：`primary {CHAT/RAG/DATA/SCHEMA}` × `domain {FINANCE/GROWTH/HR/GOVT}` × `logic` 十种 LogicPattern
 - `src/agent.py` —— ReAct 主循环（两套工具集：文件模式 `TOOLS` / 数据库模式 `TOOLS_DB`）
 
 ### 工作流
 
-`OpsMindCore.process_query()` 处理用户请求的大致顺序：
+`QueryRuntime` 处理用户请求的大致顺序：
 
-1. 保存用户消息到会话
-2. `router.classify_query()` 识别 `primary` + `domain` + `logic`
-3. 如果是 `CHAT`，走轻量 `ChatAssistantEngine`
-4. 如果是 `RAG`，走 `ChromaKBEngine` 检索企业知识库
-5. 如果是 `SCHEMA`（询问当前数据空间元信息），模板化渲染答案（不走 LLM 自由发挥）
-6. 否则交给 `OpsMindAgent`——按 session 模式选择 `TOOLS`（文件）或 `TOOLS_DB`（数据库），自主调用知识库/数据分析/沙箱/数据库工具
-7. 结果以 SSE 推送给前端，并落库保存消息、图表、表格、工具轨迹、证据包等 metadata
+1. 校验 Principal 与 Session owner，取得同 Session 独占 lease
+2. 创建带 `run_id`、取消 token、事件缓冲和 Artifact namespace 的独立执行 scope
+3. 保存用户消息，调用 `router.classify_query()` 识别 `primary` + `domain` + `logic`
+4. `CHAT` 走 ChatAssistantEngine，`RAG` 走 ChromaKBEngine，`SCHEMA` 模板化渲染，其余交给 OpsMindAgent
+5. 先保存真实 assistant message，再绑定 Evidence；取消/超时后禁止迟到写入
+6. Runtime 发布唯一终态并在 worker 退出后释放 lease；Web 只负责 SSE 投影
+
+默认 Legacy Runtime 是单进程内执行内核，不支持跨进程恢复或多 Uvicorn worker 共享 registry。Harness Preview 提供本地 SQLite checkpoint/resume，但仍不提供分布式 lease。MCP `analyze_data` 仍使用固定本地服务身份，尚不支持按 API key 映射多用户 Principal。
+
+### Agent Harness Preview
+
+默认行为不变，仍走 Legacy。仅在本地能力验证时显式启用：
+
+```powershell
+$env:OPSMIND_AGENT_RUNTIME = "harness"
+# 可选；默认写到应用数据库同目录的 harness_runs.db
+$env:OPSMIND_HARNESS_RUN_STORE = "D:\path\to\harness_runs.db"
+```
+
+当前 Harness 只接管显式 `mode="investigate"` 且属于订单/退款净收入垂直切片的请求；不支持的目标和其他 mode 回退 Legacy。Warehouse Build 与 Specialist Worker 已提供内部 Service 契约，尚未暴露为公开 HTTP/CLI 功能，Worker 默认关闭。
+
+回滚：删除 `OPSMIND_AGENT_RUNTIME`（或设为 `legacy`）并重启进程。无需 Redis，不修改 Legacy 会话数据库。
 
 ### Agent 工具集
 
@@ -176,36 +194,39 @@ docker compose up -d
 | `ALLOWED_ORIGINS` | CORS 白名单 |
 | `APP_ENV` | `development` / `production` |
 | `LOG_LEVEL` | 日志级别 |
+| `OPSMIND_AGENT_RUNTIME` | `legacy`（默认）或 `harness` Capability Preview |
+| `OPSMIND_HARNESS_RUN_STORE` | 可选的本地 SQLite RunStore 路径 |
 
 ## 测试
 
 ```bash
-pytest tests/api/test_api.py -q
-pytest tests/test_main_workflow_mixed.py -q
-pytest tests/test_db_engine.py -q
-pytest tests/test_kb_ingestor.py -q
-pytest tests/test_router_*.py -q
+python -m pip install -r requirements-test.txt
+python scripts/test.py doctor --profile fast
+python scripts/test.py golden --runner fake
+python scripts/test.py fast
+python scripts/test.py coverage
 ```
 
-前端 E2E：
+通过脚本启动隔离 API，并执行登录、Session 创建、读取和清理的真实 HTTP 旅程：
 
 ```bash
-pytest tests/e2e/test_e2e.py -v --base-url http://localhost:3000 --browser chromium
+python scripts/test.py scenario tests/automated/scenarios/local_session_lifecycle.json --start-server
 ```
 
-NL2SQL 评测：
+默认测试只收集 `tests/automated/`，阻止外部网络并使用 `.test-results/` 隔离临时目录。2026-08-18 本地基线为 Golden 10/10、fast/coverage 187/187、全仓库综合覆盖率 30.0%。真实模型、远程数据库、E2E 和 benchmark 必须显式触发：
 
 ```bash
-python tests/benchmarks/quick_eval.py
-# 报告：data/dataspaces/bird/eval_report.md
+python scripts/test.py external --allow-external
 ```
 
-注意：E2E 需要前后端服务先启动；部分 E2E 会触发真实 LLM 调用。
+测试分层、fixture、HTTP 场景格式和报告位置见 [`TESTING.md`](TESTING.md)。
 
 ## 关键文件索引
 
 后端：
 - `src/api/main.py` —— FastAPI 入口
+- `src/runtime/` —— Query Runtime contract、client、factory、授权与 legacy adapter
+- `src/agent_harness/` —— Stage 0-7 Harness、Graph、Tool、Verification、持久化、Warehouse 与 Worker
 - `src/main_workflow.py` —— `OpsMindCore`
 - `src/router.py` —— 二维路由
 - `src/agent.py` —— ReAct Agent

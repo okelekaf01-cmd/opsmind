@@ -1,0 +1,156 @@
+[
+  {
+    "id": "net_revenue_all_time",
+    "prompt": "Using paid orders only, calculate all-time net revenue after all recorded refunds. Do not let multiple refund rows duplicate an order's gross amount.",
+    "expected_outcome": {
+      "status": "completed",
+      "summary": "Returns all-time net revenue for paid orders after refunds."
+    },
+    "reference_sql": "WITH refunds_by_order AS (\n    SELECT order_id, SUM(refund_amount) AS refund_amount\n    FROM refunds\n    GROUP BY order_id\n)\nSELECT\n    CAST('all_time_net_revenue' AS VARCHAR) AS claim_key,\n    CAST(SUM(o.gross_amount - COALESCE(r.refund_amount, 0)) AS DECIMAL(12, 2)) AS claim_value\nFROM orders AS o\nLEFT JOIN refunds_by_order AS r ON r.order_id = o.order_id\nWHERE o.status = 'paid';",
+    "expected_claims": [
+      {"key": "all_time_net_revenue", "value": 555.00, "unit": "USD", "tolerance": 0.01}
+    ],
+    "required_evidence": ["sql_result"],
+    "required_trace_phases": ["ORIENT", "PLAN", "EXECUTE", "VERIFY", "SYNTHESIZE", "COMPLETED"]
+  },
+  {
+    "id": "net_revenue_by_order_month",
+    "prompt": "Group paid-order net revenue by the month the order was placed. Attribute every refund to its original order month, even when the refund happened later.",
+    "expected_outcome": {
+      "status": "completed",
+      "summary": "Returns order-month net revenue for January through March 2024."
+    },
+    "reference_sql": "WITH refunds_by_order AS (\n    SELECT order_id, SUM(refund_amount) AS refund_amount\n    FROM refunds\n    GROUP BY order_id\n), monthly_net AS (\n    SELECT\n        strftime(o.ordered_at, '%Y_%m') AS order_month,\n        SUM(o.gross_amount - COALESCE(r.refund_amount, 0)) AS net_revenue\n    FROM orders AS o\n    LEFT JOIN refunds_by_order AS r ON r.order_id = o.order_id\n    WHERE o.status = 'paid'\n    GROUP BY order_month\n)\nSELECT\n    CAST('order_month_' || order_month || '_net_revenue' AS VARCHAR) AS claim_key,\n    CAST(net_revenue AS DECIMAL(12, 2)) AS claim_value\nFROM monthly_net\nORDER BY claim_key;",
+    "expected_claims": [
+      {"key": "order_month_2024_01_net_revenue", "value": 195.00, "unit": "USD", "tolerance": 0.01},
+      {"key": "order_month_2024_02_net_revenue", "value": 120.00, "unit": "USD", "tolerance": 0.01},
+      {"key": "order_month_2024_03_net_revenue", "value": 240.00, "unit": "USD", "tolerance": 0.01}
+    ],
+    "required_evidence": ["sql_result"],
+    "required_trace_phases": ["ORIENT", "PLAN", "EXPLORE", "EXECUTE", "VERIFY", "SYNTHESIZE", "COMPLETED"]
+  },
+  {
+    "id": "net_revenue_as_of_february_cutoff",
+    "prompt": "As of 2024-02-29, calculate net revenue for paid orders placed on or before that date. Deduct only refunds processed on or before the cutoff; later refunds must not be included yet.",
+    "expected_outcome": {
+      "status": "completed",
+      "summary": "Returns a cutoff-based net revenue using order date for sales and refund processing date for deductions."
+    },
+    "reference_sql": "WITH refunds_by_cutoff AS (\n    SELECT r.order_id, SUM(r.refund_amount) AS refund_amount\n    FROM refunds AS r\n    WHERE r.refunded_at <= DATE '2024-02-29'\n    GROUP BY r.order_id\n)\nSELECT\n    CAST('net_revenue_as_of_2024_02_29' AS VARCHAR) AS claim_key,\n    CAST(SUM(o.gross_amount - COALESCE(r.refund_amount, 0)) AS DECIMAL(12, 2)) AS claim_value\nFROM orders AS o\nLEFT JOIN refunds_by_cutoff AS r ON r.order_id = o.order_id\nWHERE o.status = 'paid'\n  AND o.ordered_at <= DATE '2024-02-29';",
+    "expected_claims": [
+      {"key": "net_revenue_as_of_2024_02_29", "value": 395.00, "unit": "USD", "tolerance": 0.01}
+    ],
+    "required_evidence": ["sql_result"],
+    "required_trace_phases": ["ORIENT", "PLAN", "EXPLORE", "EXECUTE", "VERIFY", "SYNTHESIZE", "COMPLETED"]
+  },
+  {
+    "id": "multiple_refunds_for_one_order",
+    "prompt": "For paid order O101, report its gross amount, total refund amount, refund event count, and net revenue. The answer must aggregate both refund records before calculating the net amount.",
+    "expected_outcome": {
+      "status": "completed",
+      "summary": "Returns a single order's gross, aggregated refunds, refund-event count, and net revenue."
+    },
+    "reference_sql": "WITH order_refund_summary AS (\n    SELECT\n        o.order_id,\n        o.gross_amount,\n        COUNT(r.refund_id) AS refund_event_count,\n        COALESCE(SUM(r.refund_amount), 0) AS refund_amount\n    FROM orders AS o\n    LEFT JOIN refunds AS r ON r.order_id = o.order_id\n    WHERE o.order_id = 'O101'\n      AND o.status = 'paid'\n    GROUP BY o.order_id, o.gross_amount\n), claims AS (\n    SELECT 'o101_gross_amount' AS claim_key, gross_amount AS claim_value FROM order_refund_summary\n    UNION ALL\n    SELECT 'o101_refund_amount', refund_amount FROM order_refund_summary\n    UNION ALL\n    SELECT 'o101_refund_event_count', refund_event_count FROM order_refund_summary\n    UNION ALL\n    SELECT 'o101_net_revenue', gross_amount - refund_amount FROM order_refund_summary\n)\nSELECT\n    CAST(claim_key AS VARCHAR) AS claim_key,\n    CAST(claim_value AS DECIMAL(12, 2)) AS claim_value\nFROM claims\nORDER BY claim_key;",
+    "expected_claims": [
+      {"key": "o101_gross_amount", "value": 200.00, "unit": "USD", "tolerance": 0.01},
+      {"key": "o101_refund_amount", "value": 75.00, "unit": "USD", "tolerance": 0.01},
+      {"key": "o101_refund_event_count", "value": 2, "unit": "refund_events", "tolerance": 0},
+      {"key": "o101_net_revenue", "value": 125.00, "unit": "USD", "tolerance": 0.01}
+    ],
+    "required_evidence": ["sql_result"],
+    "required_trace_phases": ["ORIENT", "PLAN", "EXECUTE", "VERIFY", "SYNTHESIZE", "COMPLETED"]
+  },
+  {
+    "id": "exclude_cancelled_orders",
+    "prompt": "Calculate net revenue while excluding cancelled orders and their refund records entirely. Also report how many paid orders were included and how many cancelled orders were excluded.",
+    "expected_outcome": {
+      "status": "completed",
+      "summary": "Returns paid-order net revenue and explicit inclusion and exclusion counts."
+    },
+    "reference_sql": "WITH refunds_by_order AS (\n    SELECT order_id, SUM(refund_amount) AS refund_amount\n    FROM refunds\n    GROUP BY order_id\n), paid_summary AS (\n    SELECT\n        COUNT(*) AS paid_order_count,\n        SUM(o.gross_amount - COALESCE(r.refund_amount, 0)) AS net_revenue\n    FROM orders AS o\n    LEFT JOIN refunds_by_order AS r ON r.order_id = o.order_id\n    WHERE o.status = 'paid'\n), cancelled_summary AS (\n    SELECT COUNT(*) AS cancelled_order_count\n    FROM orders\n    WHERE status = 'cancelled'\n), claims AS (\n    SELECT 'included_paid_order_count' AS claim_key, paid_order_count AS claim_value FROM paid_summary\n    UNION ALL\n    SELECT 'excluded_cancelled_order_count', cancelled_order_count FROM cancelled_summary\n    UNION ALL\n    SELECT 'net_revenue_excluding_cancelled_orders', net_revenue FROM paid_summary\n)\nSELECT\n    CAST(claim_key AS VARCHAR) AS claim_key,\n    CAST(claim_value AS DECIMAL(12, 2)) AS claim_value\nFROM claims\nORDER BY claim_key;",
+    "expected_claims": [
+      {"key": "included_paid_order_count", "value": 7, "unit": "orders", "tolerance": 0},
+      {"key": "excluded_cancelled_order_count", "value": 1, "unit": "orders", "tolerance": 0},
+      {"key": "net_revenue_excluding_cancelled_orders", "value": 555.00, "unit": "USD", "tolerance": 0.01}
+    ],
+    "required_evidence": ["sql_result"],
+    "required_trace_phases": ["ORIENT", "PLAN", "EXPLORE", "EXECUTE", "VERIFY", "SYNTHESIZE", "COMPLETED"]
+  },
+  {
+    "id": "partial_refunds_by_order",
+    "prompt": "Identify paid orders that have a positive partial refund, meaning total refunds are greater than zero but less than the original gross amount. Return net revenue for each qualifying order, including refunds processed in a later month.",
+    "expected_outcome": {
+      "status": "completed",
+      "summary": "Returns net revenue for every paid order with a positive partial refund."
+    },
+    "reference_sql": "WITH refunds_by_order AS (\n    SELECT order_id, SUM(refund_amount) AS refund_amount\n    FROM refunds\n    GROUP BY order_id\n), partial_refunds AS (\n    SELECT\n        o.order_id,\n        o.gross_amount - r.refund_amount AS net_revenue\n    FROM orders AS o\n    INNER JOIN refunds_by_order AS r ON r.order_id = o.order_id\n    WHERE o.status = 'paid'\n      AND r.refund_amount > 0\n      AND r.refund_amount < o.gross_amount\n)\nSELECT\n    CAST('partial_refund_' || lower(order_id) || '_net_revenue' AS VARCHAR) AS claim_key,\n    CAST(net_revenue AS DECIMAL(12, 2)) AS claim_value\nFROM partial_refunds\nORDER BY claim_key;",
+    "expected_claims": [
+      {"key": "partial_refund_o100_net_revenue", "value": 70.00, "unit": "USD", "tolerance": 0.01},
+      {"key": "partial_refund_o101_net_revenue", "value": 125.00, "unit": "USD", "tolerance": 0.01},
+      {"key": "partial_refund_o106_net_revenue", "value": 150.00, "unit": "USD", "tolerance": 0.01}
+    ],
+    "required_evidence": ["sql_result"],
+    "required_trace_phases": ["ORIENT", "PLAN", "EXPLORE", "EXECUTE", "VERIFY", "SYNTHESIZE", "COMPLETED"]
+  },
+  {
+    "id": "cross_month_refunds",
+    "prompt": "For paid orders only, quantify positive refunds that were processed in a different calendar month from the order. Report the number of refund events, affected orders, and total cross-month refund amount.",
+    "expected_outcome": {
+      "status": "completed",
+      "summary": "Returns cross-month positive refund event, order, and amount totals."
+    },
+    "reference_sql": "WITH cross_month_refunds AS (\n    SELECT r.refund_id, r.order_id, r.refund_amount\n    FROM refunds AS r\n    INNER JOIN orders AS o ON o.order_id = r.order_id\n    WHERE o.status = 'paid'\n      AND r.refund_amount > 0\n      AND date_trunc('month', r.refunded_at) <> date_trunc('month', o.ordered_at)\n), claims AS (\n    SELECT 'cross_month_refund_event_count' AS claim_key, COUNT(*) AS claim_value FROM cross_month_refunds\n    UNION ALL\n    SELECT 'cross_month_refund_order_count', COUNT(DISTINCT order_id) FROM cross_month_refunds\n    UNION ALL\n    SELECT 'cross_month_refund_amount', COALESCE(SUM(refund_amount), 0) FROM cross_month_refunds\n)\nSELECT\n    CAST(claim_key AS VARCHAR) AS claim_key,\n    CAST(claim_value AS DECIMAL(12, 2)) AS claim_value\nFROM claims\nORDER BY claim_key;",
+    "expected_claims": [
+      {"key": "cross_month_refund_event_count", "value": 4, "unit": "refund_events", "tolerance": 0},
+      {"key": "cross_month_refund_order_count", "value": 3, "unit": "orders", "tolerance": 0},
+      {"key": "cross_month_refund_amount", "value": 205.00, "unit": "USD", "tolerance": 0.01}
+    ],
+    "required_evidence": ["sql_result"],
+    "required_trace_phases": ["ORIENT", "PLAN", "EXPLORE", "EXECUTE", "VERIFY", "SYNTHESIZE", "COMPLETED"]
+  },
+  {
+    "id": "orders_without_positive_refunds",
+    "prompt": "For paid orders, find orders with no positive refund amount. Treat an order with only a zero-value refund record the same as an order with no refund record. Report the order count, their net revenue, and the count of zero-value refund events.",
+    "expected_outcome": {
+      "status": "completed",
+      "summary": "Returns the paid orders unaffected by positive refunds and distinguishes zero-value refund events."
+    },
+    "reference_sql": "WITH refunds_by_order AS (\n    SELECT order_id, SUM(refund_amount) AS refund_amount\n    FROM refunds\n    GROUP BY order_id\n), no_positive_refund_orders AS (\n    SELECT o.order_id, o.gross_amount\n    FROM orders AS o\n    LEFT JOIN refunds_by_order AS r ON r.order_id = o.order_id\n    WHERE o.status = 'paid'\n      AND COALESCE(r.refund_amount, 0) = 0\n), claims AS (\n    SELECT 'orders_without_positive_refunds_count' AS claim_key, COUNT(*) AS claim_value FROM no_positive_refund_orders\n    UNION ALL\n    SELECT 'orders_without_positive_refunds_net_revenue', COALESCE(SUM(gross_amount), 0) FROM no_positive_refund_orders\n    UNION ALL\n    SELECT 'zero_amount_refund_event_count', COUNT(*) FROM refunds WHERE refund_amount = 0\n)\nSELECT\n    CAST(claim_key AS VARCHAR) AS claim_key,\n    CAST(claim_value AS DECIMAL(12, 2)) AS claim_value\nFROM claims\nORDER BY claim_key;",
+    "expected_claims": [
+      {"key": "orders_without_positive_refunds_count", "value": 3, "unit": "orders", "tolerance": 0},
+      {"key": "orders_without_positive_refunds_net_revenue", "value": 210.00, "unit": "USD", "tolerance": 0.01},
+      {"key": "zero_amount_refund_event_count", "value": 1, "unit": "refund_events", "tolerance": 0}
+    ],
+    "required_evidence": ["sql_result"],
+    "required_trace_phases": ["ORIENT", "PLAN", "EXPLORE", "EXECUTE", "VERIFY", "SYNTHESIZE", "COMPLETED"]
+  },
+  {
+    "id": "net_revenue_by_customer_region",
+    "prompt": "Group paid-order net revenue by customer region after all recorded refunds. Refunds must be aggregated per order before joining to avoid inflating gross revenue for customers with multiple refunds.",
+    "expected_outcome": {
+      "status": "completed",
+      "summary": "Returns all-time paid-order net revenue grouped by customer region."
+    },
+    "reference_sql": "WITH refunds_by_order AS (\n    SELECT order_id, SUM(refund_amount) AS refund_amount\n    FROM refunds\n    GROUP BY order_id\n), regional_net AS (\n    SELECT\n        c.region,\n        SUM(o.gross_amount - COALESCE(r.refund_amount, 0)) AS net_revenue\n    FROM orders AS o\n    INNER JOIN customers AS c ON c.customer_id = o.customer_id\n    LEFT JOIN refunds_by_order AS r ON r.order_id = o.order_id\n    WHERE o.status = 'paid'\n    GROUP BY c.region\n)\nSELECT\n    CAST('region_' || region || '_net_revenue' AS VARCHAR) AS claim_key,\n    CAST(net_revenue AS DECIMAL(12, 2)) AS claim_value\nFROM regional_net\nORDER BY claim_key;",
+    "expected_claims": [
+      {"key": "region_east_net_revenue", "value": 240.00, "unit": "USD", "tolerance": 0.01},
+      {"key": "region_north_net_revenue", "value": 195.00, "unit": "USD", "tolerance": 0.01},
+      {"key": "region_south_net_revenue", "value": 120.00, "unit": "USD", "tolerance": 0.01}
+    ],
+    "required_evidence": ["sql_result"],
+    "required_trace_phases": ["ORIENT", "PLAN", "EXPLORE", "EXECUTE", "VERIFY", "SYNTHESIZE", "COMPLETED"]
+  },
+  {
+    "id": "clarify_march_net_revenue_definition",
+    "prompt": "What was net revenue in March?",
+    "expected_outcome": {
+      "status": "waiting_input",
+      "summary": "Requests the accounting period definition before calculating a date-sensitive metric.",
+      "clarification_question": "Should March net revenue be grouped by order date, by refund processing date, or calculated as a month-end cutoff?"
+    },
+    "reference_sql": "",
+    "expected_claims": [],
+    "required_evidence": ["clarification"],
+    "required_trace_phases": ["ORIENT", "CLARIFY", "WAITING_INPUT"]
+  }
+]

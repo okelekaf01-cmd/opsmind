@@ -1,0 +1,17 @@
+[run]
+branch = True
+relative_files = True
+source =
+    src
+    scripts/testing
+
+[report]
+precision = 1
+show_missing = True
+skip_empty = True
+
+[html]
+directory = htmlcov
+
+[xml]
+output = coverage.xml

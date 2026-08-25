@@ -1,0 +1,49 @@
+{
+  "name": "Feature journey",
+  "description": "Replace with the user-visible behavior covered by this journey.",
+  "required_variables": [
+    "email",
+    "password"
+  ],
+  "steps": [
+    {
+      "name": "log in",
+      "request": {
+        "method": "POST",
+        "path": "/api/auth/login",
+        "json": {
+          "email": "${email}",
+          "password": "${password}"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "json_paths": {
+          "access_token": {
+            "$type": "string"
+          }
+        }
+      },
+      "capture": {
+        "access_token": "json.access_token"
+      }
+    },
+    {
+      "name": "call feature",
+      "request": {
+        "method": "GET",
+        "path": "/api/replace-with-feature",
+        "headers": {
+          "Authorization": "Bearer ${access_token}"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "json_contains": {
+          "replace": "expected stable value"
+        }
+      }
+    }
+  ],
+  "cleanup": []
+}

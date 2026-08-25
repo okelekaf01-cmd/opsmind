@@ -825,12 +825,12 @@ class ChatDatabase:
         with self._connect() as conn:
             if user_id is None:
                 row = conn.execute(
-                    "SELECT * FROM sessions WHERE session_id = ?",
+                    "SELECT * FROM sessions WHERE session_id = ? AND is_active = 1",
                     (session_id,),
                 ).fetchone()
             else:
                 row = conn.execute(
-                    "SELECT * FROM sessions WHERE session_id = ? AND user_id = ?",
+                    "SELECT * FROM sessions WHERE session_id = ? AND user_id = ? AND is_active = 1",
                     (session_id, user_id),
                 ).fetchone()
         if row is None:
@@ -882,10 +882,13 @@ class ChatDatabase:
         set_clause = ", ".join(f"{key} = ?" for key in updates.keys())
         values = list(updates.values())
         if user_id is None:
-            query = f"UPDATE sessions SET {set_clause} WHERE session_id = ?"
+            query = f"UPDATE sessions SET {set_clause} WHERE session_id = ? AND is_active = 1"
             values.append(session_id)
         else:
-            query = f"UPDATE sessions SET {set_clause} WHERE session_id = ? AND user_id = ?"
+            query = (
+                f"UPDATE sessions SET {set_clause} "
+                "WHERE session_id = ? AND user_id = ? AND is_active = 1"
+            )
             values.extend([session_id, user_id])
 
         with self._connect() as conn:
@@ -903,7 +906,7 @@ class ChatDatabase:
                     """
                     UPDATE sessions
                     SET is_active = 0, updated_at = ?
-                    WHERE session_id = ?
+                    WHERE session_id = ? AND is_active = 1
                     """,
                     (_now_iso(), session_id),
                 )
@@ -912,7 +915,7 @@ class ChatDatabase:
                     """
                     UPDATE sessions
                     SET is_active = 0, updated_at = ?
-                    WHERE session_id = ? AND user_id = ?
+                    WHERE session_id = ? AND user_id = ? AND is_active = 1
                     """,
                     (_now_iso(), session_id, user_id),
                 )

@@ -1,0 +1,132 @@
+{
+  "name": "Local session lifecycle",
+  "description": "Log in, verify identity, create and inspect a session, then clean it up.",
+  "required_variables": [
+    "email",
+    "password"
+  ],
+  "steps": [
+    {
+      "name": "log in",
+      "request": {
+        "method": "POST",
+        "path": "/api/auth/login",
+        "json": {
+          "email": "${email}",
+          "password": "${password}"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "json_paths": {
+          "access_token": {
+            "$type": "string"
+          },
+          "token_type": "bearer"
+        }
+      },
+      "capture": {
+        "access_token": "json.access_token"
+      }
+    },
+    {
+      "name": "read current user",
+      "request": {
+        "method": "GET",
+        "path": "/api/auth/me",
+        "headers": {
+          "Authorization": "Bearer ${access_token}"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "json_paths": {
+          "email": "${email}",
+          "is_active": true
+        }
+      }
+    },
+    {
+      "name": "create session",
+      "request": {
+        "method": "POST",
+        "path": "/api/sessions",
+        "headers": {
+          "Authorization": "Bearer ${access_token}"
+        },
+        "json": {
+          "name": "Automated local scenario"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "json_paths": {
+          "session_id": {
+            "$type": "string"
+          }
+        }
+      },
+      "capture": {
+        "session_id": "json.session_id"
+      }
+    },
+    {
+      "name": "list sessions",
+      "request": {
+        "method": "GET",
+        "path": "/api/sessions",
+        "headers": {
+          "Authorization": "Bearer ${access_token}"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "json_paths": {
+          "sessions": {
+            "$type": "array"
+          }
+        }
+      }
+    },
+    {
+      "name": "read empty message history",
+      "request": {
+        "method": "GET",
+        "path": "/api/sessions/${session_id}/messages",
+        "headers": {
+          "Authorization": "Bearer ${access_token}"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "json_paths": {
+          "messages": {
+            "$type": "array"
+          }
+        }
+      }
+    }
+  ],
+  "cleanup": [
+    {
+      "name": "delete session",
+      "if_variables": [
+        "access_token",
+        "session_id"
+      ],
+      "request": {
+        "method": "DELETE",
+        "path": "/api/sessions/${session_id}",
+        "headers": {
+          "Authorization": "Bearer ${access_token}"
+        }
+      },
+      "expect": {
+        "status": 200,
+        "json_contains": {
+          "success": true
+        }
+      }
+    }
+  ]
+}

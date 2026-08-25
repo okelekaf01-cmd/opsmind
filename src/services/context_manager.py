@@ -59,18 +59,25 @@ class ContextManager:
     COMPRESS_SOURCE_WINDOW = int(os.getenv("CONTEXT_COMPRESS_SOURCE_WINDOW", "50"))
     SUMMARY_META_KEY = "_context_summary_meta"
     
-    def __init__(self, db_path: str = "./data/opsmind.db"):
+    def __init__(
+        self,
+        db_path: str = "./data/opsmind.db",
+        *,
+        initialize_default_session: bool = True,
+        database: Optional[ChatDatabase] = None,
+    ):
         """
         初始化上下文管理器
         
         Args:
             db_path: 数据库路径
         """
-        self.db = ChatDatabase(db_path)
+        self.db = database or ChatDatabase(db_path)
         self._current_session_id: Optional[str] = None
         self._session_cache: Dict[str, SessionContext] = {}
         
-        self._init_default_session()
+        if initialize_default_session:
+            self._init_default_session()
         logger.info("ContextManager 初始化完成")
 
     def _resolve_context_settings(
@@ -189,10 +196,20 @@ class ContextManager:
         Returns:
             SessionContext 对象
         """
-        if session_id in self._session_cache:
-            return self._session_cache[session_id]
-        
-        session_info = self.db.get_session(session_id, user_id=user_id)
+        session_info = None
+        if user_id is not None:
+            session_info = self.db.get_session(session_id, user_id=user_id)
+            if session_info is None:
+                raise ValueError(f"会话不存在: {session_id}")
+
+        cached = self._session_cache.get(session_id)
+        if cached is not None and (
+            session_info is None or cached.user_id == session_info.get("user_id")
+        ):
+            return cached
+
+        if session_info is None:
+            session_info = self.db.get_session(session_id)
         if session_info is None:
             raise ValueError(f"会话不存在: {session_id}")
         

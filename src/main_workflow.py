@@ -30,7 +30,6 @@ from src.utils.auth import (
 )
 from src.utils.email_sender import send_verification_code
 from src.utils.chat_assets import (
-    build_asset_timestamp,
     build_response_blocks_from_markdown,
     build_chart_items,
     normalize_response_blocks,
@@ -38,6 +37,7 @@ from src.utils.chat_assets import (
     build_tool_items,
     resolve_charts_dir,
 )
+from src.utils.artifact_naming import ArtifactNamer
 
 if TYPE_CHECKING:
     from src.services import ChromaKBEngine, DataAnalysisEngine, ChatAssistantEngine
@@ -103,7 +103,11 @@ class OpsMindCore:
     def __init__(self,
                  charts_path: str = "./data/exports/charts",
                  timeout: int = 30,
-                 db_path: str = "./data/opsmind.db"):
+                 db_path: str = "./data/opsmind.db",
+                 *,
+                 initialize_application: bool = True,
+                 context_manager: Optional[ContextManager] = None,
+                 artifact_namer: Optional[ArtifactNamer] = None):
         """
         初始化 OpsMind 中枢大脑
         
@@ -115,7 +119,11 @@ class OpsMindCore:
         self.charts_path = charts_path
         self.timeout = timeout
 
-        self.context_manager = ContextManager(db_path=db_path)
+        self.context_manager = context_manager or ContextManager(
+            db_path=db_path,
+            initialize_default_session=initialize_application,
+        )
+        self.artifact_namer = artifact_namer or ArtifactNamer()
         self.chat_engine: Optional["ChatAssistantEngine"] = None
         self.kb_engine: Optional["ChromaKBEngine"] = None
         self.data_engine: Optional["DataAnalysisEngine"] = None
@@ -125,9 +133,10 @@ class OpsMindCore:
         self.current_intent: Optional[IntentType] = None
         self._last_intent_result: Optional[IntentResult] = None  # 最近一次三维分类结果（保留备用）
         self._email_codes: Dict[str, tuple] = {}  # email -> (code, expire_timestamp)
-        self._ensure_default_admin_user()
-        self._load_persisted_admin_settings()
-        self._warm_system_docs_kb()
+        if initialize_application:
+            self._ensure_default_admin_user()
+            self._load_persisted_admin_settings()
+            self._warm_system_docs_kb()
 
         logger.info("OpsMind 中枢大脑初始化完成（会话管理已就绪，运行时引擎按需加载）")
 
@@ -601,7 +610,8 @@ class OpsMindCore:
             logger.info("按需初始化数据分析引擎...")
             self.data_engine = DataAnalysisEngine(
                 save_charts=True,
-                charts_path=self.charts_path
+                charts_path=self.charts_path,
+                artifact_namer=self.artifact_namer,
             )
         return self.data_engine
 
@@ -613,9 +623,42 @@ class OpsMindCore:
                 knowledge_engine=self._ensure_kb_engine,
                 data_engine=self._ensure_data_engine,
                 attach_data_file=self.set_uploaded_file,
-                charts_path=self.charts_path
+                charts_path=self.charts_path,
+                artifact_namer=self.artifact_namer,
             )
         return self.agent
+
+    def create_query_scope(self, run_context: Optional[Any] = None) -> "OpsMindCore":
+        """Create an isolated, side-effect-free Core for one Runtime run."""
+        context_manager = ContextManager(
+            initialize_default_session=False,
+            database=self.context_manager.db,
+        )
+        return type(self)(
+            charts_path=self.charts_path,
+            timeout=self.timeout,
+            initialize_application=False,
+            context_manager=context_manager,
+            artifact_namer=ArtifactNamer(
+                getattr(run_context, "run_id", None)
+            ),
+        )
+
+    def close_query_scope(self) -> None:
+        """Close clients owned by an isolated query scope."""
+        closed: set[int] = set()
+        for component in (self.agent, self.data_engine, self.chat_engine, self.kb_engine):
+            for candidate in (component, getattr(component, "client", None)):
+                if candidate is None or id(candidate) in closed:
+                    continue
+                close = getattr(candidate, "close", None)
+                if not callable(close):
+                    continue
+                try:
+                    close()
+                    closed.add(id(candidate))
+                except Exception:  # noqa: BLE001
+                    logger.warning("查询 scope 客户端关闭失败", exc_info=True)
     
     @property
     def current_session_id(self) -> str:
@@ -850,7 +893,12 @@ class OpsMindCore:
                 self.data_engine.set_preprocess_config(None)
         logger.info(f"已清除会话 {session_id} 的文件")
     
-    def recognize_intent(self, query: str, use_context: bool = True) -> Tuple[IntentType, Dict[str, Any]]:
+    def recognize_intent(
+        self,
+        query: str,
+        use_context: bool = True,
+        session_id: Optional[str] = None,
+    ) -> Tuple[IntentType, Dict[str, Any]]:
         """
         识别用户意图（三维分类：primary + domain + logic）
 
@@ -866,7 +914,10 @@ class OpsMindCore:
             logger.info(f"识别意图: {query}")
 
             if use_context:
-                enhanced_query = self.context_manager.build_enhanced_query(query)
+                enhanced_query = self.context_manager.build_enhanced_query(
+                    query,
+                    session_id=session_id,
+                )
                 logger.debug(f"增强查询: {enhanced_query}")
             else:
                 enhanced_query = query
@@ -2616,6 +2667,61 @@ class OpsMindCore:
                 "timestamp": datetime.now().isoformat(),
                 "session_id": session_id
             }
+
+    def _finalize_evidence(
+        self,
+        result: Dict[str, Any],
+        *,
+        assistant_message_id: int,
+        session_id: str,
+        user_id: Optional[str],
+    ) -> None:
+        draft = result.pop("_evidence_draft", None)
+        if not isinstance(draft, dict):
+            return
+
+        from src.services.evidence_pack import EvidencePack
+
+        resolved_user_id = user_id
+        if not resolved_user_id:
+            session = self.context_manager.db.get_session(session_id)
+            resolved_user_id = str((session or {}).get("user_id") or "unknown")
+
+        artifacts = {
+            "charts": [
+                item.get("url") or item.get("filename", "")
+                for item in (result.get("chart_items") or [])
+                if isinstance(item, dict)
+            ],
+            "tables": [
+                item.get("url") or item.get("filename", "")
+                for item in (result.get("table_items") or [])
+                if isinstance(item, dict)
+            ],
+            "downloads": [
+                result["db_query_export"].get("download_url", "")
+            ] if isinstance(result.get("db_query_export"), dict) else [],
+        }
+        try:
+            pack_id = EvidencePack.create(
+                session_id=session_id,
+                message_id=str(assistant_message_id),
+                user_id=str(resolved_user_id),
+                verified=bool(draft.get("verified")),
+                execution_mode=str(draft.get("execution_mode") or "unknown"),
+                tool_calls_log=list(draft.get("tool_calls_log") or []),
+                artifacts=artifacts,
+                model_version=str(draft.get("model_version") or ""),
+                error_info=draft.get("error_info"),
+                data_fingerprint=draft.get("data_fingerprint"),
+                sql_lineage=draft.get("sql_lineage"),
+                database=self.context_manager.db,
+            )
+            result["pack_id"] = pack_id
+        except Exception as exc:  # noqa: BLE001
+            result["verified"] = False
+            result["evidence_error"] = str(exc)
+            logger.warning("Evidence 写入失败，答案保留为未验证: %s", exc)
     
     def process_query(
         self,
@@ -2625,6 +2731,25 @@ class OpsMindCore:
         user_id: Optional[str] = None,
         # model_preset: "fast"(默认) | "deep" | "pro"
         # deep_thinking=True 会被上游 chat.py 映射为 "deep"
+        model_preset: str = "fast",
+        cancel_event: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Compatibility entrypoint retained while callers migrate to QueryRuntime."""
+        return self._process_query_legacy(
+            query,
+            session_id,
+            status_callback,
+            user_id,
+            model_preset,
+            cancel_event,
+        )
+
+    def _process_query_legacy(
+        self,
+        query: str,
+        session_id: str = None,
+        status_callback=None,
+        user_id: Optional[str] = None,
         model_preset: str = "fast",
         cancel_event: Optional[Any] = None,
     ) -> Dict[str, Any]:
@@ -2695,7 +2820,14 @@ class OpsMindCore:
             history = [*([summary_message] if summary_message else []), *raw_history]
 
             # 先做一级意图识别，再根据 capabilities 显式提升到 MIXED 调度。
-            intent, route_info = self.recognize_intent(query)
+            recognizer_parameters = inspect.signature(self.recognize_intent).parameters
+            if "session_id" in recognizer_parameters:
+                intent, route_info = self.recognize_intent(
+                    query,
+                    session_id=session_id,
+                )
+            else:
+                intent, route_info = self.recognize_intent(query)
             intent, route_info = self._apply_low_confidence_route_fallback(
                 query=query,
                 intent=intent,
@@ -2745,7 +2877,7 @@ class OpsMindCore:
                     }
                     result["session_id"] = session_id
                     result.setdefault("timestamp", datetime.now().isoformat())
-                    asset_ts = build_asset_timestamp(result.get("timestamp"))
+                    asset_ts = self.artifact_namer.timestamp_token()
                     result["chart_items"] = self._merge_asset_items(
                         result.get("chart_items"),
                         build_chart_items(result, asset_ts),
@@ -2854,7 +2986,7 @@ class OpsMindCore:
             # 补充会话/时间信息
             result["session_id"] = session_id
             result.setdefault("timestamp", datetime.now().isoformat())
-            asset_ts = build_asset_timestamp(result.get("timestamp"))
+            asset_ts = self.artifact_namer.timestamp_token()
             result["chart_items"] = self._merge_asset_items(
                 result.get("chart_items"),
                 build_chart_items(result, asset_ts),
@@ -2901,10 +3033,14 @@ class OpsMindCore:
 
             # 保存助手回复到会话
             answer_content = result.get("response") or result.get("answer", "")
-            if result.get("status") in ("success", "waiting") and (
+            cancellation_requested = bool(
+                cancel_event is not None
+                and getattr(cancel_event, "is_set", lambda: False)()
+            )
+            if not cancellation_requested and result.get("status") in ("success", "waiting") and (
                 answer_content or result.get("response_blocks")
             ):
-                self.context_manager.add_message(
+                assistant_message_id = self.context_manager.add_message(
                     role="assistant",
                     content=answer_content,
                     intent=intent_str,
@@ -2929,8 +3065,16 @@ class OpsMindCore:
                         "file_path": file_path,
                     }
                 )
+                self._finalize_evidence(
+                    result,
+                    assistant_message_id=assistant_message_id,
+                    session_id=session_id,
+                    user_id=user_id,
+                )
                 self.context_manager.auto_title_from_first_message(session_id)
                 self._maybe_refresh_context_summary(session_id, user_id=user_id)
+            else:
+                result.pop("_evidence_draft", None)
 
             logger.info(f"查询处理完成，intent={intent_str}, 状态: {self.current_state.value}")
             return result

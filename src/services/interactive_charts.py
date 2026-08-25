@@ -5,6 +5,7 @@
 
 import os
 import logging
+import threading
 from typing import Optional, List, Dict, Any, Union, Tuple
 from datetime import datetime
 from pathlib import Path
@@ -20,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from src.config import Config
 
 logger = logging.getLogger(__name__)
+_PLOTLY_THEME_LOCK = threading.Lock()
 
 
 class ChartTheme:
@@ -524,12 +526,13 @@ class InteractiveChartGenerator:
     
     def _setup_theme(self):
         """设置 Plotly 主题"""
-        pio.templates.default = self.theme
-        template = pio.templates[self.theme] if self.theme in pio.templates else pio.templates["plotly_white"]
-        template.layout.font = ChartTheme.CHINESE_FONT
-        template.layout.title.font = ChartTheme.CHINESE_FONT
-        template.layout.xaxis.title.font = ChartTheme.CHINESE_FONT
-        template.layout.yaxis.title.font = ChartTheme.CHINESE_FONT
+        with _PLOTLY_THEME_LOCK:
+            pio.templates.default = self.theme
+            template = pio.templates[self.theme] if self.theme in pio.templates else pio.templates["plotly_white"]
+            template.layout.font = ChartTheme.CHINESE_FONT
+            template.layout.title.font = ChartTheme.CHINESE_FONT
+            template.layout.xaxis.title.font = ChartTheme.CHINESE_FONT
+            template.layout.yaxis.title.font = ChartTheme.CHINESE_FONT
     
     def _get_colors(self, n: int) -> List[str]:
         """获取颜色列表"""

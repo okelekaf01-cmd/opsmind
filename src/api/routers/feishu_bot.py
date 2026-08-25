@@ -29,6 +29,7 @@ PRD 深度集成：斜杠命令 + SQLite 持久化绑定 + 三级降级回复 + 
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
@@ -40,7 +41,17 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+
+from src.api.deps import get_opsmind_core, get_query_runtime
+from src.main_workflow import OpsMindCore
+from src.runtime import (
+    Principal,
+    QueryRequest,
+    QueryRuntime,
+    QueryRuntimeClient,
+    project_legacy_result,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -222,6 +233,8 @@ def _decrypt_feishu_event(encrypted: str, encrypt_key: str) -> Dict[str, Any]:
 async def feishu_event(
     request: Request,
     background_tasks: BackgroundTasks,
+    core: OpsMindCore = Depends(get_opsmind_core),
+    runtime: QueryRuntime = Depends(get_query_runtime),
 ):
     """飞书事件订阅回调入口。
 
@@ -294,6 +307,8 @@ async def feishu_event(
         sender_open_id=sender_open_id,
         union_id=union_id,
         text=text.strip(),
+        core=core,
+        runtime=runtime,
     )
     return {"code": 0, "msg": "accepted"}
 
@@ -544,40 +559,63 @@ def _build_reply_card(
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def _process_and_reply(
+async def _process_and_reply(
     *,
+    core: OpsMindCore,
+    runtime: QueryRuntime,
     chat_id: str,
     sender_open_id: str,
     union_id: str,
     text: str,
 ) -> None:
-    """BackgroundTasks 入口：调 process_query → 三级降级 push 回复。Sub-A3。
+    """BackgroundTasks 入口：调 Runtime → 三级降级 push 回复。Sub-A3。
 
     全程不抛异常（飞书 BackgroundTasks 失败仅记 log，不影响其他事件）。
     """
-    from src.main_workflow import OpsMindCore  # noqa: F401  延迟 import 防循环
     from src.services.feishu_pusher import FeishuPusher
 
     pusher = FeishuPusher()
     try:
-        core = _get_or_create_core()
-        session_id, user_id = _resolve_session_for_chat(core, chat_id, sender_open_id, union_id)
+        session_id, user_id = await asyncio.to_thread(
+            _resolve_session_for_chat,
+            core,
+            chat_id,
+            sender_open_id,
+            union_id,
+        )
 
         # ── 斜杠命令检查（Sub-A1）────────────────────────────────────────────
-        if _handle_command(core, pusher, chat_id, user_id, text):
+        if await asyncio.to_thread(
+            _handle_command,
+            core,
+            pusher,
+            chat_id,
+            user_id,
+            text,
+        ):
             return
 
-        result = core.process_query(
-            query=text,
-            session_id=session_id,
-            status_callback=None,
-            user_id=user_id,
-            model_preset="fast",  # 决策 3：默认 fast
+        runtime_result = await QueryRuntimeClient(runtime).collect(
+            QueryRequest(
+                query=text,
+                session_id=session_id,
+                principal=Principal(subject=user_id, kind="service"),
+                model_preset="fast",  # 决策 3：默认 fast
+            )
         )
+        result = project_legacy_result(runtime_result)
+        if result.get("status") == "error":
+            await asyncio.to_thread(
+                pusher.push_text,
+                chat_id,
+                f"处理失败：{str(result.get('error') or '未知错误')[:200]}",
+            )
+            return
     except Exception as exc:  # noqa: BLE001
-        logger.exception("[feishu_bot] process_query 失败 chat=%s", chat_id)
+        logger.exception("[feishu_bot] Runtime 查询失败 chat=%s", chat_id)
         try:
-            pusher.push_text(
+            await asyncio.to_thread(
+                pusher.push_text,
                 chat_id,
                 f"处理失败：{type(exc).__name__}: {str(exc)[:200]}",
             )
@@ -585,7 +623,16 @@ def _process_and_reply(
             logger.warning("[feishu_bot] 失败回执推送也失败", exc_info=True)
         return
 
-    # ── 三级降级回复（Sub-A3） ─────────────────────────────────────────────
+    await asyncio.to_thread(_push_query_result, pusher, chat_id, session_id, result)
+
+
+def _push_query_result(
+    pusher: Any,
+    chat_id: str,
+    session_id: str,
+    result: Dict[str, Any],
+) -> None:
+    """Run the synchronous Feishu push fallback chain outside the ASGI loop."""
     response_text = str(result.get("response") or result.get("answer") or "").strip()
     chart_files = list(result.get("chart_files") or [])
     tables = list(result.get("tables") or [])
@@ -677,12 +724,6 @@ def _resolve_session_for_chat(
         logger.warning("[feishu_bot] upsert_session 失败: %s", exc)
 
     return session_id, real_user_id
-
-
-def _get_or_create_core():
-    """复用全局 OpsMindCore 实例（与 chat router 一致）。"""
-    from src.main_workflow import get_core
-    return get_core()
 
 
 # ─────────────────────────────────────────────────────────────────────────────

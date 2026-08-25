@@ -9,7 +9,9 @@ import inspect
 import os
 import logging
 import json
+import threading
 from copy import deepcopy
+from functools import wraps
 from pathlib import Path
 from typing import Union, Any, Dict, Optional, List, Callable
 from datetime import datetime
@@ -33,6 +35,7 @@ from .chart_recommender import ChartRecommender
 from .interactive_charts import InteractiveChartGenerator
 from .data_preprocessor import DataPreprocessor
 from src.utils.chat_assets import strip_response_ref_markers
+from src.utils.artifact_naming import ArtifactNamer
 
 # 加载环境变量
 load_dotenv()
@@ -43,6 +46,17 @@ logger = logging.getLogger(__name__)
 # 设置中文字体支持
 plt.rcParams['font.sans-serif'] = ['SimHei', 'DejaVu Sans']
 plt.rcParams['axes.unicode_minus'] = False
+
+_STATIC_RENDER_LOCK = threading.Lock()
+
+
+def _serialized_static_render(function):
+    @wraps(function)
+    def wrapped(*args, **kwargs):
+        with _STATIC_RENDER_LOCK:
+            return function(*args, **kwargs)
+
+    return wrapped
 
 
 # ── 图表类型 → 段落匹配关键词（后端组装 response_blocks 使用）────────────────
@@ -146,7 +160,8 @@ class DataAnalysisEngine:
                  log_level: str = "INFO",
                  use_interactive: bool = True,
                  use_smart_recommend: bool = True,
-                 model_preset: str = "fast"):
+                 model_preset: str = "fast",
+                 artifact_namer: Optional[ArtifactNamer] = None):
         """
         初始化数据分析引擎
 
@@ -163,6 +178,7 @@ class DataAnalysisEngine:
         self.log_level = log_level
         self.use_interactive = use_interactive
         self.use_smart_recommend = use_smart_recommend
+        self.artifact_namer = artifact_namer or ArtifactNamer()
 
         # 模型档位
         self._model_preset = model_preset
@@ -1120,7 +1136,7 @@ class DataAnalysisEngine:
         config_file = None
         try:
             if self.save_charts:
-                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                timestamp = self.artifact_namer.timestamp_token()
                 config_data = {
                     "timestamp": timestamp,
                     "query": query,
@@ -1506,7 +1522,7 @@ class DataAnalysisEngine:
         config_file = None
         try:
             if self.save_charts:
-                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                timestamp = self.artifact_namer.timestamp_token()
                 config_data = {
                     "timestamp": timestamp,
                     "query": query,
@@ -1531,6 +1547,7 @@ class DataAnalysisEngine:
         logger.info(f"[table_config] 完成: {ok_n} ok, {skip_n} skip")
         return {"column_mappings": validated_mappings, "config_file": config_file}
 
+    @_serialized_static_render
     def generate_charts(self, df: pd.DataFrame, chart_types: Optional[List[str]] = None, binned_columns: Optional[List[str]] = None, column_mappings: Optional[Dict[str, Any]] = None) -> List[str]:
         """
         根据数据自动生成常见图表
@@ -1564,7 +1581,7 @@ class DataAnalysisEngine:
                 return chart_files
 
             # 生成时间戳
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            timestamp = self.artifact_namer.timestamp_token()
 
             def _skip(ct: str, m: dict) -> bool:
                 """status 不为 ok 时记录日志并返回 True（跳过绘制）"""
@@ -3111,7 +3128,7 @@ class DataAnalysisEngine:
             logger.info("没有需要生成的表格")
             return tables, table_dfs
 
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        timestamp = self.artifact_namer.timestamp_token()
         for tt in table_types:
             create_fn = getattr(self, f"create_table_{tt}", None)
             if create_fn is None:

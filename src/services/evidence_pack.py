@@ -46,6 +46,7 @@ class EvidencePack:
         error_info: Optional[dict] = None,
         data_fingerprint: Optional[str] = None,
         sql_lineage: Optional[dict] = None,
+        database: Optional[ChatDatabase] = None,
     ) -> str:
         """写入一条 Evidence Pack，返回 pack_id。
 
@@ -54,7 +55,7 @@ class EvidencePack:
                       "join_path": {...}, "execution_mode": "db_query"}
         """
         pack_id = str(uuid.uuid4())
-        db = _get_db()
+        db = database or _get_db()
         with db._connect() as conn:
             conn.execute(
                 """
@@ -83,38 +84,57 @@ class EvidencePack:
                     json_safe_dumps(sql_lineage, ensure_ascii=False) if sql_lineage else None,
                 ),
             )
+            conn.execute(
+                """
+                INSERT INTO events (event_type, session_id, user_id, pack_id, metadata, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "evidence_created",
+                    session_id,
+                    user_id,
+                    pack_id,
+                    json_safe_dumps(
+                        {"verified": verified, "execution_mode": execution_mode},
+                        ensure_ascii=False,
+                    ),
+                    _now_iso(),
+                ),
+            )
             conn.commit()
-
-        EvidencePack.record_event(
-            "evidence_created",
-            session_id=session_id,
-            user_id=user_id,
-            pack_id=pack_id,
-            metadata={"verified": verified, "execution_mode": execution_mode},
-        )
         return pack_id
 
     @staticmethod
-    def get_by_session(session_id: str) -> List[Dict[str, Any]]:
-        db = _get_db()
+    def get_by_session(
+        session_id: str,
+        *,
+        user_id: str,
+        database: Optional[ChatDatabase] = None,
+    ) -> List[Dict[str, Any]]:
+        db = database or _get_db()
         with db._connect() as conn:
             rows = conn.execute(
                 """
                 SELECT * FROM evidence_packs
-                WHERE session_id = ?
+                WHERE session_id = ? AND user_id = ?
                 ORDER BY created_at DESC
                 """,
-                (session_id,),
+                (session_id, user_id),
             ).fetchall()
         return [_row_to_dict(r) for r in rows]
 
     @staticmethod
-    def get_by_id(pack_id: str) -> Optional[Dict[str, Any]]:
-        db = _get_db()
+    def get_by_id(
+        pack_id: str,
+        *,
+        user_id: str,
+        database: Optional[ChatDatabase] = None,
+    ) -> Optional[Dict[str, Any]]:
+        db = database or _get_db()
         with db._connect() as conn:
             row = conn.execute(
-                "SELECT * FROM evidence_packs WHERE pack_id = ?",
-                (pack_id,),
+                "SELECT * FROM evidence_packs WHERE pack_id = ? AND user_id = ?",
+                (pack_id, user_id),
             ).fetchone()
         return _row_to_dict(row) if row else None
 
@@ -125,9 +145,10 @@ class EvidencePack:
         user_id: Optional[str] = None,
         pack_id: Optional[str] = None,
         metadata: Optional[dict] = None,
+        database: Optional[ChatDatabase] = None,
     ) -> None:
         """埋点：chat_start / chat_done / evidence_created / guardrail_blocked / export_clicked。"""
-        db = _get_db()
+        db = database or _get_db()
         with db._connect() as conn:
             conn.execute(
                 """
@@ -151,8 +172,9 @@ class EvidencePack:
         start: Optional[str] = None,
         end: Optional[str] = None,
         limit: int = 500,
+        database: Optional[ChatDatabase] = None,
     ) -> List[Dict[str, Any]]:
-        db = _get_db()
+        db = database or _get_db()
         clauses: List[str] = []
         params: List[Any] = []
         if event_type:

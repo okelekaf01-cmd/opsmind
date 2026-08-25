@@ -20,13 +20,24 @@ Claude Code 使用方式：
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
+
+from src.api.deps import get_opsmind_core, get_query_runtime
+from src.main_workflow import OpsMindCore
+from src.runtime import (
+    Principal,
+    QueryRequest,
+    QueryRuntime,
+    QueryRuntimeClient,
+    project_legacy_result,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -58,30 +69,42 @@ def _check_auth(authorization: Optional[str]) -> None:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def _tool_analyze_data(
+async def _tool_analyze_data(
     query: str,
     dataspace_id: Optional[str] = None,
     session_id: Optional[str] = None,
+    *,
+    core: OpsMindCore,
+    runtime: QueryRuntime,
 ) -> Dict[str, Any]:
     """工具 1：自然语言分析数据。"""
-    from src.main_workflow import get_core
-    core = get_core()
-
     # 若无 session_id，自动新建
     if not session_id:
         try:
-            session_id = core.create_session(title="MCP 分析会话", user_id="mcp_client")
+            session_id = await asyncio.to_thread(
+                core.create_session,
+                title="MCP 分析会话",
+                user_id="mcp_client",
+            )
         except Exception as exc:  # noqa: BLE001
             return {"success": False, "error": f"create_session 失败: {exc}"}
 
     try:
-        result = core.process_query(
-            query=query,
-            session_id=session_id,
-            status_callback=None,
-            user_id="mcp_client",
-            model_preset="fast",
+        runtime_result = await QueryRuntimeClient(runtime).collect(
+            QueryRequest(
+                query=query,
+                session_id=session_id,
+                principal=Principal(subject="mcp_client", kind="service"),
+                model_preset="fast",
+            )
         )
+        result = project_legacy_result(runtime_result)
+        if result.get("status") == "error":
+            return {
+                "success": False,
+                "session_id": session_id,
+                "error": result.get("error") or "分析失败",
+            }
         return {
             "success": True,
             "session_id": session_id,
@@ -210,7 +233,7 @@ def _tool_push_feishu_message(
 
 # 工具分发表
 _TOOL_DISPATCH = {
-    "analyze_data": lambda args: _tool_analyze_data(**args),
+    "analyze_data": None,
     "build_knowledge_base": lambda args: _tool_build_knowledge_base(**args),
     "list_dataspaces": lambda args: _tool_list_dataspaces(),
     "query_sql": lambda args: _tool_query_sql(**args),
@@ -311,6 +334,8 @@ async def mcp_info(authorization: Optional[str] = Header(None)):
 async def mcp_call(
     request: Request,
     authorization: Optional[str] = Header(None),
+    core: OpsMindCore = Depends(get_opsmind_core),
+    runtime: QueryRuntime = Depends(get_query_runtime),
 ):
     """MCP JSON-RPC 调用端点。
 
@@ -354,7 +379,15 @@ async def mcp_call(
             return JSONResponse(_err(-32601, f"未知工具: {tool_name}"))
 
         try:
-            result = _TOOL_DISPATCH[tool_name](tool_args)
+            dispatcher = _TOOL_DISPATCH[tool_name]
+            if tool_name == "analyze_data":
+                result = await _tool_analyze_data(
+                    **tool_args,
+                    core=core,
+                    runtime=runtime,
+                )
+            else:
+                result = await asyncio.to_thread(dispatcher, tool_args)
         except Exception as exc:  # noqa: BLE001
             logger.exception("[mcp] tools/call %s 失败", tool_name)
             return JSONResponse(_err(-32000, str(exc)))

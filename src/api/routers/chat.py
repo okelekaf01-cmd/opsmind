@@ -20,10 +20,7 @@ SSE 事件规范：
 """
 import asyncio
 import json
-import os
-import threading
-import time
-import uuid
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 
@@ -32,51 +29,24 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from src.api.dependencies import get_current_user
-from src.api.deps import get_opsmind_core
+from src.api.deps import get_query_runtime
 from src.api.schemas import ChatRequest
-from src.main_workflow import OpsMindCore
+from src.runtime import (
+    CancelQuery,
+    Principal,
+    QueryAuthorizationError,
+    QueryConflictError,
+    QueryRequest,
+    QueryRuntime,
+    project_legacy_result,
+)
 from src.utils.chat_assets import build_chart_items, build_table_items
 from src.utils.json_utils import json_safe_dumps
-from src.utils.llm_timeouts import API_REQUEST_TIMEOUT_SECONDS
 
 router = APIRouter()
 
 TOKEN_CHUNK_SIZE = 20  # 每个 token 事件携带的字符数（模拟打字效果）
 CHARTS_DIR = Path("./data/exports/charts")
-_ACTIVE_CHAT_SESSION_LOCK = threading.Lock()
-# session_id → (start_ts, request_id) — request_id 防止旧 task 的 finally 误删新请求的锁
-_ACTIVE_CHAT_SESSIONS: dict[str, tuple[float, str]] = {}
-_SESSION_TIMEOUT = 300  # 5 分钟后自动释放孤立 session
-
-# session-level cancel 注册表：session_id → (event, request_id)
-_CANCEL_EVENTS: dict[str, tuple[threading.Event, str]] = {}
-_CANCEL_LOCK = threading.Lock()
-
-
-def _register_cancel_event(session_id: str, request_id: str) -> threading.Event:
-    """为 session 注册一个 cancel event，已存在则覆盖（旧的清掉）。"""
-    ev = threading.Event()
-    with _CANCEL_LOCK:
-        _CANCEL_EVENTS[session_id] = (ev, request_id)
-    return ev
-
-
-def _pop_cancel_event(session_id: str, request_id: str) -> None:
-    """仅当 request_id 匹配时才清理，防止旧 task 误删新请求的 cancel event。"""
-    with _CANCEL_LOCK:
-        stored = _CANCEL_EVENTS.get(session_id)
-        if stored is not None and stored[1] == request_id:
-            _CANCEL_EVENTS.pop(session_id, None)
-
-
-def _signal_cancel(session_id: str) -> bool:
-    """外部（stop endpoint）触发取消。返回 True 表示找到了事件并设置成功。"""
-    with _CANCEL_LOCK:
-        stored = _CANCEL_EVENTS.get(session_id)
-    if stored is None:
-        return False
-    stored[0].set()
-    return True
 
 # Plotly HTML 包装模板（用字符串拼接避免 .format() 解析 JSON 里的花括号）
 _PLOTLY_PRE = """\
@@ -104,7 +74,7 @@ Plotly.newPlot("fig",fig.data,fig.layout,{responsive:true});
 async def stream_chat(
     request: Request,
     body: ChatRequest,
-    core: OpsMindCore = Depends(get_opsmind_core),
+    runtime: QueryRuntime = Depends(get_query_runtime),
     current_user=Depends(get_current_user),
 ):
     session_id = (body.session_id or "").strip()
@@ -113,79 +83,22 @@ async def stream_chat(
             status_code=400,
             content={"detail": "session_id 不能为空"},
         )
-
-    request_id = str(uuid.uuid4())
-
-    with _ACTIVE_CHAT_SESSION_LOCK:
-        existing = _ACTIVE_CHAT_SESSIONS.get(session_id)
-        if existing is not None and time.time() - existing[0] < _SESSION_TIMEOUT:
-            return JSONResponse(
-                status_code=409,
-                content={"detail": "当前会话仍在处理中，请稍后再试"},
+    resolved_preset = body.model_preset or ("deep" if body.deep_thinking else "fast")
+    try:
+        run = await runtime.start(
+            QueryRequest(
+                session_id=session_id,
+                query=body.query,
+                principal=Principal(subject=current_user["id"]),
+                model_preset=resolved_preset,
             )
-        _ACTIVE_CHAT_SESSIONS[session_id] = (time.time(), request_id)
-
-    # 注册 cancel event（每个新请求覆盖旧的）
-    cancel_event = _register_cancel_event(session_id, request_id)
-
-    loop = asyncio.get_running_loop()
-    queue: asyncio.Queue = asyncio.Queue()
-
-    def status_callback(event_type: str, data: dict) -> None:
-        """从同步线程安全地向队列写入事件。"""
-        loop.call_soon_threadsafe(
-            queue.put_nowait,
-            {"event": event_type, "data": data},
         )
-
-    async def run_query():
-        try:
-            # 解析模型预设：model_preset 优先，否则 deep_thinking 映射
-            resolved_preset = body.model_preset or ("deep" if body.deep_thinking else "fast")
-            result = await asyncio.wait_for(
-                asyncio.to_thread(
-                    core.process_query,
-                    body.query,
-                    session_id,
-                    status_callback,
-                    current_user["id"],
-                    resolved_preset,
-                    cancel_event,
-                ),
-                timeout=API_REQUEST_TIMEOUT_SECONDS,
-            )
-            loop.call_soon_threadsafe(
-                queue.put_nowait,
-                {"event": "__result__", "data": result},
-            )
-        except asyncio.TimeoutError:
-            loop.call_soon_threadsafe(
-                queue.put_nowait,
-                {
-                    "event": "error",
-                    "data": {
-                        "message": f"请求处理超时（>{API_REQUEST_TIMEOUT_SECONDS}秒），请稍后重试或缩小问题范围",
-                    },
-                },
-            )
-        except Exception as e:
-            loop.call_soon_threadsafe(
-                queue.put_nowait,
-                {"event": "error", "data": {"message": str(e)}},
-            )
-        finally:
-            # 仅当 request_id 匹配时才清理，防止旧 task 污染新请求状态
-            with _ACTIVE_CHAT_SESSION_LOCK:
-                stored = _ACTIVE_CHAT_SESSIONS.get(session_id)
-                if stored is not None and stored[1] == request_id:
-                    _ACTIVE_CHAT_SESSIONS.pop(session_id, None)
-            _pop_cancel_event(session_id, request_id)
-            loop.call_soon_threadsafe(queue.put_nowait, None)
-
-    asyncio.create_task(run_query())
+    except QueryAuthorizationError:
+        return JSONResponse(status_code=404, content={"detail": "会话不存在"})
+    except QueryConflictError as exc:
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
 
     async def event_generator():
-        result = None
         preprocessing_streamed = False
         agent_trace_streamed = False
         response_blocks_streamed = False
@@ -196,38 +109,59 @@ async def stream_chat(
         # 单轮 LLM 思考可能长达 30-40s，更短的心跳间隔配合前端 liveness 阈值
         # 能避免静默期误判断连。
         _HEARTBEAT_INTERVAL = 10.0
+        iterator = run.events().__aiter__()
+        next_event_task = None
         while True:
-            try:
-                item = await asyncio.wait_for(queue.get(), timeout=_HEARTBEAT_INTERVAL)
-            except asyncio.TimeoutError:
-                # 客户端断开时提前释放 session 锁，允许重连
+            if next_event_task is None:
+                next_event_task = asyncio.create_task(iterator.__anext__())
+            done, _ = await asyncio.wait(
+                {next_event_task},
+                timeout=_HEARTBEAT_INTERVAL,
+            )
+            if not done:
                 if await request.is_disconnected():
-                    with _ACTIVE_CHAT_SESSION_LOCK:
-                        _ACTIVE_CHAT_SESSIONS.pop(session_id, None)
+                    with suppress(QueryAuthorizationError):
+                        await runtime.cancel(
+                            CancelQuery(
+                                principal=Principal(subject=current_user["id"]),
+                                session_id=session_id,
+                                run_id=run.run_id,
+                            )
+                        )
+                    next_event_task.cancel()
+                    with suppress(asyncio.CancelledError, StopAsyncIteration):
+                        await next_event_task
                     return
                 yield "event: keepalive\ndata: {}\n\n"
                 continue
-            if item is None:
-                break
-            event = item["event"]
-            data = item["data"]
-            if event == "__result__":
-                result = data
-            else:
-                if event == "preprocessing_issues":
-                    preprocessing_streamed = True
-                if event == "agent_trace":
-                    agent_trace_streamed = True
-                if event == "response_blocks":
-                    response_blocks_streamed = True
-                if event == "db_query_export":
-                    db_query_export_streamed = True
-                yield _sse(event, data)
 
-        # process_query 已返回，后处理结果
-        if result is None:
-            yield _sse("done", {"session_id": body.session_id})
-            return
+            try:
+                event = next_event_task.result()
+            except StopAsyncIteration:
+                break
+            finally:
+                next_event_task = None
+
+            legacy_event = event.data.get("_legacy_event")
+            if not isinstance(legacy_event, str):
+                continue
+            data = {
+                key: value
+                for key, value in event.data.items()
+                if key != "_legacy_event"
+            }
+            if legacy_event == "preprocessing_issues":
+                preprocessing_streamed = True
+            if legacy_event == "agent_trace":
+                agent_trace_streamed = True
+            if legacy_event == "response_blocks":
+                response_blocks_streamed = True
+            if legacy_event == "db_query_export":
+                db_query_export_streamed = True
+            yield _sse(legacy_event, data)
+
+        query_result = await run.result()
+        result = project_legacy_result(query_result)
 
         if result.get("status") == "error":
             yield _sse("error", {"message": result.get("error", "处理失败")})
@@ -295,6 +229,7 @@ async def stream_chat(
 @router.post("/chat/stop")
 async def stop_chat(
     request: Request,
+    runtime: QueryRuntime = Depends(get_query_runtime),
     current_user=Depends(get_current_user),
 ):
     """触发指定 session 的取消信号，让 ReAct 循环在下一轮检查时退出。
@@ -306,12 +241,16 @@ async def stop_chat(
     session_id = (body.get("session_id") or "").strip()
     if not session_id:
         return JSONResponse(status_code=400, content={"detail": "session_id 不能为空"})
-
-    found = _signal_cancel(session_id)
-
-    # 立即把锁释放掉，让用户能马上发新请求（旧 task 检测到 cancel 后会自然退出）
-    with _ACTIVE_CHAT_SESSION_LOCK:
-        _ACTIVE_CHAT_SESSIONS.pop(session_id, None)
+    try:
+        found = await runtime.cancel(
+            CancelQuery(
+                principal=Principal(subject=current_user["id"]),
+                session_id=session_id,
+                run_id=body.get("run_id"),
+            )
+        )
+    except QueryAuthorizationError:
+        return JSONResponse(status_code=404, content={"detail": "会话不存在"})
 
     return JSONResponse(content={"ok": True, "cancel_signaled": found})
 

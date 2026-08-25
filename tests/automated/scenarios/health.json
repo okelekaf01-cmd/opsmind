@@ -1,0 +1,28 @@
+{
+  "name": "API health",
+  "description": "Verify that a running OpsMind API exposes its public health contract.",
+  "steps": [
+    {
+      "name": "health endpoint",
+      "request": {
+        "method": "GET",
+        "path": "/api/health"
+      },
+      "expect": {
+        "status": 200,
+        "json_contains": {
+          "status": "ok"
+        },
+        "json_paths": {
+          "version": {
+            "$matches": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+          }
+        },
+        "max_duration_ms": 2000
+      },
+      "capture": {
+        "api_version": "json.version"
+      }
+    }
+  ]
+}

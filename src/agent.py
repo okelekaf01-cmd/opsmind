@@ -59,6 +59,7 @@ from src.utils.chat_assets import (
     parse_response_blocks,
     resolve_charts_dir,
 )
+from src.utils.artifact_naming import ArtifactNamer
 from src.services.output_guard import scan as _guard_scan
 from src.services.sandbox_runner import SandboxRunner
 from src.services.sandbox_types import SandboxExecutionRequest, SandboxSettings
@@ -623,7 +624,8 @@ class OpsMindAgent:
                  data_engine: Union[Any, Callable[[], Any]],
                  attach_data_file: Optional[Callable[[str, str], None]] = None,
                  charts_path: str = "./data/exports/charts",
-                 max_iterations: int = 6):
+                 max_iterations: int = 6,
+                 artifact_namer: Optional[ArtifactNamer] = None):
         """
         初始化 Agent
 
@@ -638,6 +640,7 @@ class OpsMindAgent:
         self.attach_data_file = attach_data_file
         self.charts_path = charts_path
         self.max_iterations = max_iterations
+        self.artifact_namer = artifact_namer or ArtifactNamer()
 
         # 模型选择由 src/utils/model_config.py 统一管理（可通过 .env 逐角色覆盖）
         self.client: Optional[OpenAI] = None
@@ -3506,7 +3509,7 @@ class OpsMindAgent:
 
                 try:
                     fig = create_fn(df, title=title, **config)
-                    stem     = f"sandbox_{idx}_{chart_type}"
+                    stem = f"sandbox_{self.artifact_namer.token()}_{idx}_{chart_type}"
                     filepath = generator.export_chart(fig, stem, format="html")
                     filename = os.path.basename(filepath)
                     chart_items.append({
@@ -3538,7 +3541,7 @@ class OpsMindAgent:
                 table_type = item.get("table_type", "sorted")
                 try:
                     html     = self._df_to_html_table(df, title=title)
-                    stem     = f"sandbox_{idx}_{table_type}"
+                    stem = f"sandbox_{self.artifact_namer.token()}_{idx}_{table_type}"
                     filename = f"{stem}.html"
                     fpath    = charts_path / filename
                     fpath.write_text(html, encoding="utf-8")
@@ -3635,8 +3638,8 @@ tr:hover{{background:#eff6ff}}
             else:
                 df = pd.read_excel(file_path)
 
-            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-            out_path = str(Path(self.charts_path) / f"export_{ts}.xlsx")
+            token = self.artifact_namer.token()
+            out_path = str(Path(self.charts_path) / f"export_{token}.xlsx")
             export_dataframe(df, out_path, sheet_name=sheet_name, add_sum=add_sum)
 
             return json.dumps({
@@ -4056,7 +4059,7 @@ tr:hover{{background:#eff6ff}}
                 pass
         export_dir = Path(self.charts_path).parent / "db_queries"
         export_dir.mkdir(parents=True, exist_ok=True)
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        ts = self.artifact_namer.token()
         short_uid = _uuid.uuid4().hex[:6]
         export_stem = f"query_{session_id or 'session'}_{ts}_{short_uid}"
         parquet_path = export_dir / f"{export_stem}.parquet"
@@ -5225,59 +5228,37 @@ tr:hover{{background:#eff6ff}}
         if self._last_db_query_export is not None:
             base["db_query_export"] = dict(self._last_db_query_export)
 
-        # ── Verified 判定 + Evidence Pack 写入 ──────────────────────────────
+        # ── Verified 判定 + Evidence draft ─────────────────────────────────
         verified, execution_mode = self._determine_verified(tools_used, tool_calls_log)
         base["verified"] = verified
         base["execution_mode"] = execution_mode
 
         session_id = getattr(self, "_current_session_id", None)
         if session_id:
-            try:
-                from src.services.evidence_pack import EvidencePack
-                import uuid as _uuid
-                user_id = (self._current_session_metadata or {}).get("__user_id", "unknown")
-                artifacts = {
-                    "charts": [item.get("url") or item.get("filename", "")
-                               for item in base.get("chart_items", [])],
-                    "tables": [item.get("url") or item.get("filename", "")
-                               for item in base.get("table_items", [])],
-                    "downloads": ([base["db_query_export"].get("download_url", "")]
-                                  if base.get("db_query_export") else []),
+            normalized_log = [
+                {
+                    "tool_name": entry.get("name", entry.get("tool_name", "")),
+                    "args_summary": str(entry.get("args", entry.get("args_summary", "")))[:120],
+                    "status": "success" if entry.get("status") in ("done", "success") else "error",
+                    "duration_ms": int(entry.get("duration_ms", 0)),
+                    "error": entry.get("error"),
                 }
-                normalized_log = [
-                    {
-                        "tool_name": entry.get("name", entry.get("tool_name", "")),
-                        "args_summary": str(entry.get("args", entry.get("args_summary", "")))[:120],
-                        "status": "success" if entry.get("status") in ("done", "success") else "error",
-                        "duration_ms": int(entry.get("duration_ms", 0)),
-                        "error": entry.get("error"),
-                    }
-                    for entry in (tool_calls_log or [])
-                ]
-                # 周期 4：sql_lineage 取自最近一次 db 查询导出记录（已含
-                # referenced_tables / join_path / sql / execution_mode）。
-                # 非 db_query 模式（rag/sandbox/analysis/chat）下保持 None。
-                sql_lineage_payload: Optional[Dict[str, Any]] = None
-                if execution_mode == "db_query" and self._last_db_query_export:
-                    sql_lineage_payload = self._last_db_query_export.get("sql_lineage")
-                pack_id = EvidencePack.create(
-                    session_id=session_id,
-                    message_id=str(_uuid.uuid4()),
-                    user_id=user_id,
-                    verified=verified,
-                    execution_mode=execution_mode,
-                    tool_calls_log=normalized_log,
-                    artifacts=artifacts,
-                    model_version=os.getenv("DEEPSEEK_MODEL", "deepseek-chat"),
-                    error_info=None if verified else {
-                        "code": "EXECUTION_FAILED",
-                        "message": base.get("response", "")[:200],
-                    },
-                    sql_lineage=sql_lineage_payload,
-                )
-                base["pack_id"] = pack_id
-            except Exception as _ep_exc:
-                logger.warning("[Agent] EvidencePack.create failed: %s", _ep_exc)
+                for entry in (tool_calls_log or [])
+            ]
+            sql_lineage_payload: Optional[Dict[str, Any]] = None
+            if execution_mode == "db_query" and self._last_db_query_export:
+                sql_lineage_payload = self._last_db_query_export.get("sql_lineage")
+            base["_evidence_draft"] = {
+                "verified": verified,
+                "execution_mode": execution_mode,
+                "tool_calls_log": normalized_log,
+                "model_version": os.getenv("DEEPSEEK_MODEL", "deepseek-chat"),
+                "error_info": None if verified else {
+                    "code": "EXECUTION_FAILED",
+                    "message": base.get("response", "")[:200],
+                },
+                "sql_lineage": sql_lineage_payload,
+            }
 
         return base
 
