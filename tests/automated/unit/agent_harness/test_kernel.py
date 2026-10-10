@@ -34,6 +34,38 @@ from src.agent_harness import (
 )
 
 
+@pytest.mark.parametrize("resource", ["model_calls", "tool_calls"])
+def test_call_reservations_preserve_phase_and_fail_before_exceeding_budget(resource: str) -> None:
+    kernel = HarnessKernel()
+    initial = kernel.start(
+        run_id="reserved", task_kind=TaskKind.INVESTIGATION,
+        objective=Objective("inspect local data"),
+        budget=BudgetLedger(max_steps=3, max_model_calls=1, max_tool_calls=1),
+    )
+    reserved = kernel.record_usage(initial.state, **{resource: 1})
+    assert reserved.state.phase is RunPhase.ORIENT
+    assert reserved.state.budget.steps_used == 0
+    assert getattr(reserved.state.budget, f"{resource}_used") == 1
+    assert [event.kind for event in reserved.events] == ["budget.consumed"]
+    exhausted = kernel.record_usage(reserved.state, **{resource: 1})
+    assert exhausted.state.phase is RunPhase.FAILED
+    assert exhausted.state.stop_reason is StopReason.BUDGET_EXHAUSTED
+    assert exhausted.state.budget == reserved.state.budget
+    assert exhausted.events[0].data["budget"] == resource
+
+
+@pytest.mark.parametrize("amount", [-1, True, 1.5])
+def test_call_reservations_reject_invalid_amounts(amount: object) -> None:
+    kernel = HarnessKernel()
+    initial = kernel.start(
+        run_id="invalid-reservation", task_kind=TaskKind.INVESTIGATION,
+        objective=Objective("inspect local data"),
+        budget=BudgetLedger(max_steps=3, max_model_calls=1, max_tool_calls=1),
+    )
+    with pytest.raises(HarnessProtocolError):
+        kernel.record_usage(initial.state, model_calls=amount)
+
+
 def test_start_then_apply_advances_a_run_from_orient_to_plan() -> None:
     kernel = HarnessKernel()
     started = kernel.start(

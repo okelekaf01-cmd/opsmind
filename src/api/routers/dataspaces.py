@@ -469,9 +469,19 @@ def update_dataspace(
 def delete_dataspace(
     space_id: str,
     drop_db: bool = Query(False, description="True 时连同 DuckDB 物理文件删除"),
+    core: OpsMindCore = Depends(get_opsmind_core),
     current_user=Depends(get_current_user),
 ):
     _space_or_404(space_id, current_user["id"])
+    reference_count = core.context_manager.db.count_active_projects_for_dataspace(
+        space_id,
+        owner_user_id=current_user["id"],
+    )
+    if reference_count:
+        raise HTTPException(
+            status_code=409,
+            detail=f"DataSpace 正被 {reference_count} 个数据项目使用，请先更换或解绑项目数据源",
+        )
     ok = _registry().delete(space_id, drop_db_file=drop_db)
     if not ok:
         raise HTTPException(status_code=404, detail="DataSpace 不存在")

@@ -602,7 +602,7 @@ export default function DataSpaceDetailPage() {
             </section>
           )}
 
-          {/* F8: 引导卡——KB 就绪后引导到聊天页并自动挂载 */}
+          {/* Data Project 引导：DataSpace 是可复用数据源，不再挂载到单一会话。 */}
           <section style={{
             ...cardStyle,
             background: detail?.last_task_status === 'done'
@@ -616,17 +616,17 @@ export default function DataSpaceDetailPage() {
               </div>
               <div style={{ flex: 1 }}>
                 <div style={sectionTitleStyle}>
-                  {detail?.last_task_status === 'done' ? '数据空间已就绪，前往聊天使用' : '完成后到聊天页绑定本数据空间'}
+                  {detail?.last_task_status === 'done' ? '数据空间已就绪，绑定到数据项目' : '完成后绑定本数据空间到数据项目'}
                 </div>
                 <div style={sectionDescStyle}>
                   {detail?.last_task_status === 'done'
-                    ? '点击右侧按钮将在新会话中自动挂载此数据空间，即可开始提问分析。'
+                    ? '可新建数据项目并引用此数据空间；之后从项目中创建会话并开始调查。'
                     : '请先上传数据并等待知识库构建完成。'}
                 </div>
               </div>
               {detail?.last_task_status === 'done' ? (
                 <Link
-                  href={`/chat?attach_space=${encodeURIComponent(spaceId)}`}
+                  href={`/database?dataspace=${encodeURIComponent(spaceId)}`}
                   style={{
                     border: 'none', borderRadius: '14px', background: 'var(--brand)', color: '#fff',
                     padding: '10px 18px', fontWeight: 700, fontSize: '14px',
@@ -634,7 +634,7 @@ export default function DataSpaceDetailPage() {
                     whiteSpace: 'nowrap',
                   }}
                 >
-                  在新会话中使用 →
+                  绑定到数据项目 →
                 </Link>
               ) : (
                 <span style={{ color: 'var(--text-muted)', fontSize: '13px', whiteSpace: 'nowrap' }}>

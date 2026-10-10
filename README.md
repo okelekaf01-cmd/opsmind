@@ -1,6 +1,6 @@
 # OpsMind
 
-本文档更新时间：2026-08-18。
+本文档更新时间：2026-10-10。
 
 本 README 以当前代码为准。仓库历史 PRD / 设计稿已归档至 `docs/archive/`，活跃方案在 `docs/planning/`。
 
@@ -14,6 +14,24 @@ OpsMind 是一个面向企业数据的 Local-first Data Warehouse Code Agent。�
 4. **SQL 安全三件套**（`src/services/db_engine.py`）——RequestGuard + SQLValidator + SQLRepairer，引擎层强制只读
 5. **统一 Query Runtime**（`src/runtime/`）——Web、MCP、飞书和评测共用授权、Session lease、取消、超时、事件与每 Run 隔离
 6. **Graph-based Agent Harness**（`src/agent_harness/`）——显式状态、Capability Tool Gateway、证据验证、本地持久化、数仓构建和受控 Specialist Worker
+
+当前 Data Project 已支持绑定一个外部数据库或 DataSpace。已确认的下一阶段目标是让一个项目拥有多个只读来源与一个受管数仓：用户连接 MySQL、上传 Excel/CSV，Agent 提出 raw/core/mart 计划与 Schema Diff，经确认、测试后发布到本地 DuckDB。该能力尚未形成完整产品流程，详见 [受管数仓构建器设计](MANAGED_WAREHOUSE_BUILDER_DESIGN.md)。
+
+## 指标与看板：第一版
+
+打开数据项目详情，进入默认的“指标与看板”页签：
+
+1. 新建收入看板，从真实订单/退款表选择键、日期、金额、状态和可选下钻维度，保存草稿。
+2. 核对退款按发生期或原订单期归属、币种、日期时区与金额范围，显式确认口径版本。
+3. 选择等长、不重叠的比较期间，声明数据完整截至日期，然后手动刷新。
+4. 查看净收入、已支付金额、退款金额和维度贡献；展开口径、质量检查、SQL 与聚合证据。
+5. 点击“调查这次变化”，检验订单/退款假设；保存方法后可换期间重跑。重跑重新取数与判定，保留原结果和确认版本。
+
+未确认口径、质量失败、源/结构漂移、取消、超时或证据保存失败均不会发布成功结果。新口径生成新 revision，旧快照继续可查；空期间显示“暂无数据”，零基线不生成变化率。
+
+首版为固定收入模板，直接使用只读 ToolGateway 与 QueryRuntime，无需模型调用。金额字段的税费/运费/折扣范围由用户确认；不自动换算币种或时区。SQLite/DuckDB 使用合成数据完成离线验收；MySQL/PostgreSQL 真实连接尚未联调，日期字段须为原生 DATE/TIMESTAMP。完整截至来自用户声明，活动/投放等原因缺少证据时标为“证据不足”。定时监控、自由公式、自动业务建模与多源数仓仍是后续范围。
+
+分析状态保存在应用数据库同目录的 `analytics_workspace.db`，不迁移旧 Metric Registry。备份/恢复需同时保留应用数据库（Session/Evidence）和分析数据库，在停止运行后做一致性副本；不支持多 Runtime 进程共享该分析存储。实施与回滚见 [分析工作台设计](ANALYTICS_WORKSPACE_DESIGN.md)。
 
 ## 技术栈
 
@@ -55,7 +73,13 @@ $env:OPSMIND_AGENT_RUNTIME = "harness"
 $env:OPSMIND_HARNESS_RUN_STORE = "D:\path\to\harness_runs.db"
 ```
 
-当前 Harness 只接管显式 `mode="investigate"` 且属于订单/退款净收入垂直切片的请求；不支持的目标和其他 mode 回退 Legacy。Warehouse Build 与 Specialist Worker 已提供内部 Service 契约，尚未暴露为公开 HTTP/CLI 功能，Worker 默认关闭。
+应用工厂中的 Harness 接管内部 `QueryRequest(mode="investigate")`，从已授权数据库读取有界结构元数据，调用结构化 Model Planner，经只读 SQL 和交叉核验生成结果。它复用现有模型配置；其他 mode 和缺少数据源的会话继续使用 Legacy。显式调查中的模型/核验失败返回失败，不把未经核验的结果转为成功。
+
+模型和工具调用在执行前预扣预算；模型方案校验失败、SQL 失败或核验不通过最多触发两次重规划，并受总调用预算约束。默认最多描述 8 张表，模型上下文不读取行样本。关系、质量和业务口径目前只接收调用方明确传入的会话元数据，尚未自动装配整个知识库。两条 SQL 的文本不同与结果一致不能证明业务口径正确，真实模型效果尚待评测。
+
+当前 `ChatRequest` 已暴露 `auto`、`ask`、`investigate` 模式，前端可进入显式调查链路。设置上述环境变量只会切换符合条件的调查执行器，不代表所有问题都已由 Harness 支持。直接构造未注入模型的 `InvestigationQueryExecutor` 仍保留订单/退款确定性 Planner 兼容。
+
+Warehouse Build 提供内部 Service 契约；`source_profile_from_ingest_report()` 可将现有 CSV 导入报告核对本地 DuckDB 后转为 SourceProfile。公开 HTTP/CLI 入口及 Warehouse 计划/审批的重启恢复仍待补齐；Worker 默认关闭。实现边界与后续项见 [本地升级方案](HARNESS_LOCAL_UPGRADE_DESIGN.md)。
 
 回滚：删除 `OPSMIND_AGENT_RUNTIME`（或设为 `legacy`）并重启进程。无需 Redis，不修改 Legacy 会话数据库。
 
@@ -251,6 +275,8 @@ python scripts/test.py external --allow-external
 
 前端：
 - `frontend/app/chat/page.tsx` —— 核心聊天页
+- `frontend/app/database/page.tsx` —— 数据项目列表与创建入口；项目可绑定外部数据库或 DataSpace
+- `frontend/app/database/[projectId]/page.tsx` —— 项目数据源、Schema、有限样例和 Agent 调查入口
 - `frontend/app/data-sources/page.tsx` —— 数据源管理
 - `frontend/app/knowledge/page.tsx` —— 知识库管理
 - `frontend/app/settings/page.tsx` —— 设置
@@ -258,6 +284,12 @@ python scripts/test.py external --allow-external
 ## 相关说明
 
 - `PROJECT_STRUCTURE.md` —— 完整目录结构与模块职责
+- `PROJECT_CONTEXT.md` —— 当前实现、验证边界与活跃文档
+- `PRODUCT_STRATEGY.md` —— 产品定位与路线
+- `DATA_PROJECT_DESIGN.md` —— 当前单主数据源 Data Project 实现
+- `MANAGED_WAREHOUSE_BUILDER_DESIGN.md` —— 多个只读来源与受管数仓的下一阶段目标合同
+- `OPSMIND_NEXT_PHASE_PRD.md` —— 下一阶段需求、里程碑与验收
+- `HANDOFF.md` —— 新会话接手快照
 - `frontend/README.md` —— 前端实现现状
 - `docs/archive/` —— 历史 PRD 与方案稿
 - `docs/planning/` —— 当前活跃方案

@@ -30,6 +30,7 @@ class QueryRequest:
     principal: Principal
     model_preset: Literal["fast", "deep", "pro"] = "fast"
     mode: Literal["auto", "ask", "investigate"] = "auto"
+    analysis: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)

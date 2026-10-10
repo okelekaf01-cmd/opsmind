@@ -90,7 +90,7 @@ export function ExplainPanel({ toolCallsLog, executionMode, verified }: ExplainP
             </span>
             <span style={{ color: 'var(--text-muted)' }}>
               结果：<b style={{ color: verified ? 'var(--verified-fg,#1e7e34)' : 'var(--unverified-fg,#c5221f)' }}>
-                {verified ? 'Verified ✓' : 'Unverified ✗'}
+                {verified ? '已验证 ✓' : '未验证'}
               </b>
             </span>
           </div>

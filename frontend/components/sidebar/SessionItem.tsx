@@ -2,6 +2,7 @@
 
 import { useRef, useState } from 'react'
 import { Check, FileText, Pencil, Trash2, X } from 'lucide-react'
+import { usePathname, useRouter } from 'next/navigation'
 import { deleteSession, renameSession } from '@/lib/api'
 import { useAppContext } from '@/lib/context'
 import type { Session } from '@/types'
@@ -9,10 +10,13 @@ import type { Session } from '@/types'
 interface SessionItemProps {
   session:  Session
   isActive: boolean
+  compact?: boolean
 }
 
-export function SessionItem({ session, isActive }: SessionItemProps) {
+export function SessionItem({ session, isActive, compact = false }: SessionItemProps) {
   const { dispatch } = useAppContext()
+  const router = useRouter()
+  const pathname = usePathname()
   const [isEditing,     setIsEditing]     = useState(false)
   const [nameInput,     setNameInput]     = useState(session.name)
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -20,7 +24,9 @@ export function SessionItem({ session, isActive }: SessionItemProps) {
   const inputRef = useRef<HTMLInputElement>(null)
 
   const handleSelect = () => {
-    if (!isEditing) dispatch({ type: 'SET_ACTIVE_SESSION', id: session.id })
+    if (isEditing) return
+    dispatch({ type: 'SET_ACTIVE_SESSION', id: session.id })
+    if (pathname !== '/chat') router.push(`/chat?session=${encodeURIComponent(session.id)}`)
   }
 
   const startEdit = (e: React.MouseEvent) => {
@@ -58,7 +64,7 @@ export function SessionItem({ session, isActive }: SessionItemProps) {
     setConfirmDelete(false)
   }
 
-  const showActions = (hovered || confirmDelete || isActive) && !isEditing
+  const showActions = (hovered || confirmDelete || (!compact && isActive)) && !isEditing
 
   // 背景：选中 > hover > 透明
   const bg = isActive
@@ -75,23 +81,23 @@ export function SessionItem({ session, isActive }: SessionItemProps) {
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => { setHovered(false); setConfirmDelete(false) }}
       style={{
-        padding:      '10px 12px',
-        borderRadius: '12px',
+        padding:      compact ? '7px 9px' : '10px 12px',
+        borderRadius: compact ? '9px' : '12px',
         background:   bg,
         cursor:       isEditing ? 'default' : 'pointer',
         display:      'flex',
         alignItems:   'center',
         gap:          '10px',
         transition:   'background 0.12s, transform 0.12s',
-        minHeight:    '44px',
+        minHeight:    compact ? '34px' : '44px',
         border:       isActive ? '1px solid color-mix(in srgb, var(--brand) 28%, transparent)' : '1px solid transparent',
         boxShadow:    isActive ? 'inset 0 1px 0 rgba(255,255,255,0.03)' : 'none',
       }}
     >
       <span
         style={{
-          width:        '8px',
-          height:       '8px',
+          width:        compact ? '6px' : '8px',
+          height:       compact ? '6px' : '8px',
           borderRadius: '999px',
           background:   session.has_file ? 'var(--success)' : isActive ? 'var(--brand)' : 'rgba(255,255,255,0.12)',
           boxShadow:    session.has_file ? '0 0 0 4px rgba(52,211,153,0.08)' : 'none',
@@ -126,7 +132,7 @@ export function SessionItem({ session, isActive }: SessionItemProps) {
       ) : (
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{
-            fontSize:     '13px',
+            fontSize:     compact ? '12px' : '13px',
             lineHeight:   '1.35',
             color:        textColor,
             overflow:     'hidden',
@@ -137,7 +143,7 @@ export function SessionItem({ session, isActive }: SessionItemProps) {
           }}>
             {session.name}
           </div>
-          <div style={{
+          {!compact && <div style={{
             display: 'flex',
             alignItems: 'center',
             gap: '6px',
@@ -152,7 +158,7 @@ export function SessionItem({ session, isActive }: SessionItemProps) {
                 数据
               </span>
             )}
-          </div>
+          </div>}
         </div>
       )}
 

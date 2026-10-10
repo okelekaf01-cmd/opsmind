@@ -520,8 +520,8 @@ class DBConnector:
             raise RuntimeError(self._extract_dbapi_error(exc)) from exc
         return []
 
-    def describe_table(self, table: str, schema: Optional[str] = None) -> Dict[str, Any]:
-        """返回 {columns: [...], primary_keys: [...], sample_rows: [...]}。"""
+    def describe_table(self, table: str, schema: Optional[str] = None, *, include_samples: bool = True) -> Dict[str, Any]:
+        """返回结构元数据；include_samples=False 时不查询或返回数据样本。"""
         engine = self._get_engine()
         columns: List[Dict[str, Any]] = []
         primary_keys: List[str] = []
@@ -577,7 +577,9 @@ class DBConnector:
                     for col in columns:
                         col["is_primary"] = col["name"] in primary_keys
                 elif self.dialect == "sqlite":
-                    rows = conn.execute(text(f"PRAGMA table_info({table})")).fetchall()
+                    rows = conn.execute(
+                        text("SELECT * FROM pragma_table_info(:table)"), {"table": table},
+                    ).fetchall()
                     for r in rows:
                         columns.append({
                             "name": r[1], "type": str(r[2]),
@@ -606,6 +608,8 @@ class DBConnector:
             raise RuntimeError(self._extract_dbapi_error(exc)) from exc
 
         sample_rows: List[Dict[str, Any]] = []
+        if not include_samples:
+            return {"table": table, "columns": columns, "primary_keys": primary_keys}
         try:
             sample_result = self.execute_sql(
                 f"SELECT * FROM {table} LIMIT 3", limit=3, as_dataframe=False

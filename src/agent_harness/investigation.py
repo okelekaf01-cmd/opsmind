@@ -6,7 +6,8 @@ All effectful catalog and SQL work is delegated to ``ToolGateway``.
 
 from __future__ import annotations
 
-import math
+import inspect
+import json
 import re
 import threading
 from collections.abc import Callable, Mapping, Sequence
@@ -902,6 +903,7 @@ class InvestigationGraph:
         version_manifest: RunVersionManifest | None = None,
         context_snapshot: ContextSnapshot | None = None,
         event_sink: EventSink | None = None,
+        max_replans: int = 2,
     ) -> None:
         if not isinstance(gateway, ToolGateway):
             raise TypeError("gateway must be ToolGateway")
@@ -943,6 +945,10 @@ class InvestigationGraph:
         self._version_manifest = version_manifest
         self._context_snapshot = context_snapshot
         self._event_sink = event_sink
+        if type(max_replans) is not int or not 0 <= max_replans <= 4:
+            raise ValueError("max_replans must be between zero and four")
+        self._max_replans = max_replans
+        self._replans_used = 0
 
     def run(
         self,
@@ -968,13 +974,9 @@ class InvestigationGraph:
             state = self._commit(state, self._kernel.cancel(state, reason="cancelled before planning"))
             return self._result(state, observations=observations)
 
-        try:
-            program = self._planner.plan(request)
-        except UnsupportedInvestigationError as error:
-            state = self._fail(state, "unsupported_investigation", str(error))
-            return self._result(state, observations=observations)
-        except (TypeError, ValueError) as error:
-            state = self._fail(state, "planning_failed", str(error))
+        self._replans_used = 0
+        state, program = self._plan(request, state, cancellation_token=cancellation_token)
+        if program is None:
             return self._result(state, observations=observations)
 
         if program.clarification is not None:
@@ -984,13 +986,15 @@ class InvestigationGraph:
                 RunPhase.CLARIFY,
                 progress="The objective requires a business-definition clarification.",
             )
+            if state.phase is RunPhase.FAILED:
+                return self._result(state, observations=observations)
             state = self._apply(
                 state,
                 StatePatch(),
                 RunPhase.WAITING_INPUT,
                 progress=program.clarification.question,
             )
-            if self._run_store is not None:
+            if self._run_store is not None and state.phase is RunPhase.WAITING_INPUT:
                 self._run_store.interrupt(
                     request.run_id,
                     reason=program.clarification.question,
@@ -1018,6 +1022,106 @@ class InvestigationGraph:
             cancellation_token=cancellation_token,
         )
 
+    def _plan(
+        self, request: InvestigationRequest, state: AgentRunState, *,
+        cancellation_token: threading.Event | None, feedback: str | None = None,
+    ) -> tuple[AgentRunState, InvestigationProgram | None]:
+        """Keep resource ownership in the graph, including failed model calls."""
+        controlled = getattr(self._planner, "plan_controlled", None)
+
+        def reserve(*, model_calls: int = 0, tool_calls: int = 0) -> None:
+            nonlocal state
+            if self._cancelled(cancellation_token):
+                raise InterruptedError("planning cancelled")
+            state = self._commit(state, self._kernel.record_usage(
+                state, model_calls=model_calls, tool_calls=tool_calls,
+            ))
+            if state.phase is RunPhase.FAILED:
+                raise InterruptedError("planning budget exhausted")
+
+        def update_snapshot(snapshot: ContextSnapshot) -> None:
+            if not isinstance(snapshot, ContextSnapshot) or snapshot.project_id != request.project_id:
+                raise PermissionError("context project mismatch")
+            self._context_snapshot = snapshot
+
+        while True:
+            try:
+                if self._cancelled(cancellation_token):
+                    raise InterruptedError("planning cancelled")
+                if callable(controlled):
+                    if (
+                        state.budget.steps_used >= state.budget.max_steps
+                        or state.budget.model_calls_used >= state.budget.max_model_calls
+                    ):
+                        # Fail before context I/O when no model attempt can be made.
+                        reserve(model_calls=1)
+                    arguments = {
+                        "before_model_call": lambda: reserve(model_calls=1),
+                        "before_tool_call": lambda: reserve(tool_calls=1),
+                        "cancellation_token": cancellation_token,
+                        "feedback": feedback,
+                        "snapshot_sink": update_snapshot,
+                        "state_provider": lambda: state,
+                    }
+                    parameters = inspect.signature(controlled).parameters
+                    program = controlled(request, **{
+                        key: value for key, value in arguments.items() if key in parameters
+                    })
+                else:
+                    program = self._planner.plan(request)
+                if self._cancelled(cancellation_token):
+                    raise InterruptedError("planning cancelled")
+                if not isinstance(program, InvestigationProgram):
+                    raise TypeError("planner must return InvestigationProgram")
+                return state, program
+            except Exception as error:
+                if state.phase in {RunPhase.FAILED, RunPhase.CANCELLED}:
+                    return state, None
+                if self._cancelled(cancellation_token):
+                    state = self._commit(state, self._kernel.cancel(state, reason="cancelled during planning"))
+                    return state, None
+                if callable(controlled) and isinstance(error, (ValueError, TypeError)) and self._replans_used < self._max_replans:
+                    self._replans_used += 1
+                    # Raw provider exceptions can contain credentials or source values.
+                    feedback = "The previous plan failed structured validation. Return a valid read-only program."
+                    continue
+                code = "unsupported_investigation" if isinstance(error, UnsupportedInvestigationError) else "planning_failed"
+                state = self._fail(state, code, "The planner could not produce a valid authorized investigation.")
+                return state, None
+
+    def _replan(
+        self, request: InvestigationRequest, state: AgentRunState,
+        observations: dict[str, ToolObservation], *, cancellation_token: threading.Event | None,
+        reason: str,
+    ) -> InvestigationResult:
+        if self._cancelled(cancellation_token):
+            state = self._commit(state, self._kernel.cancel(state, reason="cancelled before replanning"))
+            return self._result(state, observations=observations)
+        if not callable(getattr(self._planner, "plan_controlled", None)) or self._replans_used >= self._max_replans:
+            state = self._fail(state, "replanning_exhausted", "No further authorized planning attempt remains.")
+            return self._result(state, observations=observations)
+        self._replans_used += 1
+        if state.phase is not RunPhase.PLAN:
+            state = self._apply(state, StatePatch(), RunPhase.PLAN, progress="Replanning from tool and verification feedback.")
+        if state.phase is RunPhase.FAILED:
+            return self._result(state, observations=observations)
+        # Metadata-only feedback: no result cells, samples, or raw driver errors.
+        feedback = json.dumps({"reason": reason, "actions": [
+            {"action_id": action_id, "ok": item.ok, "status": item.status.value}
+            for action_id, item in list(observations.items())[-12:]
+        ]}, ensure_ascii=False)
+        state, program = self._plan(request, state, cancellation_token=cancellation_token, feedback=feedback)
+        if program is None:
+            return self._result(state, observations=observations)
+        if program.clarification is not None:
+            state = self._apply(state, StatePatch(), RunPhase.WAITING_INPUT, progress=program.clarification.question)
+            if self._run_store is not None and state.phase is RunPhase.WAITING_INPUT:
+                self._run_store.interrupt(request.run_id, reason=program.clarification.question,
+                    expected_revision=state.revision, context_snapshot=self._context_snapshot)
+            return self._result(state, response=program.clarification.question,
+                clarification=program.clarification, observations=observations)
+        return self._run_program(request, state, program, observations, cancellation_token=cancellation_token)
+
     def _run_program(
         self,
         request: InvestigationRequest,
@@ -1027,6 +1131,8 @@ class InvestigationGraph:
         *,
         cancellation_token: threading.Event | None,
     ) -> InvestigationResult:
+        if state.phase in {RunPhase.FAILED, RunPhase.CANCELLED}:
+            return self._result(state, observations=observations)
         if state.phase is not RunPhase.PLAN:
             raise ValueError("program execution must start from the PLAN phase")
         next_phase = RunPhase.EXPLORE if program.explore_actions else RunPhase.EXECUTE
@@ -1056,11 +1162,17 @@ class InvestigationGraph:
             program.execute_actions,
             observations,
             success_phase=RunPhase.VERIFY,
-            failure_phase=RunPhase.REPAIR if program.repair_actions else RunPhase.FAILED,
+            failure_phase=RunPhase.REPAIR if program.repair_actions else (
+                RunPhase.PLAN if callable(getattr(self._planner, "plan_controlled", None)) else RunPhase.FAILED
+            ),
             cancellation_token=cancellation_token,
         )
         if state.phase in {RunPhase.CANCELLED, RunPhase.FAILED}:
             return self._result(state, observations=observations)
+
+        if failed and not program.repair_actions:
+            return self._replan(request, state, observations, cancellation_token=cancellation_token,
+                reason="An authorized SQL action failed. Check identifiers and SQL against the context.")
 
         if failed and program.repair_actions:
             state = self._apply(
@@ -1081,7 +1193,16 @@ class InvestigationGraph:
             if state.phase in {RunPhase.CANCELLED, RunPhase.FAILED}:
                 return self._result(state, observations=observations)
 
+        if self._cancelled(cancellation_token):
+            state = self._commit(state, self._kernel.cancel(state, reason="cancelled before verification"))
+            return self._result(state, observations=observations)
         candidates, sql_rows = self._build_candidates(program, observations)
+        if not candidates:
+            return self._replan(request, state, observations, cancellation_token=cancellation_token,
+                reason="No result-backed claim was produced; include valid claim_key/claim_value SQL and evidence.")
+        if len({candidate.claim_id for candidate in candidates}) != len(candidates):
+            return self._replan(request, state, observations, cancellation_token=cancellation_token,
+                reason="Claim keys must be unique across the complete result; remove duplicate claims.")
         verification_context = VerificationContext(
             sql_rows=sql_rows,
             expected_outcome="succeeded",
@@ -1098,6 +1219,9 @@ class InvestigationGraph:
             VerificationDecision.PASS,
             VerificationDecision.PASS_WITH_LIMITATIONS,
         }:
+            if callable(getattr(self._planner, "plan_controlled", None)):
+                return self._replan(request, state, observations, cancellation_token=cancellation_token,
+                    reason="Independent verification did not confirm the claims. Recheck metric definition and joins.")
             failures = harness_update.patch.append_failures or (
                 RunFailure(
                     f"verification.{report.decision.value}",
@@ -1118,12 +1242,20 @@ class InvestigationGraph:
                 limitations=limitations,
             )
 
+        if self._cancelled(cancellation_token):
+            state = self._commit(state, self._kernel.cancel(state, reason="cancelled before synthesis"))
+            return self._result(state, observations=observations)
         state = self._apply(
             state,
             harness_update.patch,
             RunPhase.SYNTHESIZE,
             progress="Verified claims are ready for synthesis.",
         )
+        if state.phase is RunPhase.FAILED:
+            return self._result(state, observations=observations, report=report)
+        if self._cancelled(cancellation_token):
+            state = self._commit(state, self._kernel.cancel(state, reason="cancelled during synthesis"))
+            return self._result(state, observations=observations, report=report)
         response = self._synthesize(program, candidates, report)
         state = self._apply(
             state,
@@ -1150,6 +1282,8 @@ class InvestigationGraph:
         """Resume an in-process waiting run with explicit typed input."""
         if not isinstance(user_input, InteractionInput):
             raise TypeError("user_input must be InteractionInput")
+        if request.project_id != self._grant.project_id:
+            raise PermissionError("request project does not match the capability grant")
         state = self._journal.snapshot(request.run_id)
         update = self._kernel.resume(state, user_input, RunPhase.PLAN)
         if self._run_store is not None:
@@ -1165,10 +1299,8 @@ class InvestigationGraph:
             objective=f"{request.objective}\nUser clarification: {user_input.content}",
             budget=request.budget,
         )
-        try:
-            program = self._planner.plan(planning_request)
-        except (UnsupportedInvestigationError, TypeError, ValueError) as error:
-            state = self._fail(state, "planning_failed", str(error))
+        state, program = self._plan(planning_request, state, cancellation_token=cancellation_token)
+        if program is None:
             return self._result(state, observations={})
         if program.clarification is not None:
             state = self._apply(
@@ -1177,7 +1309,7 @@ class InvestigationGraph:
                 RunPhase.WAITING_INPUT,
                 progress=program.clarification.question,
             )
-            if self._run_store is not None:
+            if self._run_store is not None and state.phase is RunPhase.WAITING_INPUT:
                 self._run_store.interrupt(
                     request.run_id,
                     reason=program.clarification.question,
@@ -1209,8 +1341,10 @@ class InvestigationGraph:
         failure_phase: RunPhase,
         cancellation_token: threading.Event | None,
     ) -> tuple[AgentRunState, bool]:
+        if state.phase in {RunPhase.FAILED, RunPhase.CANCELLED}:
+            return state, True
         remaining = state.budget.max_tool_calls - state.budget.tool_calls_used
-        if len(intents) > remaining:
+        if len(intents) > remaining or state.budget.steps_used >= state.budget.max_steps:
             state = self._apply(
                 state,
                 StatePatch(
@@ -1235,6 +1369,9 @@ class InvestigationGraph:
             if self._cancelled(cancellation_token):
                 cancelled = True
                 break
+            state = self._commit(state, self._kernel.record_usage(state, tool_calls=1))
+            if state.phase is RunPhase.FAILED:
+                return state, True
             attempted.append(intent)
             tool_request = ToolRequest(
                 project_id=request.project_id,
@@ -1290,7 +1427,7 @@ class InvestigationGraph:
             patch,
             target,
             stop_reason=stop_reason,
-            tool_calls=len(attempted),
+            tool_calls=0,  # Each actual call was reserved and persisted before I/O.
             progress=f"Executed {len(attempted)} bounded tool action(s).",
         )
         return state, failed
@@ -1304,8 +1441,9 @@ class InvestigationGraph:
         verification_rows: list[Mapping[str, Any]] = []
         for draft in program.claims:
             primary_rows = self._rows_for_actions(draft.evidence_action_ids, observations)
-            if not verification_rows:
-                verification_rows.extend(primary_rows)
+            if not primary_rows:
+                return (), ()
+            verification_rows.extend(primary_rows)
             primary_refs = self._evidence_refs(
                 draft.evidence_action_ids,
                 observations,
@@ -1418,12 +1556,13 @@ class InvestigationGraph:
             if isinstance(raw, bool) or raw is None:
                 raise TypeError("claim_value must be a non-null scalar")
             try:
-                numeric = Decimal(str(raw)).normalize()
-                if not math.isfinite(float(numeric)):
-                    raise ValueError("claim_value must be finite")
-                result[key] = numeric
-            except (InvalidOperation, ValueError, OverflowError):
+                numeric = Decimal(str(raw))
+            except InvalidOperation:
                 result[key] = str(raw)
+            else:
+                if not numeric.is_finite():
+                    raise ValueError("claim_value must be finite")
+                result[key] = numeric.normalize()
         return MappingProxyType(result)
 
     @staticmethod
@@ -1551,9 +1690,9 @@ class InvestigationGraph:
         }
         return InvestigationResult(
             outcome=outcomes.get(state.phase, InvestigationOutcome.FAILED),
-            response=response,
+            response=response if state.phase in {RunPhase.COMPLETED, RunPhase.WAITING_INPUT} else "",
             state=state,
-            clarification=clarification,
+            clarification=clarification if state.phase is RunPhase.WAITING_INPUT else None,
             tool_observations=observations,
             verification_report=report,
             tool_calls_used=state.budget.tool_calls_used,

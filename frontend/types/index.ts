@@ -55,6 +55,28 @@ export interface Session {
   name:       string
   created_at: string
   has_file:   boolean
+  project_id?: string | null
+  project?:    DataProjectSummary | null
+}
+
+export interface DataProjectSummary {
+  project_id: string
+  name:       string
+  source_kind?: 'database' | 'dataspace' | null
+}
+
+export interface DataProjectInfo extends DataProjectSummary {
+  description:   string
+  dataspace_id?: string | null
+  connection?:    DBConnectionInfo | null
+  table_count?:   number | null
+  session_count?: number
+  created_at:    string
+  updated_at:    string
+}
+
+export interface DataProjectListResponse {
+  projects: DataProjectInfo[]
 }
 
 // ── 上传文件信息 ───────────────────────────────────────────────
@@ -220,6 +242,7 @@ export interface SessionListResponse {
 export interface CreateSessionResponse {
   session_id: string
   name:       string
+  project_id?: string | null
 }
 
 export interface StructureInfo {

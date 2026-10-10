@@ -125,6 +125,50 @@ def test_missing_database_or_unsupported_objective_delegates_unchanged(
     assert events[-1] == ("status", {"message": "legacy path"})
 
 
+@pytest.mark.parametrize(
+    "executor",
+    [
+        lambda delegate: InvestigationQueryExecutor(
+            delegate, harness_enabled=False, strict_investigations=True
+        ),
+        lambda delegate: InvestigationQueryExecutor(
+            delegate, strict_investigations=True
+        ),
+    ],
+)
+def test_strict_investigation_never_delegates_when_harness_or_datasource_is_unavailable(
+    executor: Any,
+) -> None:
+    delegate = RecordingDelegate()
+    request = _request()
+    events, emit = _emit_collector()
+
+    payload = executor(delegate).execute(request, _context("strict-run"), emit)
+
+    assert payload["status"] == "error"
+    assert payload["intent"] == "investigate"
+    assert "legacy result" not in payload["response"]
+    assert delegate.calls == []
+    assert events[0][0] == "agent_trace"
+
+
+def test_strict_investigation_model_failure_never_returns_delegate_success(tmp_path: Path) -> None:
+    delegate = RecordingDelegate()
+    executor = InvestigationQueryExecutor(
+        delegate,
+        model_factory=lambda request: (_ for _ in ()).throw(RuntimeError("model unavailable")),
+        strict_investigations=True,
+    )
+    events, emit = _emit_collector()
+
+    payload = executor.execute(_request(), _context("model-run", db_config=_duckdb_config(tmp_path)), emit)
+
+    assert payload["status"] == "error"
+    assert payload["intent"] == "investigate"
+    assert delegate.calls == []
+    assert any(kind == "agent_trace" for kind, _ in events)
+
+
 def test_supported_local_duckdb_investigation_projects_legacy_payload_events_and_run_store(
     tmp_path: Path,
 ) -> None:
@@ -210,38 +254,62 @@ def test_waiting_input_and_safe_failure_payloads_do_not_leak_database_configurat
 
 
 class _FactoryDatabase:
-    def __init__(self, db_path: Path) -> None:
+    def __init__(self, db_path: Path, config=None) -> None:
         self.db_path = str(db_path)
+        self.config = config
 
-    def get_session(self, session_id: str, user_id: str | None = None) -> None:
+    def get_session(self, session_id: str, user_id: str | None = None):
+        if session_id == 'session-1' and user_id == 'user-1':
+            return {'session_id': session_id, 'user_id': user_id, 'dataspace_id': 'project-1', 'db_config': self.config}
         return None
 
 
 class _FactoryCore:
-    def __init__(self, db_path: Path) -> None:
-        self.context_manager = SimpleNamespace(db=_FactoryDatabase(db_path))
+    def __init__(self, db_path: Path, config=None) -> None:
+        self.context_manager = SimpleNamespace(db=_FactoryDatabase(db_path, config))
+        self.scopes_created = 0
 
     def create_query_scope(self) -> object:
-        raise AssertionError("factory construction must not create a Legacy query scope")
+        self.scopes_created += 1
+        return SimpleNamespace(_process_query_legacy=lambda **kwargs: {'status': 'success', 'response': 'legacy result'})
 
 
-def test_factory_defaults_to_legacy_supports_harness_opt_in_and_rejects_invalid_modes(
+@pytest.mark.asyncio
+async def test_factory_defaults_to_legacy_supports_harness_opt_in_and_rejects_invalid_modes(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     monkeypatch.delenv("OPSMIND_AGENT_RUNTIME", raising=False)
-    default_runtime = get_or_create_query_runtime(_FactoryCore(tmp_path / "default.db"))
-    assert isinstance(default_runtime._executor, LegacyQueryExecutor)
+    config = _duckdb_config(tmp_path)
+    default_core = _FactoryCore(tmp_path / 'default.db', config)
+    default_runtime = get_or_create_query_runtime(default_core)
+    assert default_core.scopes_created == 0
+    ordinary = await default_runtime.start(_request(mode='ask'))
+    assert (await ordinary.result()).response == 'legacy result'
+    unavailable = await default_runtime.start(_request())
+    assert (await unavailable.result()).outcome == QueryOutcome.FAILED
 
     monkeypatch.setenv("OPSMIND_AGENT_RUNTIME", "harness")
-    harness_runtime = get_or_create_query_runtime(_FactoryCore(tmp_path / "harness.db"))
-    harness_executor = harness_runtime._executor
-    assert isinstance(harness_executor, InvestigationQueryExecutor)
-    assert isinstance(harness_executor._delegate, LegacyQueryExecutor)
-    assert isinstance(harness_executor._run_store, SQLiteRunStore)
+    # Replace the actual provider boundary; metadata planning must never call it.
+    from src.agent_harness import planning_model
+    class NoNetworkModel:
+        def __call__(self, *args, **kwargs):
+            raise AssertionError('metadata investigation must be deterministic')
+        def close(self):
+            pass
+    monkeypatch.setattr(planning_model, 'configured_planning_model', lambda request: NoNetworkModel())
+    harness_core = _FactoryCore(tmp_path / 'harness.db', config)
+    harness_runtime = get_or_create_query_runtime(harness_core)
+    metadata = await harness_runtime.start(_request(query='数据库概览'))
+    metadata_result = await metadata.result()
+    assert metadata_result.outcome == QueryOutcome.SUCCEEDED, metadata_result
+    assert harness_core.scopes_created == 0
+    assert (tmp_path / 'harness_runs.db').is_file()
 
     monkeypatch.setenv("OPSMIND_AGENT_RUNTIME", "unsafe")
     with pytest.raises(ValueError, match="legacy.*harness"):
         get_or_create_query_runtime(_FactoryCore(tmp_path / "invalid.db"))
 
-    harness_executor._run_store.close()
+    # Only resource cleanup follows the composition; behavior assertions above
+    # deliberately do not depend on the outer adapter's concrete type.
+    harness_runtime._executor.delegate._run_store.close()

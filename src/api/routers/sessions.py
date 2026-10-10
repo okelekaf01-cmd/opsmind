@@ -107,6 +107,7 @@ def list_sessions(
             name=s["title"],
             created_at=s["created_at"],
             has_file=s.get("file_path") is not None,
+            project_id=s.get("project_id"),
         )
         for s in raw
     ]
@@ -120,7 +121,7 @@ def create_session(
     current_user=Depends(get_current_user),
 ):
     session_id = core.create_session(body.name, user_id=current_user["id"])
-    return CreateSessionResponse(session_id=session_id, name=body.name)
+    return CreateSessionResponse(session_id=session_id, name=body.name, project_id=None)
 
 
 @router.delete("/sessions/{session_id}", response_model=DeleteSessionResponse)
@@ -282,10 +283,7 @@ def attach_dataspace(
 ):
     # 延迟 import 避免循环依赖
     from src.api.routers.dataspaces import _registry, _space_or_404
-    from src.api.routers.db_connections import (
-        clear_db_connection_for_session,
-        persist_db_connection_for_session,
-    )
+    from src.api.routers.db_connections import clear_db_connection_for_session
 
     # 检验会话存在
     session = core.context_manager.db.get_session(session_id, user_id=current_user["id"])
@@ -318,11 +316,45 @@ def attach_dataspace(
         "file": space.db_path,
         "display_name": space.name,
     }
-    # 一次完成：验证连接 + 持久化 db_config + 切 db 模式 + 写 metadata.dataspace_id
-    info = persist_db_connection_for_session(
-        core, session_id, current_user["id"], db_config,
-        extra_metadata={"dataspace_id": space.id},
+    # The compatibility endpoint now owns a project-backed source.  Validate
+    # the DuckDB source first, then record only the session reference; do not
+    # copy its physical path into the legacy session config.
+    from src.services.data_project import DataProjectError, DataProjectService
+    from src.services.db_engine import scoped_connector
+
+    try:
+        with scoped_connector(db_config) as connector:
+            check = connector.test_connection()
+            if not check.get("success"):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"连接失败: {check.get('error') or '未知错误'}",
+                )
+            try:
+                table_count = len(connector.list_tables())
+            except Exception:
+                table_count = None
+        DataProjectService(core.context_manager.db).adopt_legacy_dataspace_session(
+            session_id,
+            user_id=current_user["id"],
+            dataspace_id=space.id,
+            table_count=table_count,
+        )
+    except DataProjectError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    metadata = dict(session.get("metadata") or {})
+    metadata["dataspace_id"] = space.id
+    core.context_manager.db.update_session(
+        session_id,
+        user_id=current_user["id"],
+        db_config=None,
+        session_mode="db",
+        metadata=metadata,
     )
+    db_config["table_count"] = table_count
+    from src.api.routers.db_connections import _build_connection_info_from_config
+    info = _build_connection_info_from_config(db_config)
 
     return SessionAttachDataspaceResponse(
         success=True,

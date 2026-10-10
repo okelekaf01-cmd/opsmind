@@ -1,8 +1,10 @@
 # OpsMind 产品北极星：面向数据仓库的 Local-first Agent
 
 **文档类型**：产品战略 + 路线图 + 后续 AI 协作手册  
-**版本**：v1.0  
-**日期**：2026-07-15  
+**版本**：v1.2
+
+**日期**：2026-10-10（独立分析工作台与通用能力边界澄清；既有能力的验证日期见 PROJECT_CONTEXT）
+
 **目标版本**：OpsMind v0.7 → v1.0  
 **状态**：产品方向已确认；本文不授权任何代码实施  
 **目标读者**：项目维护者、产品协作者、后续接手的 AI Agent  
@@ -57,7 +59,13 @@
 
 OpsMind 是一个面向数据仓库的开源 Agent。
 
+2026-10-10 产品形态进一步明确：OpsMind 是可独立承担数据分析任务的 Local-first 工作台，内置 Agent、支持关键节点人工审核，并向外部 Agent 开放同一套基础能力。外部工具接口是接入方式，不限定产品为插件。核心提供通用的数据访问、指标/方法契约、安全执行、质量检查、看板与证据管理；公司的具体口径、分析流程和审核策略由配置或扩展表达。通用指标、可扩展方法及统一提案/审核闭环仍为 TARGET，当前固定收入模板是参考切片。接入真实公司环境不是通用能力开发的前置条件，先以不同合成数据模型验证合同与扩展边界。
+
 它像代码 Agent 理解代码仓库一样，持续理解数据库 Schema、业务语义、指标口径、表关系、质量信息和历史查询，并在只读、安全、可审计的边界内完成调查、验证和可复现分析。
+
+2026-09-26 产品方向进一步明确：OpsMind 还要帮助用户把只读数据库与 Excel/CSV 等文件整理为一个受管本地数仓。Agent 负责提出模型、映射、测试和变更计划，用户确认业务口径与发布；来源数据库默认保持只读。
+
+2026-10-09 用户确认持续看板与可信分析工作台方向：建立项目业务上下文、确认指标口径、保存看板、从变化发起调查、查看证据与限制、保存并重跑分析方法。2026-10-10 明确要求实现第一版，现有单 Primary Source 上的固定收入模板已形成保存/确认、手动刷新、证据调查和新期间重跑的本地切片。泛化指标、模型自动提案与定时监控仍为 TARGET；多源 Managed Warehouse 保留为后续数据基础。产品范围、实现限制与回滚见 `ANALYTICS_WORKSPACE_DESIGN.md`。
 
 英文定位：
 
@@ -66,6 +74,8 @@ OpsMind 是一个面向数据仓库的开源 Agent。
 中文定位：
 
 > 让 AI 像理解代码仓库一样理解数据仓库，并交付有证据、可复现的分析。
+
+用户工作空间以项目中的指标、持续看板、调查和分析方法组织；正式指标使用经过确认的版本化定义，模型负责提案和探索，程序负责安全执行、计算与验收。
 
 ### 1.2 产品形态
 
@@ -104,12 +114,14 @@ OpsMind 不以“会聊天、会写 SQL、会出图”为核心差异。这些�
 
 Session 仍然存在，但只承担交互线程，不再承担数据项目和执行状态的全部语义。
 
+2026-10-09 的用户可见目标对象进一步包含 `Metric + Dashboard + Investigation + Analysis Playbook`；执行状态继续复用 Task/Run/Evidence/Artifact，不重建第二套 Runtime。看板定义、每次刷新结果和指标版本分别保存，历史结果不被覆盖。首版“持续”指保存、再次打开和手动刷新；定时监控另列后续阶段。
+
 ### 1.5 当前明确不做
 
 - 不把 OpsMind 做成通用办公聊天机器人。
 - 不做新的通用 BI 平台或 Tableau 替代品。
 - 不以增加图表类型作为主要路线。
-- 不先做 Electron/Tauri 桌面壳。
+- 2026-09-11 用户更新方向：优先提供本地桌面工作台，复用现有 Web 与 Runtime；桌面宿主和安装包分阶段交付。具体范围见 `OPSMIND_DESKTOP_PRD.md`，依赖/生命周期等 Level 2 变更按该方案另行批准。
 - 不在 v0.7 开放数据库写入、DDL、DML 或自动 ETL。
 - 不在 v0.7 支持跨多个数据库的联邦查询。
 - 不为了“支持更多模型”先重写整个 LLM 抽象层。
@@ -262,7 +274,7 @@ DataSpace 不等于 Data Project。不要为了新产品概念破坏现有物理
 
 面向用户的长期工作单元，是“数据仓库版代码仓库”。
 
-v0.7 一个 Data Project 只绑定一个 Primary Data Source，并可附带：
+当前实现中，一个 Data Project 只绑定一个 Primary Data Source，并可附带：
 
 - 项目名称和说明。
 - 业务术语和项目指令。
@@ -272,7 +284,7 @@ v0.7 一个 Data Project 只绑定一个 Primary Data Source，并可附带：
 - Tasks、Runs、Artifacts 和 Evaluations。
 - 数据出域策略和预算策略。
 
-跨多个主数据库的 Project 不在 v0.7 范围内。
+目标模型中，Data Project 拥有多个只读 `Sources` 和一个 `Managed Warehouse`。多个来源不是直接联邦查询，而是经过 Profile、Plan、Approval、Stage、Test 与 Publish 汇入受管数仓；已发布 Warehouse 成为可信调查的默认数据源。详细目标合同见 `MANAGED_WAREHOUSE_BUILDER_DESIGN.md`。
 
 ### 4.4 Session
 
@@ -712,6 +724,8 @@ MCP 初版应提供：
 
 每个阶段开始前必须产生独立技术 PRD，并获得实施授权。
 
+2026-10-09 更新：近期实施优先级以第 15 节及 `ANALYTICS_WORKSPACE_DESIGN.md` 的 A0～A3 为准。以下 Phase 保留为能力和版本范围参考，不能据此恢复旧的 Builder-first 或 CLI-first 唯一主线；M0～M5 在下一阶段 PRD 中保留为 Warehouse/评测里程碑。
+
 ### Phase 0：事实基线与产品契约
 
 **目标版本**：规划阶段  
@@ -766,7 +780,7 @@ MCP 初版应提供：
 - Windows 和至少一个 Linux 环境通过冒烟测试。
 - 现有 Web 主流程不回退。
 
-### Phase 2：v0.8 Reproducible Data Project
+### Phase 2：v0.8 Reproducible Data Project 与 Managed Warehouse
 
 **目标版本**：v0.8.0  
 **目标**：把一次聊天升级成可恢复、可重跑、可比较的工作。
@@ -782,6 +796,10 @@ MCP 初版应提供：
 - MetricRegistry 接入主链路。
 - Run Artifact 独立查看。
 - 基于父 Run 的重跑与差异。
+- 多个只读 Source 与一个 Managed Warehouse。
+- 一个只读 MySQL 加 Excel/CSV 到本地 DuckDB 的受管构建切片。
+- raw/core/mart 计划、Schema Diff、审批、数据测试、发布回执与回滚。
+- 发布版本与 Project Context revision 一致。
 
 发布门槛：
 
@@ -790,6 +808,8 @@ MCP 初版应提供：
 - 重试不会覆盖原 Run。
 - 指标口径能在生成 SQL 前生效。
 - 关键结论中的数字通过 grounding 或被明确标记。
+- 来源数据库不发生 DDL/DML，构建失败不影响上一 Published Warehouse。
+- 用户可在 Data Project 内完成计划审查、测试查看、发布与回滚。
 
 ### Phase 3：v0.9 Agent Ecosystem
 
@@ -1190,55 +1210,33 @@ local-first、evidence-first 的数据仓库 Agent。
 
 ## 15. 下一步执行顺序
 
-以下顺序是当前唯一推荐主线。每一项都需要单独方案、风险分析和授权。
+以下顺序落实 2026-10-09 已确认的方向。产品确认不等于持久化 Schema、公共 API、依赖或部署的实施授权；按最小切片给出影响、验证与回滚并遵守 `AGENTS.md`。
 
-### Step 1：Data Project ADR
+### Step 1：A0 持续看板与分析合同
 
-确定：
+产品方案见 `ANALYTICS_WORKSPACE_DESIGN.md`。技术细化明确项目级指标真值、业务确认、看板定义与刷新结果、来源/Context/指标版本、假设判定、Playbook 与既有 Runtime 的关系，并给出存储/API 的兼容和回滚 ADR。
 
-- Project 持久化最小字段。
-- 与 DataSpace、DB Connection、Session 的关系。
-- v0.7 单 Primary Source 约束。
-- Project Instructions 和 Context Policy。
-- 不迁移现有数据时的兼容策略。
+### Step 2：A1～A3 收入看板到变化调查
 
-### Step 2：Local Runtime / CLI 技术 PRD
+从现有单 Primary Source 起步，顺序交付：
 
-确定：
+`确认指标 → 保存看板 → 手动刷新 → 质量/期间检查 → 金额贡献分解 → 假设判定 → Evidence → 方法保存与参数化重跑`
 
-- CLI 调用本地 API 还是直接调用 Python。
-- Runtime 启停和 health check。
-- Docker 依赖边界。
-- Windows / Linux 支持。
-- 命令 Contract。
-- 安装和升级方案。
-- 不修改业务核心的 Adapter 路径。
+优先验证口径歧义、跨月退款、Join 膨胀、部分期间、刷新失败和版本冲突。数学贡献和关联不能直接渲染为因果结论。
 
-### Step 3：v0.7 最小纵向切片
+### Step 3：M0～M4 多源 Managed Warehouse
 
-只完成：
+保留 `MANAGED_WAREHOUSE_BUILDER_DESIGN.md` 的目标合同及下一阶段 PRD 的 Warehouse 里程碑。只读 MySQL/Excel/CSV 经 Profile、Plan/Diff、Approval、Stage/Test、Publish 后形成受管 DuckDB；Published Warehouse 复用 A1～A3 的指标、看板和调查合同。
 
-`doctor → serve → project init → bind source → ask → open evidence`
+多来源需求仍先满足构建门禁，外部来源保持只读；不加入远程写入、CDC、SCD、联邦查询和无人值守发布。
 
-先不做完整 investigate、resume 和 MCP。
+### Step 4：A4 监控与入口扩展
 
-### Step 4：investigate 纵向切片
+在刷新、版本和恢复可靠后，设计定时检测、基线、异常事件、告警去重和恢复。CLI/MCP 继续复用统一 Runtime，协议标准化和本地安装按各自技术方案推进，不阻塞首个用户闭环。
 
-选择“收入下降调查”作为固定 North-star Case，打通：
+### Step 5：M5 能力评测与发布
 
-`plan → SQL → verify → report → evidence`
-
-### Step 5：Task / Run 技术 PRD
-
-在 v0.7 入口稳定后，再设计持久化、状态机、重跑和比较。
-
-### Step 6：MCP 标准化
-
-在 Runtime 和 Project Contract 稳定后实施，避免把不稳定内部接口过早公开。
-
-### Step 7：公开评测和发布
-
-先冻结 Eval，再优化 Prompt/Context；每次优化都必须显示前后差异。
+每个切片立即补合同与离线反例测试；真实模型评测仍作为 M5 独立阶段。先冻结 Eval，再优化 Prompt/Context；未经真实能力和用户流程验证不宣称完整监控、归因或自动建仓。生产发布仍单独授权。
 
 ---
 
@@ -1254,15 +1252,22 @@ local-first、evidence-first 的数据仓库 Agent。
 | 2026-07-15 | v0.7 继续只读 | 写入能力风险远高于当前产品收益 |
 | 2026-07-15 | 不先做桌面壳和完全离线模型 | 不能增强核心 Agent 能力，且显著扩大成本 |
 | 2026-07-15 | 所有入口复用统一 Runtime | 防止 Web、CLI、MCP 三套业务逻辑漂移 |
+| 2026-09-11 | 本地桌面工作台成为主要产品入口 | 本地能力需要低门槛、持续可见的宿主；复用现有 Web 与 Runtime |
+| 2026-09-17 | Data Project 成为一级对象，当前实现先使用一个主数据源 | 数据资产应归属长期项目，会话只承担交互线程 |
+| 2026-09-26 | Data Project 目标升级为多个只读来源加一个受管数仓 | 同时服务数据库用户与 Excel 用户，并在不写生产库的前提下支持建仓和扩仓 |
+| 2026-09-26 | 首个构建切片使用只读 MySQL/Excel/CSV 到本地 DuckDB | 限制写入边界，复用现有 Warehouse Graph，并保留可测试、可发布、可回滚的闭环 |
+| 2026-10-09 | 持续看板成为分析入口，指标口径与分析方法形成明确合同 | 用户需要从变化进入证据调查，而非每次对话重新猜测定义和分析步骤 |
+| 2026-10-09 | 近期先完成单源收入看板、调查与重跑；保留多源数仓路线 | 用已有来源验证最小用户闭环，再让 Published Warehouse 接入同一指标/看板/调查合同 |
 
 ---
 
 ## 17. 最终判断
 
-OpsMind 下一阶段不是“把线上工具部署到本地”，而是完成三次升级：
+OpsMind 下一阶段不是“把线上工具部署到本地”，而是完成四次升级：
 
 1. 从聊天工具升级为数据项目工作环境。
 2. 从一次性回答升级为可恢复、可验证、可复现的 Agent Run。
 3. 从功能展示升级为有公开 Benchmark 和安全边界的工程产品。
+4. 从只理解已有数据升级为能够在人工确认下建立和扩展受管数仓。
 
 如果一个新功能不能明显增强 **Context、Action、Trust、Reproducibility** 四项中的至少一项，并且不能进入固定 Demo 或 Eval，它就不应该进入当前主线。

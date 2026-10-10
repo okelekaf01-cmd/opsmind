@@ -4,6 +4,10 @@
    设计 Token — 暗色模式（默认）
    ═══════════════════════════════════════════════════════════ */
 :root {
+  /* 本地桌面构建不依赖远程字体下载。 */
+  --font-inter: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-red-hat-display: "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+
   /* 品牌色（两种模式共用，仅用于 accent，不大面积填充） */
   --brand:       #60a5fa;
   --brand-hover: #3b82f6;

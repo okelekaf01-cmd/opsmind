@@ -529,7 +529,14 @@ class CatalogTool:
             return ToolObservation.success(data={"tables": tables, "table_count": len(tables)})
         if operation == "describe_table":
             table = _required_text_arg(request.args, "table")
-            return ToolObservation.success(data={"table": self._connector.describe_table(table, schema=schema)})
+            metadata_only = request.args.get("metadata_only", False)
+            if type(metadata_only) is not bool:
+                return ToolObservation.error("invalid_action")
+            if metadata_only:
+                description = self._connector.describe_table(table, schema=schema, include_samples=False)
+            else:
+                description = self._connector.describe_table(table, schema=schema)
+            return ToolObservation.success(data={"table": description})
         return ToolObservation.error("invalid_action", data={"supported_operations": ["list_tables", "describe_table"]})
 
 

@@ -9,6 +9,8 @@ import { buildLoginRedirectPath, clearToken, isAuthenticated } from '@/lib/auth'
 import { isFeishuEnv } from '@/lib/feishu'
 import { useBreakpoint } from '@/lib/useBreakpoint'
 
+const SIDEBAR_WIDTH = 304
+
 export function AppShell({ children }: { children: React.ReactNode }) {
   const bp = useBreakpoint()
   const router = useRouter()
@@ -105,13 +107,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {isDrawer ? (
         <motion.div
-          animate={{ x: isOpen ? 0 : -288 }}
+          animate={{ x: isOpen ? 0 : -SIDEBAR_WIDTH }}
           transition={{ type: 'spring', stiffness: 320, damping: 32 }}
           style={{
             position: 'fixed',
             top: 0,
             left: 0,
-            width: '288px',
+            width: `${SIDEBAR_WIDTH}px`,
             height: '100%',
             zIndex: 40,
           }}
@@ -120,11 +122,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </motion.div>
       ) : (
         <motion.div
-          animate={{ width: isOpen ? 288 : 0 }}
+          animate={{ width: isOpen ? SIDEBAR_WIDTH : 0 }}
           transition={{ type: 'spring', stiffness: 320, damping: 32 }}
           style={{ flexShrink: 0, overflow: 'hidden', height: '100%' }}
         >
-          <div style={{ width: '288px', height: '100%' }}>
+          <div style={{ width: `${SIDEBAR_WIDTH}px`, height: '100%' }}>
             <Sidebar onClose={canToggle ? () => setIsOpen(false) : undefined} />
           </div>
         </motion.div>

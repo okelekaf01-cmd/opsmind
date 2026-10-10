@@ -47,6 +47,7 @@ class Session:
     metadata: Optional[str] = None
     is_active: int = 1
     user_id: Optional[str] = None
+    project_id: Optional[str] = None
 
 
 @dataclass
@@ -147,6 +148,7 @@ class ChatDatabase:
             # 数据库模式：file（默认，上传 Excel/CSV） / db（连接数据仓库）
             self._ensure_column(cursor, "sessions", "session_mode", "TEXT DEFAULT 'file'")
             self._ensure_column(cursor, "sessions", "db_config", "TEXT")
+            self._ensure_column(cursor, "sessions", "project_id", "TEXT")
 
             self._ensure_column(cursor, "chat_messages", "session_id", "TEXT")
             self._ensure_column(cursor, "chat_messages", "intent", "TEXT")
@@ -165,6 +167,7 @@ class ChatDatabase:
             self._ensure_evidence_packs_table(cursor)
             self._ensure_events_table(cursor)
             self._ensure_dataspace_tasks_table(cursor)
+            self._ensure_data_projects_table(cursor)
 
             cursor.execute(
                 """
@@ -182,6 +185,12 @@ class ChatDatabase:
                 """
                 CREATE INDEX IF NOT EXISTS idx_sessions_user_updated
                 ON sessions(user_id, updated_at DESC)
+                """
+            )
+            cursor.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_sessions_project_updated
+                ON sessions(project_id, updated_at DESC)
                 """
             )
             cursor.execute(
@@ -370,6 +379,35 @@ class ChatDatabase:
             """
         )
 
+    def _ensure_data_projects_table(self, cursor: sqlite3.Cursor) -> None:
+        """Project-first source metadata; external credentials are encrypted."""
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS data_projects (
+                project_id TEXT PRIMARY KEY,
+                owner_user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                source_kind TEXT,
+                dataspace_id TEXT,
+                db_config_encrypted TEXT,
+                table_count INTEGER,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                CHECK (source_kind IS NULL OR source_kind IN ('database', 'dataspace'))
+            )
+            """
+        )
+        cursor.execute(
+            """CREATE UNIQUE INDEX IF NOT EXISTS uq_data_projects_owner_name
+            ON data_projects(owner_user_id, name) WHERE is_active = 1"""
+        )
+        cursor.execute(
+            """CREATE INDEX IF NOT EXISTS idx_data_projects_owner_updated
+            ON data_projects(owner_user_id, updated_at DESC)"""
+        )
+
     # ── DataSpace 任务 CRUD（任务方案 v3 T2.1） ──────────────────────────
 
     def create_dataspace_task(
@@ -523,6 +561,7 @@ class ChatDatabase:
             "user_id": row["user_id"],
             "session_mode": (row["session_mode"] if "session_mode" in keys else None) or "file",
             "db_config": _json_loads(row["db_config"], None) if "db_config" in keys else None,
+            "project_id": row["project_id"] if "project_id" in keys else None,
         }
 
     def _row_to_user(self, row: sqlite3.Row) -> Dict[str, Any]:
@@ -800,9 +839,106 @@ class ChatDatabase:
                 )
             conn.commit()
 
+    # ── Data Project 管理 ──────────────────────────────────────────────────
+
+    @staticmethod
+    def _row_to_data_project(row: sqlite3.Row) -> Dict[str, Any]:
+        return {key: (bool(row[key]) if key == "is_active" else row[key]) for key in row.keys()}
+
+    def create_data_project(self, *, owner_user_id: str, name: str, description: str = "") -> Dict[str, Any]:
+        project_id = uuid.uuid4().hex
+        now = _now_iso()
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    """INSERT INTO data_projects
+                    (project_id, owner_user_id, name, description, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)""",
+                    (project_id, owner_user_id, name.strip(), description or "", now, now),
+                )
+                conn.commit()
+        except sqlite3.IntegrityError as exc:
+            raise ValueError("同名数据项目已存在") from exc
+        project = self.get_data_project(project_id, owner_user_id=owner_user_id)
+        assert project is not None
+        return project
+
+    def get_data_project(self, project_id: str, *, owner_user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            query = "SELECT * FROM data_projects WHERE project_id = ? AND is_active = 1"
+            params: List[Any] = [project_id]
+            if owner_user_id is not None:
+                query += " AND owner_user_id = ?"
+                params.append(owner_user_id)
+            row = conn.execute(query, params).fetchone()
+        return self._row_to_data_project(row) if row else None
+
+    def list_data_projects(self, *, owner_user_id: str, limit: int = 100) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """SELECT * FROM data_projects WHERE owner_user_id = ? AND is_active = 1
+                ORDER BY updated_at DESC LIMIT ?""", (owner_user_id, limit)
+            ).fetchall()
+        return [self._row_to_data_project(row) for row in rows]
+
+    def count_active_projects_for_dataspace(self, dataspace_id: str, *, owner_user_id: str) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                """SELECT COUNT(*) AS count FROM data_projects
+                WHERE dataspace_id = ? AND owner_user_id = ? AND source_kind = 'dataspace'
+                  AND is_active = 1""",
+                (dataspace_id, owner_user_id),
+            ).fetchone()
+        return int(row["count"] if row else 0)
+
+    def update_data_project(self, project_id: str, *, owner_user_id: str, **kwargs: Any) -> bool:
+        allowed = {"name", "description", "source_kind", "dataspace_id", "db_config_encrypted", "table_count"}
+        updates = {key: value for key, value in kwargs.items() if key in allowed}
+        if not updates:
+            return False
+        updates["updated_at"] = _now_iso()
+        try:
+            with self._connect() as conn:
+                cursor = conn.execute(
+                    f"UPDATE data_projects SET {', '.join(f'{key} = ?' for key in updates)} "
+                    "WHERE project_id = ? AND owner_user_id = ? AND is_active = 1",
+                    [*updates.values(), project_id, owner_user_id],
+                )
+                conn.commit()
+                return bool(cursor.rowcount)
+        except sqlite3.IntegrityError as exc:
+            raise ValueError("同名数据项目已存在") from exc
+
+    def archive_data_project(self, project_id: str, *, owner_user_id: str) -> bool:
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """UPDATE data_projects SET is_active = 0, updated_at = ?
+                WHERE project_id = ? AND owner_user_id = ? AND is_active = 1""",
+                (_now_iso(), project_id, owner_user_id),
+            )
+            conn.commit()
+            return bool(cursor.rowcount)
+
+    def count_active_sessions_for_project(self, project_id: str, *, owner_user_id: str) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                """SELECT COUNT(*) AS count FROM sessions
+                WHERE project_id = ? AND user_id = ? AND is_active = 1""",
+                (project_id, owner_user_id),
+            ).fetchone()
+        return int(row["count"] if row else 0)
+
+    def list_project_sessions(self, project_id: str, *, owner_user_id: str, limit: int = 50) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """SELECT * FROM sessions WHERE project_id = ? AND user_id = ? AND is_active = 1
+                ORDER BY updated_at DESC LIMIT ?""", (project_id, owner_user_id, limit)
+            ).fetchall()
+        return [self._row_to_session(row) for row in rows]
+
     # ── 会话管理 ──────────────────────────────────────────────────────────
 
-    def create_session(self, title: Optional[str] = None, user_id: Optional[str] = None) -> str:
+    def create_session(self, title: Optional[str] = None, user_id: Optional[str] = None, project_id: Optional[str] = None) -> str:
         session_id = str(uuid.uuid4())[:8]
         now = _now_iso()
         if title is None:
@@ -811,10 +947,10 @@ class ChatDatabase:
         with self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO sessions (session_id, title, created_at, updated_at, user_id)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO sessions (session_id, title, created_at, updated_at, user_id, project_id)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
-                (session_id, title, now, now, user_id),
+                (session_id, title, now, now, user_id, project_id),
             )
             conn.commit()
 
@@ -864,7 +1000,7 @@ class ChatDatabase:
     def update_session(self, session_id: str, user_id: Optional[str] = None, **kwargs: Any) -> bool:
         allowed_fields = [
             "title", "file_path", "context_summary", "metadata", "user_id",
-            "session_mode", "db_config",
+            "session_mode", "db_config", "project_id",
         ]
         updates: Dict[str, Any] = {}
         for key, value in kwargs.items():

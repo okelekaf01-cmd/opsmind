@@ -91,6 +91,7 @@ async def stream_chat(
                 query=body.query,
                 principal=Principal(subject=current_user["id"]),
                 model_preset=resolved_preset,
+                mode=body.mode,
             )
         )
     except QueryAuthorizationError:

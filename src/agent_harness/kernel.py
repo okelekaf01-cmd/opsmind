@@ -113,7 +113,9 @@ class HarnessKernel:
                 tool_calls=result.tool_calls,
             )
         except BudgetExceededError:
-            return self._fail_for_exhausted_budget(state)
+            return self._fail_for_exhausted_budget(state, self._exhausted_resource(
+                state.budget, steps=1, model_calls=result.model_calls, tool_calls=result.tool_calls,
+            ))
         event_specs = self._patch_event_specs(
             state,
             result.patch,
@@ -144,6 +146,52 @@ class HarnessKernel:
         return KernelUpdate(
             state=next_state,
             events=tuple(self._events(next_state, event_specs, state.event_sequence)),
+        )
+
+    def record_usage(
+        self,
+        state: AgentRunState,
+        *,
+        model_calls: int = 0,
+        tool_calls: int = 0,
+    ) -> KernelUpdate:
+        """Reserve effectful calls before execution without inventing a phase change.
+
+        A failed or cancelled provider call still consumes its reservation.  The
+        ordinary node step is charged separately by ``apply``.  This uses the
+        existing State/Event schema and can be journaled before invoking I/O.
+        """
+        if not isinstance(state, AgentRunState):
+            raise InvalidStateError("state must be AgentRunState")
+        if state.phase in _TERMINAL_PHASES:
+            raise TerminalStateError("terminal runs cannot consume resources")
+        if state.phase is RunPhase.WAITING_INPUT:
+            raise InteractionRequiredError("waiting_input requires explicit resume")
+        if state.budget.steps_used >= state.budget.max_steps:
+            return self._fail_for_exhausted_budget(state)
+        try:
+            budget = state.budget.consume(
+                steps=0, model_calls=model_calls, tool_calls=tool_calls,
+            )
+        except BudgetExceededError:
+            return self._fail_for_exhausted_budget(state, self._exhausted_resource(
+                state.budget, model_calls=model_calls, tool_calls=tool_calls,
+            ))
+        if model_calls == 0 and tool_calls == 0:
+            raise HarnessProtocolError("a reservation must consume a resource")
+        specs = (("budget.consumed", {
+            "model_calls": str(model_calls),
+            "tool_calls": str(tool_calls),
+            "model_calls_used": str(budget.model_calls_used),
+            "tool_calls_used": str(budget.tool_calls_used),
+        }),)
+        updated = self._reduce(
+            state, patch=StatePatch(), phase=state.phase, budget=budget,
+            event_sequence=state.event_sequence + 1, stop_reason=None,
+        )
+        return KernelUpdate(
+            state=updated,
+            events=tuple(self._events(updated, specs, state.event_sequence)),
         )
 
     def resume(
@@ -185,10 +233,23 @@ class HarnessKernel:
             events=tuple(self._events(next_state, event_specs, state.event_sequence)),
         )
 
-    def _fail_for_exhausted_budget(self, state: AgentRunState) -> KernelUpdate:
-        failure = RunFailure("budget_exhausted", "Step budget exhausted before node application")
+    @staticmethod
+    def _exhausted_resource(
+        budget: BudgetLedger, *, steps: int = 0, model_calls: int = 0, tool_calls: int = 0,
+    ) -> str:
+        for name, amount in (("steps", steps), ("model_calls", model_calls), ("tool_calls", tool_calls)):
+            if getattr(budget, f"{name}_used") + amount > getattr(budget, f"max_{name}"):
+                return name
+        raise HarnessProtocolError("no budget resource is exhausted")
+
+    def _fail_for_exhausted_budget(self, state: AgentRunState, resource: str = "steps") -> KernelUpdate:
+        message = (
+            "Step budget exhausted before node application" if resource == "steps"
+            else f"{resource} budget exhausted before execution"
+        )
+        failure = RunFailure("budget_exhausted", message)
         event_specs = (
-            ("budget.exhausted", {"budget": "steps"}),
+            ("budget.exhausted", {"budget": resource}),
             ("failure.recorded", {"code": failure.code}),
             (
                 "phase.changed",

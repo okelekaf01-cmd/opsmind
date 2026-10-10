@@ -135,6 +135,7 @@ class SessionInfo(BaseModel):
     name: str
     created_at: str
     has_file: bool
+    project_id: Optional[str] = None
 
 
 class SessionListResponse(BaseModel):
@@ -148,6 +149,7 @@ class CreateSessionRequest(BaseModel):
 class CreateSessionResponse(BaseModel):
     session_id: str
     name: str
+    project_id: Optional[str] = None
 
 
 class DeleteSessionResponse(BaseModel):
@@ -397,6 +399,7 @@ class ChatRequest(BaseModel):
     query: str
     deep_thinking: bool = False  # Deprecated: 使用 model_preset 替代
     model_preset: Optional[str] = None  # "fast" | "deep" | "pro"
+    mode: Literal["auto", "ask", "investigate"] = "auto"
 
 
 # ── 文件清除 ────────────────────────────────────────────────────────────────
@@ -539,3 +542,62 @@ class SessionAttachDataspaceResponse(BaseModel):
     session_id: str
     dataspace_id: Optional[str] = None
     db_connection: Optional[DBConnectionInfo] = None
+
+
+# ── Data Project ────────────────────────────────────────────────────────────
+
+class DataProjectCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    description: str = Field(default="", max_length=500)
+
+
+class DataProjectUpdateRequest(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    description: Optional[str] = Field(default=None, max_length=500)
+
+
+class DataProjectInfo(BaseModel):
+    project_id: str
+    name: str
+    description: str = ""
+    source_kind: Optional[Literal["database", "dataspace"]] = None
+    dataspace_id: Optional[str] = None
+    table_count: Optional[int] = None
+    session_count: int = 0
+    created_at: str
+    updated_at: str
+
+
+class DataProjectListResponse(BaseModel):
+    projects: List[DataProjectInfo] = Field(default_factory=list)
+
+
+class DataProjectDatabaseConnectionRequest(BaseModel):
+    config: DBConnectionConfig
+
+
+class DataProjectBindDataspaceRequest(BaseModel):
+    dataspace_id: str = Field(min_length=1)
+
+
+class DataProjectSourceInfo(BaseModel):
+    connected: bool
+    source_kind: Optional[Literal["database", "dataspace"]] = None
+    dataspace_id: Optional[str] = None
+    display_name: Optional[str] = None
+    dialect: Optional[str] = None
+    database: Optional[str] = None
+    host: Optional[str] = None
+    port: Optional[int] = None
+    user: Optional[str] = None
+    password_set: bool = False
+    table_count: Optional[int] = None
+
+
+class SessionProjectUpdateRequest(BaseModel):
+    project_id: Optional[str] = Field(default=None, min_length=1)
+
+
+class SessionProjectResponse(BaseModel):
+    session_id: str
+    project: Optional[DataProjectInfo] = None

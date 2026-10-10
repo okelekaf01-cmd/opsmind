@@ -28,13 +28,20 @@ def get_or_create_query_runtime(
     with _RUNTIME_INIT_LOCK:
         runtime = getattr(core, "_query_runtime", None)
         if runtime is None:
-            executor = LegacyQueryExecutor(scope_factory=core.create_query_scope)
+            legacy_executor = LegacyQueryExecutor(scope_factory=core.create_query_scope)
             runtime_mode = os.getenv("OPSMIND_AGENT_RUNTIME", "legacy").strip().lower()
             if runtime_mode not in {"legacy", "harness"}:
                 raise ValueError("OPSMIND_AGENT_RUNTIME must be 'legacy' or 'harness'")
+            from src.agent_harness.runtime_executor import InvestigationQueryExecutor
+
+            executor = InvestigationQueryExecutor(
+                legacy_executor,
+                harness_enabled=runtime_mode == "harness",
+                strict_investigations=True,
+            )
             if runtime_mode == "harness":
                 from src.agent_harness.persistence import SQLiteRunStore
-                from src.agent_harness.runtime_executor import InvestigationQueryExecutor
+                from src.agent_harness.planning_model import configured_planning_model
 
                 configured_path = os.getenv("OPSMIND_HARNESS_RUN_STORE", "").strip()
                 if configured_path:
@@ -43,9 +50,15 @@ def get_or_create_query_runtime(
                     application_db = Path(core.context_manager.db.db_path)
                     run_store_path = application_db.parent / "harness_runs.db"
                 executor = InvestigationQueryExecutor(
-                    executor,
+                    legacy_executor,
                     run_store=SQLiteRunStore(run_store_path),
+                    model_factory=configured_planning_model,
+                    harness_enabled=True,
+                    strict_investigations=True,
                 )
+            from src.runtime.analytics_executor import AnalyticsQueryExecutor
+            from src.services.analytics_workspace import get_analytics_workspace
+            executor = AnalyticsQueryExecutor(executor, get_analytics_workspace(core))
             runtime = QueryRuntime(
                 authorize=DatabaseSessionAuthorizer(core.context_manager.db),
                 executor=executor,

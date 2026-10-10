@@ -2,17 +2,21 @@
 
 import { useState } from 'react'
 import { Plus } from 'lucide-react'
-import { createSession } from '@/lib/api'
+import { useRouter } from 'next/navigation'
+import { createDataProjectSession, createSession } from '@/lib/api'
 import { useAppContext } from '@/lib/context'
 
 export function NewChatButton({
   compact = false,
+  projectId,
   onError,
 }: {
   compact?: boolean
+  projectId?: string | null
   onError?: (message: string | null) => void
 } = {}) {
   const { dispatch } = useAppContext()
+  const router = useRouter()
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -22,7 +26,7 @@ export function NewChatButton({
     setError(null)
     onError?.(null)
     try {
-      const res = await createSession()
+      const res = projectId ? await createDataProjectSession(projectId, '新对话') : await createSession()
       dispatch({
         type: 'ADD_SESSION',
         session: {
@@ -30,9 +34,11 @@ export function NewChatButton({
           name:       res.name,
           created_at: new Date().toISOString(),
           has_file:   false,
+          project_id: res.project_id ?? projectId ?? null,
         },
       })
       dispatch({ type: 'SET_ACTIVE_SESSION', id: res.session_id })
+      router.push(`/chat?session=${encodeURIComponent(res.session_id)}`)
     } catch {
       const message = '创建失败，请检查后端是否已启动'
       setError(message)
@@ -72,7 +78,7 @@ export function NewChatButton({
           boxShadow:      loading ? 'none' : '0 10px 28px rgba(0,0,0,0.18)',
           transition:     'transform 0.14s, opacity 0.14s, box-shadow 0.14s',
         }}
-        title={error ?? (loading ? '创建中...' : '新建对话')}
+        title={error ?? (loading ? '创建中...' : projectId ? '在当前项目中新建对话' : '新建临时对话')}
       >
         <Plus size={15} strokeWidth={2.25} />
         {!compact && (loading ? '创建中...' : '新建对话')}

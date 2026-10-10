@@ -15,6 +15,8 @@ import type {
   DataSpaceInfo,
   DataSpaceListResponse,
   DataSpaceTaskInfo,
+  DataProjectInfo,
+  DataProjectListResponse,
   DBConnectionConfig,
   DBConnectionInfo,
   DBConnectionTestResponse,
@@ -132,6 +134,114 @@ async function request<T>(
   return res.json() as Promise<T>
 }
 
+// Project analytics uses the same authenticated transport as the other adapters.
+export interface RevenueDefinition {
+  name: string
+  orders_table: string
+  order_id: string
+  order_date: string
+  order_amount: string
+  order_status: string
+  paid_status: string
+  refunds_table: string
+  refund_id: string
+  refund_order_id: string
+  refund_date: string
+  refund_amount: string
+  refund_status: string | null
+  completed_refund_status: string | null
+  dimension: string | null
+  refund_attribution: 'refund_date' | 'order_date'
+  currency: 'CNY' | 'USD' | 'EUR' | 'GBP' | 'JPY'
+  timezone: 'Asia/Shanghai' | 'UTC'
+}
+export interface ComparisonWindow {
+  current_start: string
+  current_end: string
+  baseline_start: string
+  baseline_end: string
+  data_complete_through: string
+}
+export interface RevenueSnapshot {
+  definition: RevenueDefinition
+  definition_revision: number
+  queried_at: string
+  periods: Record<'current' | 'baseline', { start: string; end: string; gross: number | null; refunds: number | null; net: number | null; data_state: string; groups: { segment: string; gross: number; refunds: number; net: number }[] }>
+  changes: { gross: number | null; refunds: number | null; net: number | null; net_rate: number | null }
+  contributions: { segment: string; change: number }[]
+  hypotheses?: { hypothesis: string; method: string; status: 'supported' | 'refuted' | 'inconclusive'; value: number | null }[]
+  parent_refresh_id?: string
+  summary?: string
+  parameters: ComparisonWindow
+  checks: { semantic: string; quality: Record<string, number>; calculation: string; freshness: string }
+  evidence: { tool: string; sql: string | null; data: unknown }[]
+  evidence_id: string
+  limitations: string[]
+}
+export interface AnalyticsDashboard {
+  id: string
+  revision: number
+  definition: RevenueDefinition
+  confirmed_at: string | null
+  latest_successful: string | null
+}
+export interface AnalyticsRun {
+  id: string
+  dashboard_id: string
+  revision: number
+  operation: 'refresh' | 'investigate' | 'rerun'
+  status: 'pending' | 'running' | 'finalizing' | 'succeeded' | 'failed' | 'cancelled' | 'timed_out' | 'interrupted'
+  parameters: ComparisonWindow
+  result: RevenueSnapshot | null
+  error: string | null
+  created_at: string
+  session_id: string | null
+}
+export interface AnalysisPlaybook {
+  id: string
+  dashboard_id: string
+  revision: number
+  name: string
+  parent_id: string
+}
+export interface AnalyticsState {
+  dashboards: AnalyticsDashboard[]
+  runs: AnalyticsRun[]
+  playbooks: AnalysisPlaybook[]
+}
+function analyticsPath(projectId: string, suffix = '') {
+  return `/api/data-projects/${encodeURIComponent(projectId)}/analytics${suffix}`
+}
+export function getAnalytics(projectId: string): Promise<AnalyticsState> {
+  return request(analyticsPath(projectId))
+}
+export function saveAnalyticsDashboard(projectId: string, definition: RevenueDefinition, dashboard?: AnalyticsDashboard): Promise<AnalyticsDashboard> {
+  return request(analyticsPath(projectId, dashboard ? `/dashboards/${encodeURIComponent(dashboard.id)}` : '/dashboards'), {
+    method: dashboard ? 'PUT' : 'POST', body: JSON.stringify({ definition, expected_revision: dashboard?.revision ?? null }),
+  })
+}
+export function confirmAnalyticsDashboard(projectId: string, dashboard: AnalyticsDashboard): Promise<AnalyticsDashboard> {
+  return request(analyticsPath(projectId, `/dashboards/${encodeURIComponent(dashboard.id)}/confirm`), { method: 'POST', body: JSON.stringify({ revision: dashboard.revision }) })
+}
+export function startAnalyticsRefresh(projectId: string, dashboardId: string, window: ComparisonWindow): Promise<AnalyticsRun> {
+  return request(analyticsPath(projectId, `/dashboards/${encodeURIComponent(dashboardId)}/refresh`), { method: 'POST', body: JSON.stringify(window) })
+}
+export function startAnalyticsInvestigation(projectId: string, dashboardId: string, refreshId: string): Promise<AnalyticsRun> {
+  return request(analyticsPath(projectId, `/dashboards/${encodeURIComponent(dashboardId)}/investigate`), { method: 'POST', body: JSON.stringify({ refresh_id: refreshId }) })
+}
+export function getAnalyticsRun(projectId: string, runId: string): Promise<AnalyticsRun> {
+  return request(analyticsPath(projectId, `/runs/${encodeURIComponent(runId)}`))
+}
+export function cancelAnalyticsRun(projectId: string, runId: string): Promise<{ accepted: boolean }> {
+  return request(analyticsPath(projectId, `/runs/${encodeURIComponent(runId)}/cancel`), { method: 'POST' })
+}
+export function saveAnalysisPlaybook(projectId: string, runId: string, name: string): Promise<AnalysisPlaybook> {
+  return request(analyticsPath(projectId, '/playbooks'), { method: 'POST', body: JSON.stringify({ run_id: runId, name }) })
+}
+export function rerunAnalysisPlaybook(projectId: string, playbookId: string, window: ComparisonWindow): Promise<AnalyticsRun> {
+  return request(analyticsPath(projectId, `/playbooks/${encodeURIComponent(playbookId)}/rerun`), { method: 'POST', body: JSON.stringify(window) })
+}
+
 // ── 鉴权 ──────────────────────────────────────────────────────
 
 export async function login(email: string, password: string): Promise<LoginResponse> {
@@ -247,6 +357,92 @@ export async function createSession(name = '新对话'): Promise<CreateSessionRe
     method: 'POST',
     body: JSON.stringify({ name }),
   })
+}
+
+// ── 数据项目 ──────────────────────────────────────────────────
+
+export async function listDataProjects(): Promise<DataProjectInfo[]> {
+  const data = await request<DataProjectListResponse>('/api/data-projects')
+  return data.projects
+}
+
+export async function getDataProject(projectId: string): Promise<DataProjectInfo> {
+  return request(`/api/data-projects/${encodeURIComponent(projectId)}`)
+}
+
+export async function createDataProject(payload: {
+  name: string
+  description?: string
+  dataspace_id?: string
+}): Promise<DataProjectInfo> {
+  return request('/api/data-projects', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function updateDataProject(
+  projectId: string,
+  payload: { name?: string; description?: string },
+): Promise<DataProjectInfo> {
+  return request(`/api/data-projects/${encodeURIComponent(projectId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+}
+
+export async function deleteDataProject(projectId: string): Promise<void> {
+  await request(`/api/data-projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' })
+}
+
+export async function saveDataProjectConnection(
+  projectId: string,
+  config: DBConnectionConfig,
+): Promise<DBConnectionInfo> {
+  return request(`/api/data-projects/${encodeURIComponent(projectId)}/database-connection`, {
+    method: 'PUT',
+    body: JSON.stringify({ config }),
+  })
+}
+
+export async function bindDataProjectDataSpace(
+  projectId: string,
+  dataspaceId: string,
+): Promise<DBConnectionInfo> {
+  return request(`/api/data-projects/${encodeURIComponent(projectId)}/bind-dataspace`, {
+    method: 'POST',
+    body: JSON.stringify({ dataspace_id: dataspaceId }),
+  })
+}
+
+export async function getDataProjectConnection(projectId: string): Promise<DBConnectionInfo> {
+  return request(`/api/data-projects/${encodeURIComponent(projectId)}/connection`)
+}
+
+export async function getDataProjectSchema(projectId: string): Promise<DBSchemaResponse> {
+  return request(`/api/data-projects/${encodeURIComponent(projectId)}/db-schema`)
+}
+
+export async function createDataProjectSession(
+  projectId: string,
+  name = '新调查',
+): Promise<CreateSessionResponse> {
+  const session = await request<{ id: string; name: string; project_id?: string | null }>(`/api/data-projects/${encodeURIComponent(projectId)}/sessions`, {
+    method: 'POST',
+    // 当前项目 API 由服务端生成默认名称；保留 name 参数，方便后续契约扩展。
+    body: JSON.stringify({ name }),
+  })
+  return { session_id: session.id, name: session.name, project_id: session.project_id ?? projectId }
+}
+
+export async function listDataProjectSessions(projectId: string): Promise<Session[]> {
+  const data = await request<SessionListResponse>(`/api/data-projects/${encodeURIComponent(projectId)}/sessions`)
+  return data.sessions
+}
+
+export async function getSessionDataProject(sessionId: string): Promise<DataProjectInfo | null> {
+  const data = await request<{ project: DataProjectInfo | null }>(`/api/sessions/${encodeURIComponent(sessionId)}/project`)
+  return data.project
 }
 
 export async function deleteSession(sessionId: string): Promise<void> {

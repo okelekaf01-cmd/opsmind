@@ -47,24 +47,24 @@ export function VerifiedBadge({
   const popoverStyle: CSSProperties = {
     position:    'absolute',
     top:         '28px',
-    right:       0,
+    left:        0,
     zIndex:      100,
     background:  'var(--surface-high)',
     border:      '1px solid var(--border)',
     borderRadius:'var(--radius-lg)',
     padding:     '12px 14px',
-    minWidth:    '220px',
+    width:       'min(260px, calc(100vw - 48px))',
     boxShadow:   'var(--shadow-lg, 0 4px 16px rgba(0,0,0,.12))',
     fontSize:    '12px',
   }
 
   const artifacts = toolCallsLog.length
-  const modeLabel = executionMode ? (EXECUTION_MODE_LABEL[executionMode] ?? executionMode) : '—'
+  const modeLabel = executionMode ? (EXECUTION_MODE_LABEL[executionMode] ?? executionMode) : '标准执行'
 
   return (
     <div style={{ position: 'relative', display: 'inline-block' }}>
       <span style={chipStyle} onClick={() => setOpen(v => !v)} title="点击查看执行详情">
-        {verified ? '✓ Verified' : '✗ Unverified'}
+        {verified ? '✓ 已验证' : '未验证'}
       </span>
 
       {open && (
@@ -85,7 +85,7 @@ export function VerifiedBadge({
             )}
             <Row
               label="状态"
-              value={verified ? '✓ 已验证' : '✗ 未通过'}
+              value={verified ? '✓ 已验证' : '未验证'}
               color={verified ? 'var(--verified-fg, #1e7e34)' : 'var(--unverified-fg, #c5221f)'}
             />
             {onShowExplain && (

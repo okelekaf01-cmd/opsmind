@@ -1,0 +1,7 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>OpsMind</title><style>body{margin:0;background:#101827;color:#e5edf8;font:16px system-ui;display:grid;place-items:center;min-height:100vh}.card{width:min(680px,calc(100vw - 112px));padding:32px;border:1px solid #334155;border-radius:12px;background:#172033}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:50vh;overflow:auto;font-size:13px;user-select:text}button{margin-top:20px;padding:9px 16px;display:none}</style></head>
+<body><main class="card"><h1>OpsMind</h1><p id="message">正在启动…</p><pre id="detail"></pre><button id="retry">重试</button></main><script>
+const message=document.querySelector('#message'), detail=document.querySelector('#detail'), retry=document.querySelector('#retry');
+function update(status){message.textContent=status.message;detail.textContent=status.detail?typeof status.detail==='string'?status.detail:JSON.stringify(status.detail,null,2):'';retry.style.display=status.phase==='failed'?'block':'none'}
+window.opsmindDesktop.getStatus().then(update);window.opsmindDesktop.onStatus(update);retry.onclick=()=>window.opsmindDesktop.retry();
+</script></body></html>

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { clearFile, uploadFile } from '@/lib/api'
 import { useAppContext } from '@/lib/context'
 import { ArrowUp, ChevronDown, Database, FileClock, FileSpreadsheet, Plus, Square, Upload, X } from 'lucide-react'
+import type { QueryMode } from '@/lib/useSSE'
 
 type ModelPreset = 'fast' | 'deep' | 'pro'
 
@@ -13,15 +14,26 @@ const PRESET_OPTIONS: { value: ModelPreset; label: string; sub: string }[] = [
   { value: 'pro',  label: 'Pro 模式',  sub: '旗舰模型，最强推理' },
 ]
 
+const QUERY_MODE_OPTIONS: { value: QueryMode; label: string; sub: string }[] = [
+  { value: 'auto', label: '自动', sub: '沿用现有问答与数据分析路由' },
+  { value: 'investigate', label: '数据调查', sub: '明确请求调查 Runtime' },
+]
+
 interface MessageInputProps {
   isStreaming:          boolean
   disabled:             boolean
   disabledReason?:      string
   modelPreset:          ModelPreset
   onModelPresetChange:  (val: ModelPreset) => void
-  onSend:               (query: string) => void
+  onSend:               (query: string, mode: QueryMode) => void
   onStop:               () => void
   onOpenKnowledgeBase?: () => void
+}
+
+interface AgentDraft {
+  sessionId: string
+  query: string
+  mode?: QueryMode
 }
 
 export function MessageInput({
@@ -43,6 +55,8 @@ export function MessageInput({
   const [draggingFile, setDraggingFile] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [modeMenuOpen, setModeMenuOpen] = useState(false)
+  const [queryModeMenuOpen, setQueryModeMenuOpen] = useState(false)
+  const [queryMode, setQueryMode] = useState<QueryMode>('auto')
   const textareaRef       = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const composerRef = useRef<HTMLDivElement>(null)
@@ -68,17 +82,34 @@ export function MessageInput({
   ), [state.sessions, state.uploadedFiles, activeSessionId])
 
   useEffect(() => {
-    if (!menuOpen && !modeMenuOpen) return
+    if (!activeSessionId) return
+    const raw = sessionStorage.getItem('opsmind-agent-draft')
+    if (!raw) return
+    try {
+      const draft = JSON.parse(raw) as AgentDraft
+      if (draft.sessionId !== activeSessionId || typeof draft.query !== 'string') return
+      setValue(draft.query)
+      setQueryMode(draft.mode === 'investigate' ? 'investigate' : 'auto')
+      sessionStorage.removeItem('opsmind-agent-draft')
+      requestAnimationFrame(() => textareaRef.current?.focus())
+    } catch {
+      sessionStorage.removeItem('opsmind-agent-draft')
+    }
+  }, [activeSessionId])
+
+  useEffect(() => {
+    if (!menuOpen && !modeMenuOpen && !queryModeMenuOpen) return
 
     const handlePointerDown = (event: MouseEvent) => {
       if (composerRef.current?.contains(event.target as Node)) return
       setMenuOpen(false)
       setModeMenuOpen(false)
+      setQueryModeMenuOpen(false)
     }
 
     window.addEventListener('mousedown', handlePointerDown)
     return () => window.removeEventListener('mousedown', handlePointerDown)
-  }, [menuOpen, modeMenuOpen])
+  }, [menuOpen, modeMenuOpen, queryModeMenuOpen])
 
   const handleSend = () => {
     if (!canSend) return
@@ -86,7 +117,7 @@ export function MessageInput({
     setValue('')
     setMenuOpen(false)
     if (textareaRef.current) textareaRef.current.style.height = 'auto'
-    onSend(q)
+    onSend(q, queryMode)
   }
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -430,6 +461,7 @@ export function MessageInput({
             {/* 文本区 */}
             <textarea
               ref={textareaRef}
+              data-opsmind-message-input
               value={value}
               onChange={handleChange}
               onKeyDown={handleKeyDown}
@@ -488,8 +520,35 @@ export function MessageInput({
                 <Plus size={20} />
               </button>
 
-              {/* 右侧：模式切换 + 发送/停止 */}
+              {/* 右侧：调查模式、模型预设 + 发送/停止 */}
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <div style={{ position: 'relative' }}>
+                  <button
+                    onClick={() => !isStreaming && setQueryModeMenuOpen(prev => !prev)}
+                    disabled={isStreaming}
+                    title={`当前任务模式：${QUERY_MODE_OPTIONS.find(o => o.value === queryMode)?.label ?? '自动'}`}
+                    style={{
+                      display: 'flex', alignItems: 'center', gap: '4px', padding: '6px 10px', borderRadius: '999px',
+                      border: queryMode === 'investigate' ? '1px solid color-mix(in srgb, var(--brand) 40%, transparent)' : '1px solid var(--layer-border)',
+                      background: queryMode === 'investigate' ? 'color-mix(in srgb, var(--brand) 8%, transparent)' : 'transparent',
+                      color: queryMode === 'investigate' ? 'var(--brand)' : 'var(--text)', cursor: isStreaming ? 'default' : 'pointer',
+                      opacity: isStreaming ? 0.4 : 1, fontSize: '13px', fontWeight: 600, lineHeight: 1, whiteSpace: 'nowrap',
+                    }}
+                  >
+                    <span>{QUERY_MODE_OPTIONS.find(o => o.value === queryMode)?.label ?? '自动'}</span><ChevronDown size={13} />
+                  </button>
+                  {queryModeMenuOpen && (
+                    <div style={{ position: 'absolute', right: 0, bottom: 'calc(100% + 8px)', width: '228px', borderRadius: '16px', background: 'var(--surface)', border: '1px solid var(--input-border)', boxShadow: '0 8px 32px rgba(0,0,0,0.16)', padding: '6px', zIndex: 30 }}>
+                      {QUERY_MODE_OPTIONS.map(opt => {
+                        const active = queryMode === opt.value
+                        return <button key={opt.value} onClick={() => { setQueryMode(opt.value); setQueryModeMenuOpen(false) }} style={{ width: '100%', padding: '9px 12px', borderRadius: '10px', border: 'none', background: active ? 'color-mix(in srgb, var(--brand) 8%, transparent)' : 'transparent', cursor: 'pointer', textAlign: 'left' }}>
+                          <div style={{ color: active ? 'var(--brand)' : 'var(--text-bright)', fontSize: '14px', fontWeight: active ? 600 : 500 }}>{opt.label}</div>
+                          <div style={{ color: 'var(--text-muted)', fontSize: '12px', marginTop: '2px', lineHeight: 1.4 }}>{opt.sub}</div>
+                        </button>
+                      })}
+                    </div>
+                  )}
+                </div>
                 {/* 模式切换下拉 */}
                 <div style={{ position: 'relative' }}>
                   <button

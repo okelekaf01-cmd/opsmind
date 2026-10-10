@@ -33,8 +33,27 @@ class DatabaseSessionAuthorizer:
         if owner_id != subject:
             raise QueryAuthorizationError("会话不存在")
 
+        snapshot_data = dict(session)
+        project_id = str(session.get("project_id") or "").strip()
+        if project_id:
+            from src.services.data_project import DataProjectError, DataProjectService
+
+            try:
+                source = DataProjectService(self._database).resolve_session_context(
+                    session_id,
+                    subject,
+                )
+            except DataProjectError as exc:
+                raise QueryAuthorizationError("数据项目不可用") from exc
+            if source:
+                snapshot_data["project_id"] = source["project_id"]
+                snapshot_data["db_config"] = source["db_config"]
+                snapshot_data["session_mode"] = "db"
+                if source.get("dataspace_id"):
+                    snapshot_data["dataspace_id"] = source["dataspace_id"]
+
         return SessionSnapshot(
             session_id=session_id,
             owner_id=owner_id,
-            data=MappingProxyType(dict(session)),
+            data=MappingProxyType(snapshot_data),
         )

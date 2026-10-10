@@ -763,7 +763,11 @@ class OpsMindCore:
         session_meta = self._get_session_metadata(session_id, user_id=user_id)
         session_meta.pop("table_config", None)
         session_meta.pop("preprocess_config", None)
-        self.context_manager.db.update_session(session_id, user_id=user_id, metadata=session_meta)
+        self.context_manager.db.update_session(
+            session_id,
+            user_id=user_id,
+            metadata=self._metadata_for_storage(session_meta),
+        )
         if self.data_engine is not None:
             if hasattr(self.data_engine, "set_table_config"):
                 self.data_engine.set_table_config(None)
@@ -885,7 +889,11 @@ class OpsMindCore:
         session_meta = self._get_session_metadata(session_id, user_id=user_id)
         session_meta.pop("table_config", None)
         session_meta.pop("preprocess_config", None)
-        self.context_manager.db.update_session(session_id, user_id=user_id, metadata=session_meta)
+        self.context_manager.db.update_session(
+            session_id,
+            user_id=user_id,
+            metadata=self._metadata_for_storage(session_meta),
+        )
         if self.data_engine is not None:
             if hasattr(self.data_engine, "set_table_config"):
                 self.data_engine.set_table_config(None)
@@ -1303,14 +1311,53 @@ class OpsMindCore:
     def _get_session_metadata(self, session_id: str, user_id: Optional[str] = None) -> Dict[str, Any]:
         session_row = self.context_manager.db.get_session(session_id, user_id=user_id)
         meta = dict((session_row or {}).get("metadata") or {})
-        # 数据仓库模式字段存储在 sessions 行上，需注入给下游 agent 使用
+        # A Data Project is the authoritative source when present.  Legacy
+        # sessions keep their original row-level config during the migration.
         if session_row:
+            project_id = session_row.get("project_id")
+            if project_id and user_id:
+                from src.services.data_project import DataProjectError, DataProjectService
+
+                try:
+                    source = DataProjectService(
+                        self.context_manager.db,
+                    ).resolve_session_context(session_id, user_id)
+                except DataProjectError as exc:
+                    # Never fall back to stale session credentials once a
+                    # project reference exists.  The agent will report the
+                    # missing source through its existing no-DB path.
+                    logger.warning("数据项目来源解析失败 (session=%s): %s", session_id, exc)
+                    meta.pop("db_config", None)
+                    meta.pop("dataspace_id", None)
+                    meta["session_mode"] = "file"
+                    meta["project_id"] = project_id
+                    return meta
+                if source:
+                    meta["project_id"] = source["project_id"]
+                    meta["session_mode"] = "db"
+                    meta["db_config"] = source["db_config"]
+                    if source.get("dataspace_id"):
+                        meta["dataspace_id"] = source["dataspace_id"]
+                    else:
+                        meta.pop("dataspace_id", None)
+                    return meta
+
+            # 数据仓库模式字段存储在 sessions 行上，需注入给下游 agent 使用
             session_mode = session_row.get("session_mode") or "file"
             meta.setdefault("session_mode", session_mode)
             db_config = session_row.get("db_config")
             if db_config:
                 meta.setdefault("db_config", db_config)
         return meta
+
+    @staticmethod
+    def _metadata_for_storage(metadata: Dict[str, Any]) -> Dict[str, Any]:
+        """Remove transient runtime source details before writing session metadata."""
+        stored = dict(metadata or {})
+        stored.pop("db_config", None)
+        stored.pop("session_mode", None)
+        stored.pop("project_id", None)
+        return stored
 
     def _get_session_preprocess_config(self, session_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         config = self._get_session_metadata(session_id, user_id=user_id).get("preprocess_config")
@@ -1364,7 +1411,11 @@ class OpsMindCore:
         else:
             meta.pop("table_config", None)
 
-        self.context_manager.db.update_session(session_id, user_id=user_id, metadata=meta)
+        self.context_manager.db.update_session(
+            session_id,
+            user_id=user_id,
+            metadata=self._metadata_for_storage(meta),
+        )
 
     def _normalize_preprocess_issue(self, issue: Dict[str, Any]) -> Dict[str, Any]:
         issue_type = issue.get("issue_type") or issue.get("type")

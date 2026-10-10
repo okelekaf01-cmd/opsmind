@@ -25,6 +25,8 @@ import type {
 import { resolveApiUrl } from '@/lib/api'
 import { getToken } from '@/lib/auth'
 
+export type QueryMode = 'auto' | 'ask' | 'investigate'
+
 const LIVENESS_TIMEOUT_MS = 90_000   // 90s — backend keepalive interval is 10s
 
 export type SSEMessage =
@@ -73,6 +75,7 @@ export function useSSE() {
     opts:         UseSSEOptions,
     signal:       AbortSignal,
     modelPreset:  string = 'fast',
+    mode:         QueryMode = 'auto',
   ): void => {
     // Liveness timer: reset on every frame, fire if silent for 45s
     let livenessTimer: ReturnType<typeof setTimeout> | null = null
@@ -110,7 +113,7 @@ export function useSSE() {
         'Content-Type': 'application/json',
         ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
       },
-      body: JSON.stringify({ session_id: sessionId, query, model_preset: modelPreset }),
+      body: JSON.stringify({ session_id: sessionId, query, model_preset: modelPreset, mode }),
       signal: abortController.signal,
       openWhenHidden: true,
 

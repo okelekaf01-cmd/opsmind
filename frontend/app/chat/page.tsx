@@ -6,13 +6,17 @@ import { flushSync } from 'react-dom'
 import { useAppContext }                  from '@/lib/context'
 import { extractResponseBlocks }          from '@/lib/responseBlocks'
 import { useSSE }                         from '@/lib/useSSE'
-import { attachDataSpaceToSession, createSession, stopChat } from '@/lib/api'
+import { createDataProjectSession, createSession, getSessions, stopChat } from '@/lib/api'
 import type { AgentTraceEntry, ChartItem, DBQueryExport, PreprocessingIssues, TableItem, ToolCall } from '@/types'
 import { ChatPanel }                      from '@/components/chat/ChatPanel'
 import { MessageInput }                   from '@/components/chat/MessageInput'
 import { StatusBar }                      from '@/components/chat/StatusBar'
 import { WorkspaceToolbar }               from '@/components/chat/WorkspaceToolbar'
+import { ProjectContextBar }              from '@/components/chat/ProjectContextBar'
 import type { StreamingState }            from '@/components/chat/StreamingMessage'
+import { DesktopWorkbench }               from '@/components/desktop/DesktopWorkbench'
+import type { QueryMode }                 from '@/lib/useSSE'
+import { getDesktopBridge }               from '@/lib/desktopBridge'
 
 // 禁用预渲染：避免 Next.js 16 把 chat 页缓存为静态 HTML（s-maxage=31536000）
 // 导致部署后请求命中旧预渲染产物，新代码不生效
@@ -101,6 +105,7 @@ const EMPTY_STREAMING: StreamingState = {
 
 type SessionStreamingState = StreamingState & {
   sessionId: string
+  mode: QueryMode
 }
 
 type WorkspacePanel = 'tools' | 'status' | null
@@ -114,8 +119,13 @@ const _globalStream = (() => {
   let _abortController: AbortController | null = null
   let _sessionId: string | null = null
   let _currentQuery = ''
+  let _currentMode: QueryMode = 'auto'
   let _donePayload: DoneP = {}
   const _listeners = new Set<() => void>()
+
+  const notifyDesktopTaskState = () => {
+    getDesktopBridge()?.setTaskRunning(Boolean(_state && !_state.error))
+  }
 
   return {
     get state() { return _state },
@@ -126,6 +136,8 @@ const _globalStream = (() => {
     set sessionId(v) { _sessionId = v },
     get currentQuery() { return _currentQuery },
     set currentQuery(v) { _currentQuery = v },
+    get currentMode() { return _currentMode },
+    set currentMode(v) { _currentMode = v },
     get donePayload() { return _donePayload },
     set donePayload(v) { _donePayload = v },
     subscribe(fn: () => void) {
@@ -134,6 +146,7 @@ const _globalStream = (() => {
     },
     setState(updater: SessionStreamingState | null | ((prev: SessionStreamingState | null) => SessionStreamingState | null)) {
       _state = typeof updater === 'function' ? updater(_state) : updater
+      notifyDesktopTaskState()
       _listeners.forEach(fn => fn())
     },
     reset() {
@@ -141,11 +154,26 @@ const _globalStream = (() => {
       _abortController = null
       _sessionId = null
       _currentQuery = ''
+      _currentMode = 'auto'
       _donePayload = {}
+      notifyDesktopTaskState()
       _listeners.forEach(fn => fn())
     },
   }
 })()
+
+async function cancelDesktopTask(): Promise<void> {
+  const sessionId = _globalStream.sessionId
+  _globalStream.abortController?.abort()
+  _globalStream.abortController = null
+  try {
+    if (sessionId) await stopChat(sessionId)
+  } catch {
+    // The host is closing; locally aborting the stream prevents a late renderer update.
+  } finally {
+    _globalStream.reset()
+  }
+}
 
 // 浏览器标签页关闭时清理
 if (typeof window !== 'undefined') {
@@ -170,36 +198,20 @@ export default function ChatPage() {
   )
   const [activePanel,   setActivePanel]   = useState<WorkspacePanel>(null)
   const [modelPreset,  setModelPreset]  = useState<'fast' | 'deep' | 'pro'>('fast')
-  // F8: attach_space URL 参数自动挂载
   const [attachToast, setAttachToast] = useState<string | null>(null)
-  const attachHandledRef = useRef(false)
+  const creatingDesktopSessionRef = useRef(false)
 
-  // F8: 检测 ?attach_space=xxx，自动创建新会话并挂载
   useEffect(() => {
-    const spaceId = searchParams.get('attach_space')
-    if (!spaceId || attachHandledRef.current) return
-    attachHandledRef.current = true
-
-    async function autoAttach() {
-      try {
-        // 创建新会话
-        const res = await createSession('新对话')
-        dispatch({ type: 'ADD_SESSION', session: { id: res.session_id, name: res.name, created_at: new Date().toISOString(), has_file: false } })
-        dispatch({ type: 'SET_ACTIVE_SESSION', id: res.session_id })
-        // 挂载数据空间
-        await attachDataSpaceToSession(res.session_id, spaceId)
-        window.dispatchEvent(new CustomEvent('dataspace-attached'))
-        setAttachToast(`已绑定数据空间`)
-        setTimeout(() => setAttachToast(null), 3000)
-      } catch {
-        // 静默失败，用户可手动挂载
-      }
-      // 清除 URL 参数，避免刷新重复触发
-      router.replace('/chat')
-    }
-    void autoAttach()
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+    const sessionId = searchParams.get('session')
+    if (!sessionId) return
+    let cancelled = false
+    void getSessions().then(sessions => {
+      if (cancelled) return
+      dispatch({ type: 'SET_SESSIONS', sessions })
+      if (sessions.some(session => session.id === sessionId)) dispatch({ type: 'SET_ACTIVE_SESSION', id: sessionId })
+    }).catch(() => undefined)
+    return () => { cancelled = true }
+  }, [searchParams, dispatch])
 
   // 标识当前正在流式的会话（防止跨会话污染）
   // 使用 store.sessionId 而非 local ref
@@ -215,7 +227,7 @@ export default function ChatPage() {
   }, [])
 
   // ── 发送消息 ─────────────────────────────────────────────────
-  const handleSend = useCallback((query: string) => {
+  const handleSend = useCallback((query: string, mode: QueryMode = 'auto') => {
     const sid = state.activeSessionId
     // 用 ref 而非 state 做判断：commitStreaming 会同步更新 ref，
     // 防止 React 批量更新期间两次调用都通过 streaming===null 的检查
@@ -223,6 +235,7 @@ export default function ChatPage() {
     if (_globalStream.state !== null) return
 
     _globalStream.currentQuery = query
+    _globalStream.currentMode = mode
     _globalStream.sessionId = sid
 
     // 1. 添加用户消息到 context
@@ -238,7 +251,7 @@ export default function ChatPage() {
     })
 
     // 2. 初始化流式状态
-    commitStreaming({ ...EMPTY_STREAMING, sessionId: sid })
+    commitStreaming({ ...EMPTY_STREAMING, sessionId: sid, mode })
     dispatch({ type: 'SET_STREAMING', isStreaming: true })
 
     // 3. 发起 SSE
@@ -376,6 +389,7 @@ export default function ChatPage() {
       },
       ac.signal,
       modelPreset,
+      mode,
     )
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.activeSessionId, modelPreset, dispatch, send])
@@ -475,7 +489,7 @@ export default function ChatPage() {
     dispatch({ type: 'SET_STREAMING', isStreaming: false })
     if (_globalStream.currentQuery) {
       // 等本轮渲染后重发，避免 streaming 状态竞争
-      setTimeout(() => handleSend(_globalStream.currentQuery), 0)
+      setTimeout(() => handleSend(_globalStream.currentQuery, _globalStream.currentMode), 0)
     }
   }, [commitStreaming, handleSend, dispatch])
 
@@ -506,7 +520,60 @@ export default function ChatPage() {
       ? '当前会话处于错误态，请先重试或停止后再发送'
       : undefined
 
-  return (
+  const activeSession = state.sessions.find(session => session.id === state.activeSessionId) ?? null
+  const activeFile = state.activeSessionId ? state.uploadedFiles[state.activeSessionId] ?? null : null
+  const latestSavedTrace = [...(state.activeSessionId ? state.messages[state.activeSessionId] ?? [] : [])]
+    .reverse()
+    .find(message => message.agentTrace && message.agentTrace.length > 0)?.agentTrace ?? []
+  const desktopTrace = visibleStreaming?.agentTrace ?? latestSavedTrace
+
+  useEffect(() => {
+    if (!getDesktopBridge()) return
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey)) return
+      if (event.shiftKey && event.key.toLowerCase() === 'n') {
+        event.preventDefault()
+        if (_globalStream.state !== null || creatingDesktopSessionRef.current) return
+        creatingDesktopSessionRef.current = true
+        const create = activeSession?.project_id
+          ? createDataProjectSession(activeSession.project_id, '新任务')
+          : createSession('新任务')
+        void create
+          .then(res => {
+            dispatch({ type: 'ADD_SESSION', session: { id: res.session_id, name: res.name, created_at: new Date().toISOString(), has_file: false, project_id: res.project_id ?? activeSession?.project_id ?? null } })
+            dispatch({ type: 'SET_ACTIVE_SESSION', id: res.session_id })
+          })
+          .catch(() => {
+            setAttachToast('新建任务失败，请检查服务状态后重试')
+            setTimeout(() => setAttachToast(null), 3000)
+          })
+          .finally(() => { creatingDesktopSessionRef.current = false })
+      }
+      if (!event.shiftKey && event.key.toLowerCase() === 'l') {
+        event.preventDefault()
+        document.querySelector<HTMLTextAreaElement>('[data-opsmind-message-input]')?.focus()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [dispatch, activeSession?.project_id])
+
+  useEffect(() => {
+    const bridge = getDesktopBridge()
+    if (!bridge) return
+
+    const cancelAndClear = async () => {
+      await cancelDesktopTask()
+      dispatch({ type: 'SET_STREAMING', isStreaming: false })
+    }
+    const removePrepareQuit = bridge.onPrepareQuit?.(cancelAndClear)
+    return () => {
+      removePrepareQuit?.()
+    }
+  }, [dispatch])
+
+  const workbench = (
     <div style={{
       flex:          1,
       display:       'flex',
@@ -514,6 +581,7 @@ export default function ChatPage() {
       overflow:      'hidden',
     }}>
       <StatusBar modelPreset={modelPreset} />
+      <ProjectContextBar />
       <WorkspaceToolbar
         activePanel={activePanel}
         onToggle={handleTogglePanel}
@@ -548,5 +616,16 @@ export default function ChatPage() {
         </div>
       )}
     </div>
+  )
+
+  return (
+    <DesktopWorkbench
+      session={activeSession}
+      file={activeFile}
+      traces={desktopTrace}
+      isTaskRunning={Boolean(streaming && !streaming.error)}
+    >
+      {workbench}
+    </DesktopWorkbench>
   )
 }

@@ -18,6 +18,7 @@ eggs/
 lib/
 lib64/
 !frontend/lib/
+!desktop/lib/
 parts/
 sdist/
 var/
@@ -110,3 +111,6 @@ Thumbs.db
 # 前端构建产物
 frontend/.next/
 frontend/node_modules/
+frontend/.next-desktop/
+desktop/node_modules/
+desktop/out/

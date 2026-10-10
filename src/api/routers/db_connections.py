@@ -54,8 +54,7 @@ def _session_or_404(core: OpsMindCore, session_id: str, user_id: str) -> Dict[st
     return session
 
 
-def _build_connection_info(session: Dict[str, Any]) -> DBConnectionInfo:
-    config = session.get("db_config") or {}
+def _build_connection_info_from_config(config: Dict[str, Any]) -> DBConnectionInfo:
     if not isinstance(config, dict) or not config.get("dialect"):
         return DBConnectionInfo(connected=False)
     safe = sanitize_db_config(config)
@@ -71,6 +70,26 @@ def _build_connection_info(session: Dict[str, Any]) -> DBConnectionInfo:
         password_set=bool(safe.get("password_set")),
         table_count=config.get("table_count"),
     )
+
+
+def _build_connection_info(session: Dict[str, Any]) -> DBConnectionInfo:
+    return _build_connection_info_from_config(session.get("db_config") or {})
+
+
+def _effective_config_for_session(
+    core: OpsMindCore,
+    session: Dict[str, Any],
+    user_id: str,
+) -> Dict[str, Any]:
+    """Resolve a linked Data Project before consulting legacy session fields."""
+    if session.get("project_id"):
+        from src.services.data_project import DataProjectService
+
+        source = DataProjectService(core.context_manager.db).resolve_session_context(
+            session["session_id"], user_id,
+        )
+        return dict(source.get("db_config") or {}) if source else {}
+    return dict(session.get("db_config") or {})
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -101,7 +120,10 @@ def persist_db_connection_for_session(
     session = _session_or_404(core, session_id, user_id)
 
     # 旧连接器若存在，主动 invalidate（避免连接池脏读）
-    old_cfg = session.get("db_config") or {}
+    try:
+        old_cfg = _effective_config_for_session(core, session, user_id)
+    except ValueError:
+        old_cfg = session.get("db_config") or {}
     if isinstance(old_cfg, dict) and old_cfg.get("dialect"):
         try:
             invalidate_connector(old_cfg)
@@ -125,10 +147,13 @@ def persist_db_connection_for_session(
     stored = dict(config)
     stored["table_count"] = len(tables)
 
-    update_kwargs: Dict[str, Any] = {
-        "db_config": stored,
-        "session_mode": "db",
-    }
+    # Legacy endpoint compatibility: the persistent source belongs to a
+    # project.  The session only keeps its mode and project reference.
+    from src.services.data_project import DataProjectService
+    DataProjectService(core.context_manager.db).adopt_legacy_database_session(
+        session_id, user_id=user_id, config=stored, table_count=len(tables),
+    )
+    update_kwargs: Dict[str, Any] = {"db_config": None, "session_mode": "db"}
     if extra_metadata is not None:
         merged_meta = dict(session.get("metadata") or {})
         merged_meta.update(extra_metadata)
@@ -140,8 +165,7 @@ def persist_db_connection_for_session(
     if not ok:
         raise HTTPException(status_code=500, detail="保存连接失败")
 
-    refreshed = core.context_manager.db.get_session(session_id, user_id=user_id) or {}
-    return _build_connection_info(refreshed)
+    return _build_connection_info_from_config(stored)
 
 
 def clear_db_connection_for_session(
@@ -163,10 +187,11 @@ def clear_db_connection_for_session(
         except Exception:  # noqa: BLE001
             logger.debug("[clear_db_connection] invalidate failed", exc_info=True)
 
-    update_kwargs: Dict[str, Any] = {
-        "db_config": None,
-        "session_mode": "file",
-    }
+    # Do not delete a shared project's source.  Disconnecting the legacy
+    # session simply removes that session's reference.
+    update_kwargs: Dict[str, Any] = {"db_config": None, "session_mode": "file"}
+    if session.get("project_id"):
+        update_kwargs["project_id"] = None
     if metadata_keys_to_clear:
         meta = dict(session.get("metadata") or {})
         for k in metadata_keys_to_clear:
@@ -242,7 +267,12 @@ def get_connection(
     _=Depends(_require_db_connect),
 ):
     session = _session_or_404(core, session_id, current_user["id"])
-    return _build_connection_info(session)
+    try:
+        return _build_connection_info_from_config(
+            _effective_config_for_session(core, session, current_user["id"]),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -274,7 +304,10 @@ def get_schema(
     _=Depends(_require_db_connect),
 ):
     session = _session_or_404(core, session_id, current_user["id"])
-    config = session.get("db_config") or {}
+    try:
+        config = _effective_config_for_session(core, session, current_user["id"])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not isinstance(config, dict) or not config.get("dialect"):
         raise HTTPException(status_code=400, detail="会话尚未绑定数据库连接")
 
@@ -304,7 +337,11 @@ def set_mode(
 ):
     session = _session_or_404(core, session_id, current_user["id"])
     target = body.mode
-    if target == "db" and not (session.get("db_config") or {}).get("dialect"):
+    try:
+        config = _effective_config_for_session(core, session, current_user["id"])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if target == "db" and not config.get("dialect"):
         raise HTTPException(status_code=400, detail="切换到 db 模式前请先配置数据库连接")
     core.context_manager.db.update_session(
         session_id,
