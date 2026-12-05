@@ -76,6 +76,7 @@ export function useSSE() {
     signal:       AbortSignal,
     modelPreset:  string = 'fast',
     mode:         QueryMode = 'auto',
+    collaboration?: import('@/lib/collaboration-api').CollaborationInput,
   ): void => {
     // Liveness timer: reset on every frame, fire if silent for 45s
     let livenessTimer: ReturnType<typeof setTimeout> | null = null
@@ -101,6 +102,7 @@ export function useSSE() {
     // of the caller's signal
     const abortController = new AbortController()
     let intentionalAbort = false
+    let rejected = false
     signal.addEventListener('abort', () => {
       intentionalAbort = true
       clearLiveness()
@@ -113,12 +115,16 @@ export function useSSE() {
         'Content-Type': 'application/json',
         ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}),
       },
-      body: JSON.stringify({ session_id: sessionId, query, model_preset: modelPreset, mode }),
+      body: JSON.stringify({ session_id: sessionId, query, model_preset: modelPreset, mode, collaboration }),
       signal: abortController.signal,
       openWhenHidden: true,
 
       async onopen(res) {
         if (!res.ok) {
+          rejected = true
+          const body = await res.json().catch(() => ({}))
+          opts.onError(typeof body.detail === 'string' ? body.detail : `HTTP ${res.status}`)
+          opts.onDone()
           throw new Error(`HTTP ${res.status}`)
         }
         resetLiveness()   // start timer once connection is open
@@ -154,6 +160,7 @@ export function useSSE() {
 
       onerror(err) {
         clearLiveness()
+        if (rejected) throw err
 
         // AbortError 三种来源：
         //   1) intentionalAbort=true：用户点 Stop → 直接 return 静默（让上层处理结果）

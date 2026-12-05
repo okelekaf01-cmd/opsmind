@@ -1,5 +1,7 @@
 # OpsMind 下一阶段 PRD：持续看板、可信分析与本地数仓交付
 
+> 本文保留 2026-10 阶段的功能设计和验收约定。v0.7.0 已接续到项目内协作分析，当前里程碑见 [HANDOFF](HANDOFF.md)，最新验证见 [PROJECT_CONTEXT](PROJECT_CONTEXT.md)。文中的 M0～M5 保留为多源与公开评测路线编号。
+
 > 版本：v1.3
 >
 > 日期：2026-10-10
@@ -11,6 +13,7 @@
 > 实施边界：本文不代表数据库迁移、公开 API 变更、依赖调整、生产发布或外部模型费用已获授权。
 >
 > 规划方法：以当前实现为起点，用阶段验收推进，不把历史 Stage 编号当作产品完成度。
+> 2026-10-10 产品边界补充：独立分析工作台内置 Agent，核心能力供外部 Agent 复用；公司特定流程通过配置/扩展表达。固定收入是参考切片，通用指标/方法与统一审核闭环仍为 TARGET；真实公司接入不是通用开发的前置条件。
 
 ## 0. 推荐决策
 
@@ -35,7 +38,7 @@ OpsMind 已经有统一 QueryRuntime、只读 SQL 安全链、DataSpace、知识
 
 - 延续 `PRODUCT_STRATEGY.md` 已确认的 Local-first、Evidence-first 和统一 Runtime 定位。
 - `ANALYTICS_WORKSPACE_DESIGN.md` 同时记录固定收入第一版 CURRENT 与更广泛 TARGET；A0～A3 优先级取代旧的 Builder-first 唯一主线。本次第一版实现不代表后续工程、部署或模型费用全部获批。
-- 参考 `AGENT_CAPABILITY_AND_WAREHOUSE_BUILDER_PRD.md` 的“调查 + 本地构建”两条旅程，但该文件仍标记为 PROPOSED，不能视为已经批准全部优先级调整。
+- 历史“调查 + 本地构建”方案已归档到 `docs/archive/harness-2026-08/AGENT_CAPABILITY_AND_WAREHOUSE_BUILDER_PRD.md`，仅作背景；它不定义当前优先级或授权。
 - `HANDOFF.md` 已同步 2026-10-10 单源第一版；2026-09-26 的 Builder-first 顺序作为 Warehouse 路线保留，评测后置但每个新切片仍需离线行为验证。
 - `MANAGED_WAREHOUSE_BUILDER_DESIGN.md` 是多来源与受管数仓的目标合同；本文负责需求、里程碑和验收。
 - 不重复建设已完成的 Runtime 隔离、Kernel、ToolGateway、基础 checkpoint 和确定性验证器；优先补接线、真实输入和用户流程。
@@ -59,7 +62,7 @@ OpsMind 已经有统一 QueryRuntime、只读 SQL 安全链、DataSpace、知识
 
 | 编号 | CURRENT：本次核对结果 | 对下一阶段的影响 | 证据 |
 |---|---|---|---|
-| B01 | 主应用为 FastAPI + Next.js；QueryRuntime 工厂默认创建 Legacy executor，Harness 需要显式启用 | 保留运行主线，新增能力分阶段开放 | [当前事实](PROJECT_CONTEXT.md)、[Runtime 工厂](src/runtime/factory.py) |
+| B01 | 主应用为 FastAPI + Next.js；工厂装配 Analytics 与严格 Investigation executor，普通请求委托 Legacy；Web 默认 legacy、桌面显式 harness | 复用同一 Runtime，不将分析刷新或显式调查都描述为 Legacy 分类 | [当前事实](PROJECT_CONTEXT.md)、[Runtime 工厂](src/runtime/factory.py) |
 | B02 | Runtime 已有 Principal、Session 隔离、取消、超时和事件契约 | 新入口复用这些边界，不另建调度内核 | [Runtime 设计](QUERY_RUNTIME_DESIGN.md)、[Runtime](src/runtime/query_runtime.py) |
 | B03 | Harness 应用工厂注入 Contextual/Model Planner；未注入模型的构造路径仍使用订单／退款确定性 Planner | 已有结构化模型规划接线；真实模型泛化与分析方法质量仍待评测 | [Runtime 工厂](src/runtime/factory.py)、[Contextual Planner](src/agent_harness/local_planner.py) |
 | B04 | 未注入模型的 fast/deep/pro 调用上限为 0；注入 model_factory 时默认上限为 3/4/4，可由显式 preset 覆盖 | 已有有界模型预算，不能将预算配置当作真实模型能力证明 | [Executor](src/agent_harness/runtime_executor.py) |
@@ -74,7 +77,9 @@ OpsMind 已经有统一 QueryRuntime、只读 SQL 安全链、DataSpace、知识
 | B13 | 前端 package.json 只有 dev/build/start；后端 Windows 脚本使用机器相关解释器路径、监听 0.0.0.0，Sandbox Compose 使用 Linux 固定挂载路径 | Web 流程验证、可移植启动和 Windows Docker 路径是交付工作，不是已解决事实 | [前端脚本](frontend/package.json)、[后端启动](run_api.bat)、[Sandbox Compose](sandbox/docker-compose.yml) |
 | B14 | Worker 默认关闭；MCP 仍有固定服务身份和手写协议边界 | 本轮不以多 Agent 或多租户 MCP 扩张为主线 | [Service](src/agent_harness/service.py)、[当前事实](PROJECT_CONTEXT.md) |
 
-### 1.3 本次实际验证
+### 1.3 历史定向验证与最近基线
+
+下表保留 2026-09-05 的原验证记录。固定收入切片在 2026-10-10 达到 fast/coverage 各 276 项通过、综合覆盖率 34.3%，桌面 Node 测试与桌面前端构建也通过。后续协作工作台的验证证据以 [PROJECT_CONTEXT](PROJECT_CONTEXT.md) 为准。
 
 | 验证 | 2026-09-05 结果 | 能说明什么 |
 |---|---|---|
@@ -83,7 +88,7 @@ OpsMind 已经有统一 QueryRuntime、只读 SQL 安全链、DataSpace、知识
 | `python scripts/test.py golden --runner fake` | 10/10 通过 | 原有合成数据、reference SQL、grader 和报告链可运行 |
 | Golden contract、Investigation executor contract、Investigation integration、Stage 2–5 与 Stage 6–7 定向文件 | 49 passed，14.98 秒 | 当前相关契约与本地链路通过所选自动化验证 |
 
-本次没有执行完整 fast/coverage、真实模型评测、生产探针、浏览器 E2E、安装器构建或干净机器安装。具体复验命令见附录 A。
+原 2026-09-05 定向核对没有运行完整 fast/coverage 或浏览器旅程，不能用该旧句否认后续验证。真实模型、生产、MySQL/PostgreSQL 分析 SQL、安装器与干净机器验收仍未完成。具体复验命令见附录 A。
 
 ### 1.4 需要避免的误判
 
@@ -716,17 +721,18 @@ HTTP 路径、SSE 扩展字段、CLI 参数、数据库变更在对应阶段技�
 
 M0/M1 成果可以独立验收。模型不能可靠完成通用建模时，首版使用受限模板、确定性规则与人工确认；不得用自由文本建议冒充已验证模型。
 
-### 13.2 近期切片顺序
+### 13.2 当前切片与后续候选
 
-| 顺序 | 最小切片 | 交付及验收 |
+| 切片 | 当前状态 | 尚需明确的边界 |
 |---|---|---|
-| 1 | A0 分析工作台合同 | Metric/看板/刷新/调查/方法真值、版本、存储/API、兼容与回滚可评审 |
-| 2 | A1 确认指标与保存看板 | 单源口径确认、查询透明、手动刷新、失败保留旧值与项目隔离 |
-| 3 | A2 从变化进入调查 | 继承指标与窗口、质量/可比性门禁、金额贡献、假设判定与证据 |
-| 4 | A3 方法保存与重跑 | 参数化重跑、历史版本保留、取消与重启恢复 |
-| 5 | M0～M4 Warehouse 路线 | 保留 Sources/Plan/Diff/Approval/Stage/Test/Publish/Recovery，接入同一分析合同 |
+| A0 合同 | 固定收入单源切片合同已落地 | 通用指标/方法、提案与审核合同仍为 TARGET |
+| A1 指标与看板 | 固定收入映射、确认、持久看板与手动刷新已实现 | 自由公式、自动口径提案与任意看板编排未实现 |
+| A2 变化调查 | 收入/退款、金额贡献与确定性判定已实现 | 更多分析方法与因果推断不能据此宣称已支持 |
+| A3 方法重跑 | 固定方法保存、换期间取数与历史保留已实现 | 可扩展方法合同和跨来源重建仍为 TARGET |
+| 通用合同与审核 | 下一轮建议设计的 TARGET 候选 | 用合成模型验证；具体 Schema/API 与实施范围需单独明确 |
+| A4 / M0～M5 | 监控、多源 Warehouse 与真实模型评测路线保留 | 不作为当前能力或已获批工程排期 |
 
-A0/M0 均先冻结具体技术合同；Schema/API 变更按切片单独授权。阶段估算需在合同明确后给出，不把新增看板范围计入旧 36～56 工作日合计。
+不重新执行已交付的固定收入切片，也不把真实公司接入设为通用能力开发前置条件。原工作日估算只适用于对应目标范围，不作为剩余工期承诺。
 
 ### 13.3 首个实施任务卡（固定收入第一版已完成）
 
@@ -746,7 +752,7 @@ A0/M0 均先冻结具体技术合同；Schema/API 变更按切片单独授权。
 
 **验收**：真实临时 SQLite/DuckDB、Runtime/ToolGateway/FastAPI 与合成数据浏览器旅程；异常、版本、授权、证据保存、取消/超时、恢复及兼容边界见当前测试与 `PROJECT_CONTEXT.md`。未验证真实业务库、MySQL/PostgreSQL、真实模型或生产。
 
-**影响与回滚**：新增分析库与 API/UI/Runtime 包装；旧 Schema/SSE 不变。停止新运行，撤回新增入口与 Adapter，保留分析状态及应用 Evidence；备份/恢复须同时保留两个数据库的一致副本。没有依赖升级、生产部署或模型调用。下一步先验收用户选择的真实来源映射/口径，再定义模板、来源或监控扩展。
+**影响与回滚**：新增分析库与 API/UI/Runtime 包装；旧 Schema/SSE 不变。停止新运行，撤回新增入口与 Adapter，保留分析状态及应用 Evidence；备份/恢复须同时保留两个数据库的一致副本。没有依赖升级、生产部署或模型调用。后续候选优先明确通用指标/方法扩展与提案/人工审核边界，以不同合成模型验证；真实来源联调按具体需求推进，不设为通用开发前置条件。
 
 ## 14. 风险、决策点与回滚
 
@@ -771,7 +777,7 @@ A0/M0 均先冻结具体技术合同；Schema/API 变更按切片单独授权。
 
 | 决策 | 当前建议 | 必须定稿时间 |
 |---|---|---|
-| 近期主线 | A0～A3 单源收入看板、调查与重跑；M0～M4 Warehouse 路线保留，真实模型评测 M5 后置 | 已于 2026-10-09 确认 |
+| 当前交付与后续候选 | 固定收入 A1～A3 已交付；通用合同/审核为下一轮设计候选，M0～M4 Warehouse 和真实模型 M5 路线保留 | 2026-10-10 产品边界已明确；候选实施范围需另定 |
 | 真实实验配置 | 合成数据、一个主模型配置、固定预算，随后再扩展 | M5 第一次 external 调用前 |
 | Project/Build 存储 | Sources、Managed Warehouse、Build Run 与回执复用 SQLite/RunStore，明确唯一 writer | M0 Schema/API 设计时 |
 | 模型 Planner 范围 | 三类调查，catalog/read SQL，不开放任意 Python | M3 调查闭环验收前 |

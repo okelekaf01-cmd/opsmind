@@ -13,10 +13,67 @@ from collections.abc import Mapping
 from typing import Any
 
 from src.agent_tasks import AttemptStatus, SideEffectClass, Step, StepExecutionResult
+from src.agent_tasks.models import ArtifactConflict, VerifierDecision
+from src.agent_tasks.verifier import DeterministicVerifier, VerificationOutcome
 from src.runtime import Principal, QueryRequest, QueryRuntime
+from src.services.evidence_pack import EvidencePack
 
 
 _MAX_DEPENDENCY_CONTEXT_CHARS = 8_000
+
+
+class QueryRuntimeTaskVerifier:
+    """Resolve the registered SQL workers' evidence at the application boundary.
+
+    Output-shape acceptance alone cannot prove a query was verified. The task
+    journal remains independent of the application database; unavailable,
+    foreign or unverified packs therefore prevent a success transition.
+    """
+
+    def __init__(self, database: Any) -> None:
+        self._database = database
+        self._structure = DeterministicVerifier()
+
+    def verify(self, *, contract: Mapping[str, Any], steps: tuple[Step, ...], conflicts: tuple[ArtifactConflict, ...] = ()) -> VerificationOutcome:
+        outcome = self._structure.verify(contract=contract, steps=steps, conflicts=conflicts)
+        if outcome.decision is not VerifierDecision.PASS:
+            return outcome
+        checks = {key: list(value) for key, value in outcome.checks.items()}
+        supported_checks = {"version", "require_output", "required_output_keys", "required_evidence_refs", "allowed_output_keys"}
+        for step in steps:
+            if set(step.acceptance_checks) - supported_checks:
+                return VerificationOutcome(VerifierDecision.WAITING_INPUT, outcome.contract_version, checks, "step acceptance contains unsupported checks")
+            if step.acceptance_checks:
+                step_outcome = self._structure.verify(contract=step.acceptance_checks, steps=(step,))
+                checks["structure"].append({"name": "step_acceptance", "step_id": step.step_id, "passed": step_outcome.decision is VerifierDecision.PASS})
+                if step_outcome.decision is not VerifierDecision.PASS:
+                    return VerificationOutcome(step_outcome.decision, outcome.contract_version, checks, step_outcome.reason)
+        resolved: set[str] = set()
+        sql_steps = tuple(step for step in steps if step.worker_role == "sql_worker")
+        if not sql_steps:
+            return VerificationOutcome(VerifierDecision.NEED_MORE_EVIDENCE, outcome.contract_version, checks, "no verified investigation step was produced")
+        for step in sql_steps:
+            output = step.output or {}
+            evidence_id = output.get("evidence_id")
+            owner = step.input.get("principal_id")
+            session_id = step.input.get("session_id")
+            refs = output.get("evidence_refs", ())
+            if not isinstance(refs, (list, tuple)) or not evidence_id or not owner or not session_id:
+                return VerificationOutcome(VerifierDecision.NEED_MORE_EVIDENCE, outcome.contract_version, checks, "investigation evidence is absent")
+            for ref in dict.fromkeys((str(evidence_id), *(str(item) for item in refs))):
+                pack = EvidencePack.get_by_id(ref, user_id=str(owner), database=self._database)
+                valid = bool(pack and pack.get("verified") is True and pack.get("session_id") == session_id)
+                checks["evidence"].append({"name": "resolved_verified_pack", "passed": valid, "step_id": step.step_id, "reference": ref})
+                if not valid:
+                    return VerificationOutcome(VerifierDecision.NEED_MORE_EVIDENCE, outcome.contract_version, checks, "evidence is missing, foreign or unverified")
+                resolved.add(ref)
+        for step in steps:
+            if step.worker_role != "report_worker":
+                continue
+            refs = (step.output or {}).get("evidence_refs", ())
+            if not isinstance(refs, (list, tuple)) or not refs or not set(map(str, refs)) <= resolved:
+                return VerificationOutcome(VerifierDecision.NEED_MORE_EVIDENCE, outcome.contract_version, checks, "report evidence is not backed by verified investigation outputs")
+        return VerificationOutcome(VerifierDecision.PASS, outcome.contract_version, checks)
 
 
 def _query_with_dependency_context(objective: str, raw_outputs: Any) -> str:

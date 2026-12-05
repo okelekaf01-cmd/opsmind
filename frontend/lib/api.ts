@@ -87,7 +87,7 @@ function redirectToLogin(): void {
   window.location.href = '/login'
 }
 
-async function request<T>(
+export async function request<T>(
   path: string,
   init?: RequestOptions,
 ): Promise<T> {

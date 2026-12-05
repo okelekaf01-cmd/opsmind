@@ -221,8 +221,31 @@ def render_chart(
     except (FileNotFoundError, ValueError) as exc:
         return {"error": str(exc)}
 
+    return render_chart_dataframe(df, chart_type=chart_type, title=title, params=params,
+                                  ref_idx=ref_idx, charts_path=charts_path)
+
+
+def chart_figure(df: pd.DataFrame, *, chart_type: str, title: str, params: Dict[str, Any]):
+    """Shared renderer core; caller owns authorization, data and artifact lifecycle."""
+    from src.services.interactive_charts import InteractiveChartGenerator
+    errors = validate_chart_params(chart_type,[str(c) for c in df.columns],params or {},"查询结果")
+    if errors:
+        raise ValueError("; ".join(errors))
+    # Figure creation does not export files; avoid creating the legacy global
+    # chart directory when the caller owns project-scoped artifact storage.
+    generator = InteractiveChartGenerator(export_path=".")
+    create_fn = getattr(generator,f"create_{chart_type}",None)
+    if create_fn is None:
+        raise ValueError(f"不支持的图表类型: {chart_type}")
+    return create_fn(df,title=title,**(params or {}))
+
+
+def render_chart_dataframe(df: pd.DataFrame, *, chart_type: str, title: str,
+                           params: Dict[str, Any], ref_idx: int, charts_path: str):
+    """Compatibility file adapter around the shared figure renderer."""
+    from src.services.interactive_charts import InteractiveChartGenerator
     df_cols = [str(c) for c in df.columns]
-    errors = validate_chart_params(chart_type, df_cols, params or {}, data_file)
+    errors = validate_chart_params(chart_type, df_cols, params or {}, "查询结果")
     if errors:
         return {"error": "; ".join(errors)}
 
@@ -235,7 +258,7 @@ def render_chart(
         return {"error": f"InteractiveChartGenerator 未实现 chart_type '{chart_type}'"}
 
     try:
-        fig = create_fn(df, title=title, **(params or {}))
+        fig = chart_figure(df, chart_type=chart_type, title=title, params=params)
     except Exception as exc:
         # 富化错误：附带合法参数清单
         spec = InteractiveChartGenerator.CHART_RENDER_SPEC.get(chart_type, {})

@@ -1,14 +1,16 @@
-# OpsMind 产品北极星：面向数据仓库的 Local-first Agent
+# OpsMind 产品北极星：Local-first 独立分析工作台与可复用 Agent 能力
 
 **文档类型**：产品战略 + 路线图 + 后续 AI 协作手册  
-**版本**：v1.2
+**版本**：v1.3
 
-**日期**：2026-10-10（独立分析工作台与通用能力边界澄清；既有能力的验证日期见 PROJECT_CONTEXT）
+**日期**：2026-10-26（聊天驱动的人机协作方向确认；既有能力的验证日期见 PROJECT_CONTEXT）
 
 **目标版本**：OpsMind v0.7 → v1.0  
 **状态**：产品方向已确认；本文不授权任何代码实施  
 **目标读者**：项目维护者、产品协作者、后续接手的 AI Agent  
 **仓库入口**：根目录 `PRODUCT_STRATEGY.md`
+
+v0.7.0 本地预览以项目内协作分析为产品入口。当前迭代与验收顺序见 [HANDOFF](HANDOFF.md)。第 9 节保留早期路线的阶段假设，CLI Preview 与当前 v0.7.0 的交付范围分别以该历史路线与 [CHANGELOG](CHANGELOG.md) 为准。
 
 ---
 
@@ -28,27 +30,21 @@
 1. 先阅读代码确认当前事实。
 2. 提出最小改动方案。
 3. 完成影响和安全风险分析。
-4. 获得用户对具体实施范围的显式授权。
+4. 按用户任务与 AGENTS.md 判断已有授权和变更等级；只有越出授权边界时才补充确认。
 5. 实施并验证。
 
-### 0.1 文档优先级
+### 0.1 指令与事实优先级
 
-当文档之间发生冲突时，按以下顺序判断：
+执行优先级与根目录 AGENTS.md 保持一致：用户当前明确要求 → 最近目录及根目录 AGENTS.md → 已验证运行状态、代码和自动化测试 → PROJECT_CONTEXT 的 CURRENT → 活跃产品/技术方案 → README 等说明 → 历史资料。
 
-1. 用户当前明确决策。
-2. 本文的产品定位、产品对象和阶段边界。
-3. 当前阶段已经批准的技术 PRD / ADR。
-4. `README.md`、`PROJECT_STRUCTURE.md` 和实时代码。
-5. 其他历史 PRD、ROADMAP、博客和归档文档。
-
-实时代码用于判断“现在已经实现了什么”，本文用于判断“下一步为什么做、先做什么”。
+代码和测试用于判断已经实现的行为；本文记录产品方向与目标。不得用目标方案覆盖已验证事实，也不能把方案存在视为实施授权。完整文档入口见 [DOCUMENTATION.md](DOCUMENTATION.md)。
 
 ### 0.2 与旧规划的关系
 
-- `docs/prd_cloud_sandbox_phase1.md` 中“产品最终是纯 SaaS、执行统一发生在云端”的假设，不再约束未来产品路线。
+- `docs/archive/legacy-plans/prd_cloud_sandbox_phase1.md` 中“产品最终是纯 SaaS、执行统一发生在云端”的假设，不再约束未来产品路线。
 - 云沙箱仍可作为可选 Provider、远程执行能力和企业部署选项，但不是默认产品形态。
-- `docs/planning/sandbox_refactor_plan.md` 中已经落地的工具拆分和安全思想继续保留；是否完成以实时代码为准。
-- `docs/ROADMAP.md` 存在明显文档漂移，不再作为排期来源。
+- `docs/archive/legacy-plans/sandbox_refactor_plan.md` 中已经落地的工具拆分和安全思想继续保留；是否完成以实时代码为准。
+- `docs/archive/legacy-plans/ROADMAP.md` 存在明显文档漂移，不再作为排期来源。
 - 旧 PRD 中可复用的技术设计可以被新阶段技术 PRD 引用，但不能绕过本文的产品边界。
 
 ---
@@ -77,14 +73,16 @@ OpsMind 是一个面向数据仓库的开源 Agent。
 
 用户工作空间以项目中的指标、持续看板、调查和分析方法组织；正式指标使用经过确认的版本化定义，模型负责提案和探索，程序负责安全执行、计算与验收。
 
+2026-10-26 用户确认交互主线：以项目内对话表达目标，AI 自主发现结构、选择动作、填写专业工作台的大部分字段，人集中审核业务含义、依据与关键决策，并可随时精细修改。初始界面不铺开工具与表单；工作卡片随任务出现，专业编辑器按需展开。聊天和编辑器操作同一份草稿及版本化成果，人工修改必须成为 AI 后续状态。查询、核验、解释与方法复用可以独立结束，看板为可能成果之一。Q1/Q2 资产链与 C1～C3 聊天融合已实现并通过 2026-11-03 的离线旅程；真实模型能力仍待评测。具体合同、验证与边界见 [聊天协作设计](CHAT_COLLABORATION_DESIGN.md)。
+
 ### 1.2 产品形态
 
 OpsMind 采用 **local-first，而不是 local-only**：
 
 - 线上 Demo：负责被发现、快速体验和展示。
 - 本地 Runtime：负责真实数据、凭证、查询、沙箱和产物。
-- 本地 Web：负责配置、过程可视化和报告查看。
-- CLI：负责主要 Agent 工作流、自动化和开发者体验。
+- 桌面/Web 工作台：当前主要产品入口，负责项目、分析、配置、执行过程和报告查看。
+- CLI：保留为自动化和开发者接入目标，不作为当前唯一主要入口。
 - MCP：负责接入 Claude Code、Codex、IDE 和其他 Agent。
 - Self-hosted/VPC：负责团队和企业使用。
 - 完全离线模型：作为后续可选能力，不是 v0.7 的前置条件。
@@ -104,9 +102,11 @@ OpsMind 不以“会聊天、会写 SQL、会出图”为核心差异。这些�
 
 ### 1.4 产品基本单位的变化
 
-当前产品基本单位：
+当前用户可见对象：
 
-`Session + Message + Response`
+`Data Project + Session + Metric/Dashboard revision + Analysis Run + Evidence + Playbook`
+
+后台另有 Task/Step DAG 与 Harness Run，尚未统一为一个 Product Run journal；这些执行模型不能互相冒充。
 
 目标产品基本单位：
 
@@ -132,16 +132,19 @@ Session 仍然存在，但只承担交互线程，不再承担数据项目和执
 
 ## 2. 当前事实基线
 
-后续 Agent 不得凭旧 PRD 猜测当前能力。以下为制定本文时确认的基线。
+后续 Agent 不得凭旧 PRD 猜测当前能力。以下按 2026-10-10 代码静态核对更新；完整证据和运行限制见 PROJECT_CONTEXT。
 
 ### 2.1 已有且应复用
 
 | 能力 | 当前落点 | 产品判断 |
 |---|---|---|
 | FastAPI + Next.js 主应用 | `src/api/main.py`、`frontend/` | 保留，作为 Runtime API 和本地 Web |
-| 主编排入口 | `OpsMindCore.process_query()` | 保留，逐步收敛为统一 Runtime Facade |
+| 查询主入口 | `src/runtime/factory.py`、`src/runtime/query_runtime.py` | QueryRuntime 已统一；process_query 仅保留同步兼容 |
+| Data Project | `src/services/data_project.py` | 已绑定一个主数据源，会话通过项目解析；多源仍为 TARGET |
+| 固定收入工作台 | `src/services/analytics_workspace.py` | 确认、刷新、调查与方法重跑已实现，通用合同仍需扩展 |
+| 桌面宿主 | `desktop/` | Electron 与进程管理已有代码，安装分发未交付 |
 | 自研 ReAct Agent | `src/agent.py` | 保留，不重新引入通用 Agent 框架替换 |
-| 快速路径 + ReAct 路径 | `src/agent.py`、`src/router.py` | 保留，用于 ask / investigate 双模式 |
+| Legacy 与严格调查路径 | `src/agent.py`、`src/agent_harness/runtime_executor.py` | 普通请求与显式调查有不同执行器，分析刷新另走确定性工作台 |
 | DataSpace 物理隔离 | `src/services/dataspace.py` | 保留，不强行改造成所有产品语义 |
 | 语义、关系、质量知识层 | `src/services/knowledge_base/` | 保留，升级为 Project Context 的核心输入 |
 | SQL 安全链 | `src/services/db_engine.py` | 所有 SQL 入口必须复用 |
@@ -162,17 +165,17 @@ Session 仍然存在，但只承担交互线程，不再承担数据项目和执
 | EvidencePack | 更像事后记录，未成为用户可见的 Run 契约 | 与 Task/Run、重跑、分享、评测统一 |
 | ExperienceStore | 已能沉淀经验，但缺少项目级生命周期和治理 | 绑定 Data Project，支持查看、禁用和版本 |
 | MCP | 手写 JSON-RPC，协议与会话/项目绑定不完整 | 使用官方 SDK，支持 stdio 和 Streamable HTTP |
-| 数据库连接 | 仍偏 Session 级 | 迁移为 Data Project 的持久数据源引用 |
+| 数据库连接 | Project Primary Source 已实现，旧 Session 入口保留兼容 | 后续设计多个只读来源与受管数仓，不重复迁移已经落地的单源模型 |
 | 领域知识 | 已有知识层设计，但上下文入口分散 | 统一由 ContextAssembler 组装 |
-| 评测 | 有 25 题自定义报告和 BIRD Harness | 固化公开基线、失败分类和回归门禁 |
+| 评测 | 有 Golden Fake 合同和 BIRD/quick/SQL-only 脚本；历史自定义报告不能代表当前模型质量 | 真实模型 runner 与公开基线仍需单独验证 |
 
-### 2.3 当前公开数据必须诚实解释
+### 2.3 历史评测数据的解释边界
 
-当前 `data/dataspaces/bird/eval_report.md` 中的 84% EX：
+旧方案引用过本机自定义 25 题报告及 84% EX、平均 63.6 秒等数值。这是历史记录，本轮没有复跑该报告，不能作为当前公开成绩：
 
 - 是 Cloudwork 自定义 25 题评测。
 - 不是完整 BIRD-dev 官方成绩。
-- 平均全链路延迟为 63.6 秒。
+- 成绩与延迟仅适用于当时的题集、代码和模型配置。
 - 适合做内部基线，不应包装成行业领先结论。
 
 对外发布前必须同时给出：
@@ -394,7 +397,7 @@ Skill 定义应该描述：
 
 `安装/启动 → 创建 Project → 连接数据 → 扫描 Context → 提问 → 得到有证据答案`
 
-概念命令如下，具体参数由 CLI 技术 PRD 定稿：
+当前预览从 Web 的项目列表创建项目，绑定 SQLite 或 DuckDB 来源，再进入“协作分析”。以下为未来 CLI 入口的概念命令：
 
 ```bash
 opsmind doctor
@@ -484,9 +487,9 @@ Web 不承担另一套独立 Agent 逻辑。
 | Remote Sandbox | 可选云 Provider | 特定部署 | 弹性代码执行 | P2 |
 | Fully Offline | 本地模型 + 本地执行 | 强合规用户 | 全链路不出域 | P3 |
 
-### 6.2 v0.7 打包原则
+### 6.2 本地分发目标
 
-推荐形态：
+本地预览已有 Electron 宿主代码和开发启动方式，安装分发状态见 [PROJECT_CONTEXT](PROJECT_CONTEXT.md)。以下为早期 CLI 方案的分发假设：
 
 - 一个 `opsmind` CLI 作为入口。
 - CLI 管理或连接本地 Runtime。
@@ -501,7 +504,7 @@ Web 不承担另一套独立 Agent 逻辑。
 2. Python Runtime + Docker Sandbox。
 3. 预构建二进制 / 安装器。
 
-v0.7 优先选择最少改动、最容易复现的方案，不提前追求完美安装器。
+后续分发方案以首次启动和核心协作旅程的可复现性为验收依据。
 
 ### 6.3 Local 不等于数据完全不出域
 
@@ -720,11 +723,11 @@ MCP 初版应提供：
 
 ---
 
-## 9. 版本路线图
+## 9. 早期版本路线图（历史规划）
 
 每个阶段开始前必须产生独立技术 PRD，并获得实施授权。
 
-2026-10-09 更新：近期实施优先级以第 15 节及 `ANALYTICS_WORKSPACE_DESIGN.md` 的 A0～A3 为准。以下 Phase 保留为能力和版本范围参考，不能据此恢复旧的 Builder-first 或 CLI-first 唯一主线；M0～M5 在下一阶段 PRD 中保留为 Warehouse/评测里程碑。
+以下 Phase 保留为能力分期参考。当前交付见 [CHANGELOG](CHANGELOG.md)，推进顺序见 [HANDOFF](HANDOFF.md)。M0～M5 在下一阶段 PRD 中保留为 Warehouse 和公开评测路线编号。
 
 ### Phase 0：事实基线与产品契约
 
@@ -980,14 +983,14 @@ MCP 初版应提供：
 
 ### 12.1 强制阅读顺序
 
-每个新任务开始时必须按顺序阅读：
+执行顺序以 AGENTS.md 为唯一规则来源；此处只列当前资料入口：
 
 1. `AGENTS.md`。
-2. 本文。
-3. `README.md` 和 `PROJECT_STRUCTURE.md`。
-4. 当前阶段的技术 PRD / ADR。
+2. `git status --short --branch`，保护用户已有修改。
+3. `PROJECT_CONTEXT.md`，再按任务读取本文或 DOCUMENTATION 中的对应方案。
+4. 与任务直接相关的技术 PRD / ADR，不默认阅读全部历史材料。
 5. 目标模块代码和对应测试。
-6. `git status`，确认用户已有改动。
+6. 必要时核对 README 中的用户命令和 PROJECT_STRUCTURE 中的路径。
 
 禁止只读旧 ROADMAP 或单份 PRD 后直接实施。
 
@@ -1046,7 +1049,7 @@ local-first、evidence-first 的数据仓库 Agent。
 
 ### 12.4 Agent 必须暂停并升级决策的情况
 
-遇到以下任一情况，不得自行决定：
+下列事项需要按 AGENTS.md 核对变更等级与现有授权；用户已明确授权的范围继续推进，不重复索取同一授权：
 
 - 需要数据库写入、DDL、DML 或 ETL。
 - 需要修改认证、权限、密钥或数据出域策略。
@@ -1208,39 +1211,28 @@ local-first、evidence-first 的数据仓库 Agent。
 
 ---
 
-## 15. 下一步执行顺序
+## 15. 当前交付与后续候选
 
-以下顺序落实 2026-10-09 已确认的方向。产品确认不等于持久化 Schema、公共 API、依赖或部署的实施授权；按最小切片给出影响、验证与回滚并遵守 `AGENTS.md`。
+2026-10-10 已交付单 Primary Source 的固定收入 A1～A3：确认口径 → 保存看板 → 手动刷新 → 质量/期间检查 → 金额贡献 → 假设判定 → Evidence → 方法保存与参数化重跑。A0 合同只覆盖这一固定切片，不能标记为任意指标/方法的通用合同已经完成。
 
-### Step 1：A0 持续看板与分析合同
+产品边界已确认：独立工作台、内置 Agent 与外部工具复用同一核心；公司的口径、流程和审核策略通过配置或扩展表达。真实公司接入不是通用开发的前置条件。
 
-产品方案见 `ANALYTICS_WORKSPACE_DESIGN.md`。技术细化明确项目级指标真值、业务确认、看板定义与刷新结果、来源/Context/指标版本、假设判定、Playbook 与既有 Runtime 的关系，并给出存储/API 的兼容和回滚 ADR。
+2026-11-03 已接续到项目内协作分析。通用指标/方法扩展合同和统一审核仍是候选，实施顺序依据 [当前里程碑](HANDOFF.md) 的验收反馈确定。
 
-### Step 2：A1～A3 收入看板到变化调查
+保留的目标包括：
 
-从现有单 Primary Source 起步，顺序交付：
+- M0～M4 多源 Managed Warehouse：只读 Sources，经 Profile、Plan/Diff、Approval、Stage/Test、Publish 和 Recovery 后接入同一分析合同。
+- A4 监控：在刷新、版本和恢复可靠后设计定时检测、基线、异常事件、去重与恢复通知。
+- M5 真实模型评测：冻结评测输入与标签，再验证规划、建模和调查质量；Fake 门禁不能代替模型能力基线。
+- CLI/MCP 标准化和桌面安装分发：复用同一 Runtime，按各自合同推进。
 
-`确认指标 → 保存看板 → 手动刷新 → 质量/期间检查 → 金额贡献分解 → 假设判定 → Evidence → 方法保存与参数化重跑`
-
-优先验证口径歧义、跨月退款、Join 膨胀、部分期间、刷新失败和版本冲突。数学贡献和关联不能直接渲染为因果结论。
-
-### Step 3：M0～M4 多源 Managed Warehouse
-
-保留 `MANAGED_WAREHOUSE_BUILDER_DESIGN.md` 的目标合同及下一阶段 PRD 的 Warehouse 里程碑。只读 MySQL/Excel/CSV 经 Profile、Plan/Diff、Approval、Stage/Test、Publish 后形成受管 DuckDB；Published Warehouse 复用 A1～A3 的指标、看板和调查合同。
-
-多来源需求仍先满足构建门禁，外部来源保持只读；不加入远程写入、CDC、SCD、联邦查询和无人值守发布。
-
-### Step 4：A4 监控与入口扩展
-
-在刷新、版本和恢复可靠后，设计定时检测、基线、异常事件、告警去重和恢复。CLI/MCP 继续复用统一 Runtime，协议标准化和本地安装按各自技术方案推进，不阻塞首个用户闭环。
-
-### Step 5：M5 能力评测与发布
-
-每个切片立即补合同与离线反例测试；真实模型评测仍作为 M5 独立阶段。先冻结 Eval，再优化 Prompt/Context；未经真实能力和用户流程验证不宣称完整监控、归因或自动建仓。生产发布仍单独授权。
+每个行为切片立即补离线反例与合同测试；具体优先级、Schema/API、依赖、部署和生产发布仍遵循 AGENTS.md 与用户明确授权。
 
 ---
 
 ## 16. 决策记录
+
+本表按时间保留历史决策；后续决策替代早期入口或优先级假设，不能将所有旧决策累加为当前排期。
 
 | 日期 | 决策 | 原因 |
 |---|---|---|
@@ -1258,6 +1250,8 @@ local-first、evidence-first 的数据仓库 Agent。
 | 2026-09-26 | 首个构建切片使用只读 MySQL/Excel/CSV 到本地 DuckDB | 限制写入边界，复用现有 Warehouse Graph，并保留可测试、可发布、可回滚的闭环 |
 | 2026-10-09 | 持续看板成为分析入口，指标口径与分析方法形成明确合同 | 用户需要从变化进入证据调查，而非每次对话重新猜测定义和分析步骤 |
 | 2026-10-09 | 近期先完成单源收入看板、调查与重跑；保留多源数仓路线 | 用已有来源验证最小用户闭环，再让 Published Warehouse 接入同一指标/看板/调查合同 |
+| 2026-10-10 | 独立分析工作台内置 Agent，并向外部 Agent 复用核心工具；公司特定流程通过配置/扩展表达 | 固定收入是参考切片，真实公司接入不作为通用能力开发前置条件 |
+| 2026-11-03 | 项目默认协作分析，专业编辑器按需展开 | 人工和 AI 在同一份草稿上工作，成果可在项目内重开 |
 
 ---
 

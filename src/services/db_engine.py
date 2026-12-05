@@ -325,6 +325,7 @@ class QueryResult:
     dataframe: Optional[pd.DataFrame] = None
     error: Optional[str] = None
     validation: Optional[SQLValidationResult] = None
+    executed_sql: Optional[str] = None
 
 
 class DBConnector:
@@ -340,6 +341,7 @@ class DBConnector:
         query_timeout: int = 30,
         default_limit: int = 1000,
         max_limit: int = 10000,
+        strict_readonly: bool = False,
     ) -> None:
         self.config = dict(config or {})
         self.dialect = str(self.config.get("dialect") or "").lower().strip()
@@ -347,6 +349,7 @@ class DBConnector:
         self.query_timeout = query_timeout
         self.default_limit = default_limit
         self.max_limit = max_limit
+        self.strict_readonly = strict_readonly
         self._engine: Optional[Engine] = None
         self._lock = threading.Lock()
         self._pool_size = pool_size
@@ -361,6 +364,12 @@ class DBConnector:
                 return self._engine
             dsn = _build_dsn(self.config)
             connect_args: Dict[str, Any] = {}
+            # DBConnector is a read-only source boundary in both Legacy and
+            # workspace paths. DuckDB requires identical per-file connection
+            # options when callers access the same source concurrently.
+            if self.dialect == "duckdb":
+                connect_args["read_only"] = True
+                connect_args["config"] = {"enable_external_access":False}
             if self.dialect == "mysql":
                 connect_args["connect_timeout"] = self.connect_timeout
                 connect_args["read_timeout"] = self.query_timeout
@@ -480,6 +489,65 @@ class DBConnector:
         )
 
     # ── Schema 自省 ──────────────────────────────────────────────────────────
+    def execute_snapshot(
+        self, sql: str, *, parameters: Optional[Dict[str, Any]] = None,
+        limit: int = 1000, cancellation_token: Optional[threading.Event] = None,
+    ) -> QueryResult:
+        """Read a bounded result without rewriting SQL; EOF proves completeness.
+
+        This opt-in path keeps the existing validator and uses a read-only local
+        connection with actual interruption. Other dialects require separate
+        resource-policy acceptance before enabling this mode.
+        """
+        validation = self.validator.validate(sql)
+        if not validation.is_valid:
+            return QueryResult(False, error="; ".join(validation.issues), validation=validation)
+        if self.dialect not in {"sqlite", "duckdb"} or not self.strict_readonly:
+            return QueryResult(False, error="该来源尚未启用经过验证的只读快照策略", validation=validation)
+        cap = min(max(1, int(limit)), self.max_limit)
+        started = time.monotonic()
+        timer = None
+        try:
+            statement = text(validation.normalized_sql)
+            values = dict(parameters or {})
+            if set(statement.compile().params) != set(values):
+                raise ValueError("查询参数与 SQL 绑定不一致")
+            with self._get_engine().connect() as conn:
+                raw = conn.connection.driver_connection
+                deadline = started + self.query_timeout
+                if self.dialect == "sqlite":
+                    conn.exec_driver_sql("PRAGMA query_only=ON")
+                    raw.set_progress_handler(lambda: int(time.monotonic() >= deadline or
+                        bool(cancellation_token and cancellation_token.is_set())), 1000)
+                else:
+                    # DuckDB read_only is enforced when opening the connection.
+                    timer = threading.Timer(self.query_timeout, raw.interrupt)
+                    timer.daemon = True
+                    timer.start()
+                try:
+                    if cancellation_token and cancellation_token.is_set():
+                        raise ValueError("查询已取消")
+                    cursor = conn.execution_options(stream_results=True).execute(statement, values)
+                    columns = list(cursor.keys())
+                    if len(columns) != len(set(columns)):
+                        raise ValueError("查询返回重复列名，请为字段添加唯一别名")
+                    rows_raw = cursor.fetchmany(cap + 1)
+                    cursor.close()
+                finally:
+                    if timer is not None:
+                        timer.cancel()
+                        timer.join()
+                    if self.dialect == "sqlite":
+                        raw.set_progress_handler(None, 0)
+            rows = [dict(zip(columns, row)) for row in rows_raw[:cap]]
+            return QueryResult(True, rows=rows, columns=columns, row_count=len(rows),
+                truncated=len(rows_raw) > cap, elapsed_ms=int((time.monotonic()-started)*1000),
+                dataframe=pd.DataFrame(rows, columns=columns), validation=validation,
+                executed_sql=validation.normalized_sql)
+        except Exception as exc:
+            return QueryResult(False, error=self._extract_dbapi_error(exc), validation=validation,
+                               executed_sql=validation.normalized_sql)
+
     def list_tables(self, schema: Optional[str] = None) -> List[str]:
         engine = self._get_engine()
         try:

@@ -2,10 +2,10 @@
 
 > 文档类型：架构演进方案  
 > 版本：v1.1  
-> 日期：2026-08-18  
-> 状态：IMPLEMENTED PREVIEW；Stage 0-7 本地代码与自动化验收已完成，默认生产路径仍为 Legacy  
+> 原始阶段记录：2026-08-18；last_verified：2026-10-10（当前边界静态核对）
+> 状态：IMPLEMENTED PREVIEW；Stage 0-7 是历史本地阶段验收，不等于完整产品交付。Web 默认 legacy，桌面启动显式 harness；分析工作台走独立 AnalyticsQueryExecutor。统一审核、通用方法、多源 Builder 产品与真实模型基线仍有缺口。
 > 目标版本：v0.7 Agent Capability Preview -> v0.9 Warehouse Builder  
-> 依赖文档：`AGENT_CAPABILITY_AND_WAREHOUSE_BUILDER_PRD.md`、`QUERY_RUNTIME_DESIGN.md`、`TESTING_STRATEGY.md`、`PROJECT_CONTEXT.md`
+> 依赖文档：`docs/archive/harness-2026-08/AGENT_CAPABILITY_AND_WAREHOUSE_BUILDER_PRD.md`、`QUERY_RUNTIME_DESIGN.md`、`TESTING_STRATEGY.md`、`PROJECT_CONTEXT.md`
 
 ---
 
@@ -1363,7 +1363,7 @@ Checkpoint 和幂等应从开始设计；第一版先支持本地进程重启后
 如果这五项确认，下一份实施设计应是：
 
 ```text
-AGENT_HARNESS_PROTOCOL_DESIGN.md
+docs/archive/harness-2026-08/AGENT_HARNESS_PROTOCOL_DESIGN.md
 ```
 
 它只详细定义 Stage 1 的 Python 接口、状态转换、事件 Schema、测试契约和 Legacy Adapter，不提前实现 Warehouse Builder 全量代码。

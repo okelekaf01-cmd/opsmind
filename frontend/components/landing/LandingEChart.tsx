@@ -32,53 +32,28 @@ export default function LandingEChart({
   className = '',
 }: LandingEChartProps) {
   const containerRef = useRef<HTMLDivElement>(null)
-  // store chart instance ref so resize observer can access it
-  const chartRef = useRef<unknown>(null)
-
   useEffect(() => {
     if (!active || !containerRef.current) return
 
     let cancelled = false
+    let chart: import('echarts').EChartsType | undefined
+    let observer: ResizeObserver | undefined
 
     import('echarts').then(echarts => {
       if (cancelled || !containerRef.current) return
 
-      const chart = echarts.init(containerRef.current, undefined, { renderer: 'canvas' })
-      chartRef.current = chart
-      chart.setOption({ ...BASE, ...option })
-
-      const ro = new ResizeObserver(() => {
-        chart.resize()
-      })
-      ro.observe(containerRef.current)
-
-      // cleanup stored so we can call dispose
-      ;(containerRef.current as HTMLDivElement & { _chart: unknown })._chart = chart
-      ;(containerRef.current as HTMLDivElement & { _ro: ResizeObserver })._ro = ro
+      chart = echarts.init(containerRef.current, undefined, { renderer: 'canvas' })
+      chart.setOption({ ...BASE, ...option, animation: !window.matchMedia('(prefers-reduced-motion: reduce)').matches })
+      observer = new ResizeObserver(() => chart?.resize())
+      observer.observe(containerRef.current)
     })
 
     return () => {
       cancelled = true
-      const el = containerRef.current as (HTMLDivElement & { _chart: unknown; _ro: ResizeObserver }) | null
-      if (el) {
-        el._ro?.disconnect()
-        ;(el._chart as { dispose?: () => void } | null)?.dispose?.()
-      }
-      chartRef.current = null
+      observer?.disconnect()
+      chart?.dispose()
     }
-  // option は参照で変わるので stringify で比較
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active])
-
-  // option 更新時だけ setOption
-  useEffect(() => {
-    const el = containerRef.current as (HTMLDivElement & { _chart: unknown }) | null
-    const chart = el?._chart as { setOption?: (o: unknown) => void } | null
-    if (chart?.setOption) {
-      chart.setOption({ ...BASE, ...option })
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [JSON.stringify(option)])
+  }, [active, option])
 
   return (
     <div

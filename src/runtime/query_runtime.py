@@ -7,7 +7,7 @@ import logging
 import threading
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from enum import Enum
 from types import MappingProxyType
@@ -24,6 +24,25 @@ class Principal:
 
 
 @dataclass(frozen=True, slots=True)
+class WorkspaceOperation:
+    kind: Literal["query", "proposal", "chart", "dashboard"]
+    operation_id: str
+
+    def __post_init__(self) -> None:
+        if self.kind not in {"query", "proposal", "chart", "dashboard"} or not self.operation_id:
+            raise ValueError("invalid workspace operation")
+
+
+@dataclass(frozen=True, slots=True)
+class PublicationReceipt:
+    """Opt-in durable publication outcome; never upgrades an execution outcome."""
+
+    published: bool
+    references: Mapping[str, Any] | None = None
+    error: str = "工作成果保存失败，已保留原结果"
+
+
+@dataclass(frozen=True, slots=True)
 class QueryRequest:
     session_id: str
     query: str
@@ -31,6 +50,14 @@ class QueryRequest:
     model_preset: Literal["fast", "deep", "pro"] = "fast"
     mode: Literal["auto", "ask", "investigate"] = "auto"
     analysis: Mapping[str, Any] | None = None
+    workspace: WorkspaceOperation | None = None
+    collaboration: Mapping[str, Any] | None = None
+
+    def __post_init__(self) -> None:
+        if self.collaboration is not None and (self.workspace is not None or self.analysis is not None):
+            raise ValueError("collaboration, workspace and analysis are mutually exclusive")
+        if self.workspace is not None and (not isinstance(self.workspace, WorkspaceOperation) or self.analysis is not None):
+            raise ValueError("workspace and analysis operations are mutually exclusive")
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,7 +152,7 @@ class QueryFinalizer(Protocol):
         context: RunContext,
         result: QueryResult,
         emit: Callable[[str, Mapping[str, Any]], None],
-    ) -> None: ...
+    ) -> PublicationReceipt | None: ...
 
 
 class QueryRun:
@@ -246,6 +273,8 @@ class QueryRuntime:
 
     async def start(self, request: QueryRequest) -> QueryRun:
         snapshot = self._authorize(request.principal, request.session_id)
+        if request.collaboration is not None and callable(getattr(self._executor,"preflight",None)):
+            await asyncio.to_thread(self._executor.preflight,request,snapshot)
         async with self._registry_lock:
             if request.session_id in self._active_runs:
                 raise QueryConflictError("当前会话仍在处理中，请稍后再试")
@@ -315,10 +344,11 @@ class QueryRuntime:
                 emit,
             )
         )
-        if self._timeout_seconds is not None:
+        timeout_seconds = min(self._timeout_seconds or 90,90) if (request.workspace is not None or request.collaboration is not None) else self._timeout_seconds
+        if timeout_seconds is not None:
             done, _ = await asyncio.wait(
                 {worker},
-                timeout=max(0.0, self._timeout_seconds),
+                timeout=max(0.0, timeout_seconds),
             )
             if not done:
                 result = await self._claim_timeout_result(run)
@@ -344,7 +374,7 @@ class QueryRuntime:
                 run,
                 {"status": "error", "error": str(exc)},
             )
-        await self._finalize(request, context, result, lifecycle_emit)
+        result = await self._finalize(request, context, result, lifecycle_emit)
         await self._release(request.session_id, run)
         run._finish(result)
 
@@ -414,12 +444,15 @@ class QueryRuntime:
         context: RunContext,
         result: QueryResult,
         emit: Callable[[str, Mapping[str, Any]], None],
-    ) -> None:
-        """Run optional sidecar finalization without changing Runtime's result."""
+    ) -> QueryResult:
+        """Preserve legacy hooks, but require publication for workspace success."""
+        receipt = None
         if not isinstance(self._executor, QueryFinalizer):
-            return
+            if (request.workspace is not None or request.collaboration is not None) and result.outcome in {QueryOutcome.SUCCEEDED, QueryOutcome.WAITING_INPUT}:
+                return self._publication_failed(result, receipt.error if isinstance(receipt,PublicationReceipt) else None)
+            return result
         try:
-            await asyncio.to_thread(
+            receipt = await asyncio.to_thread(
                 self._executor.finalize,
                 request,
                 context,
@@ -432,6 +465,17 @@ class QueryRuntime:
             # Finalizer callbacks are scheduled from its worker thread. Yield once so
             # they are published before the outer terminal event.
             await asyncio.sleep(0)
+        if (request.workspace is not None or request.collaboration is not None) and result.outcome in {QueryOutcome.SUCCEEDED, QueryOutcome.WAITING_INPUT}:
+            if not isinstance(receipt, PublicationReceipt) or not receipt.published:
+                return self._publication_failed(result, receipt.error if isinstance(receipt,PublicationReceipt) else None)
+            return replace(result, legacy_payload={**result.legacy_payload, "workspace": dict(receipt.references or {})})
+        return result
+
+    @staticmethod
+    def _publication_failed(result: QueryResult, message: str | None = None) -> QueryResult:
+        message = message or "工作成果保存失败，已保留原结果"
+        return replace(result, outcome=QueryOutcome.FAILED, response="", artifacts=(), response_blocks=(),
+                       error={"message": message}, legacy_payload={"status": "error", "error": message})
 
     async def _release(self, session_id: str, run: QueryRun) -> None:
         async with self._registry_lock:

@@ -312,4 +312,7 @@ async def test_factory_defaults_to_legacy_supports_harness_opt_in_and_rejects_in
 
     # Only resource cleanup follows the composition; behavior assertions above
     # deliberately do not depend on the outer adapter's concrete type.
-    harness_runtime._executor.delegate._run_store.close()
+    executor = harness_runtime._executor
+    while hasattr(executor, 'delegate'):
+        executor = executor.delegate
+    executor._run_store.close()

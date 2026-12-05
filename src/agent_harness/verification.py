@@ -18,6 +18,7 @@ from types import MappingProxyType
 from typing import Any, Protocol, runtime_checkable
 
 from .protocol import Claim, RunFailure, RunPhase, StatePatch
+from .claim_graph import ClaimGraph, ClaimKind, ClaimNode, ClaimState, EvidenceBinding
 
 
 class VerificationDecision(str, Enum):
@@ -720,11 +721,21 @@ class VerificationReport:
             VerificationDecision.PASS,
             VerificationDecision.PASS_WITH_LIMITATIONS,
         }:
-            verified = tuple(
-                Claim(claim_id, by_id[claim_id].statement)
+            # Existing inputs contain result-backed leaf claims. Keep the
+            # wire protocol unchanged while routing their publication through
+            # the same internal contract used for dependent conclusions.
+            graph = ClaimGraph(tuple(
+                ClaimNode(
+                    claim_id=claim_id,
+                    statement=by_id[claim_id].statement,
+                    kind=ClaimKind.FACT,
+                    evidence=tuple(EvidenceBinding(ref.evidence_id, ref.fingerprint) for ref in by_id[claim_id].evidence),
+                    state=ClaimState.VERIFIED,
+                )
                 for claim_id in self.verified_claim_ids
                 if claim_id in by_id
-            )
+            ))
+            verified = tuple(Claim(node.claim_id, node.statement) for node in graph.project_report().verified)
         failures = tuple(
             RunFailure(
                 code=f"verification.{finding.code}",

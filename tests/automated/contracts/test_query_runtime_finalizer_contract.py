@@ -18,6 +18,7 @@ from src.runtime import (
     QueryRuntime,
     SessionSnapshot,
 )
+from src.runtime.query_runtime import PublicationReceipt, WorkspaceOperation
 
 
 def _authorize(principal: Principal, session_id: str) -> SessionSnapshot:
@@ -143,6 +144,32 @@ class PreparingExecutor(RecordingFinalizerExecutor):
     def prepare(self, request, context, emit) -> None:
         self.prepared_run_ids.append(context.run_id)
         emit("agent_trace", {"message": "prepared"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("publication", ["success", "failure", "missing", "exception"])
+async def test_workspace_terminal_requires_durable_publication(publication):
+    class PublishingExecutor(RecordingFinalizerExecutor):
+        def finalize(self, request, context, result, emit):
+            if publication == "exception":
+                raise OSError("private filesystem detail")
+            if publication == "missing":
+                return None
+            return PublicationReceipt(publication == "success", {"result_id": "saved-result"})
+    executor = PublishingExecutor({"status":"success", "response":"computed"})
+    runtime = QueryRuntime(authorize=_authorize,executor=executor)
+    request = QueryRequest(session_id="publication",query="read",principal=Principal("user-1"),
+                           workspace=WorkspaceOperation("query","operation-1"))
+    run = await runtime.start(request)
+    result = await run.result()
+    events = [event async for event in run.events()]
+    if publication == "success":
+        assert result.outcome is QueryOutcome.SUCCEEDED
+        assert result.legacy_payload["workspace"]["result_id"] == "saved-result"
+    else:
+        assert result.outcome is QueryOutcome.FAILED
+        assert "private" not in str(result.error)
+    assert len([e for e in events if e.kind in {"run.completed","run.failed"}]) == 1
 
 
 @pytest.mark.asyncio

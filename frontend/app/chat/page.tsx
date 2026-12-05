@@ -17,6 +17,7 @@ import type { StreamingState }            from '@/components/chat/StreamingMessa
 import { DesktopWorkbench }               from '@/components/desktop/DesktopWorkbench'
 import type { QueryMode }                 from '@/lib/useSSE'
 import { getDesktopBridge }               from '@/lib/desktopBridge'
+import { collaborationApi } from '@/lib/collaboration-api'
 
 // 禁用预渲染：避免 Next.js 16 把 chat 页缓存为静态 HTML（s-maxage=31536000）
 // 导致部署后请求命中旧预渲染产物，新代码不生效
@@ -200,6 +201,16 @@ export default function ChatPage() {
   const [modelPreset,  setModelPreset]  = useState<'fast' | 'deep' | 'pro'>('fast')
   const [attachToast, setAttachToast] = useState<string | null>(null)
   const creatingDesktopSessionRef = useRef(false)
+
+  useEffect(() => {
+    const active = state.sessions.find(session => session.id === state.activeSessionId)
+    if (!active?.project_id || searchParams.get('mode') === 'investigate') return
+    let alive = true
+    void collaborationApi(active.project_id, active.id).state().then(value => {
+      if (alive && value.turns.length) router.replace(`/database/${encodeURIComponent(active.project_id!)}?conversation=${encodeURIComponent(active.id)}`)
+    }).catch(() => undefined)
+    return () => { alive = false }
+  }, [state.activeSessionId, state.sessions, router, searchParams])
 
   useEffect(() => {
     const sessionId = searchParams.get('session')

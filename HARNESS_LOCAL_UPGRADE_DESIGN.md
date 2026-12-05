@@ -1,6 +1,8 @@
 # Harness 本地架构升级实施边界
 
-日期：2026-09-09。状态：本轮完成内部核心升级；公开 API 与 Warehouse 持久化扩展仍待项目 Level 2 单独授权，未实施。
+原始升级日期：2026-09-09；last_verified：2026-10-10（静态核对）。状态：内部 Model/Context/Graph 升级已有实现和离线验证，真实模型基线未完成。
+
+ChatRequest 的 auto/ask/investigate 已公开并接入工作台；本文“高影响扩展”中的 Chat mode 项是历史提案，不能再标记未实施。Warehouse 公开 Builder API 与计划/审批重启恢复仍为 TARGET，独立 Task/Approval 存储不等于该能力已经接通。
 
 ## 本轮目标
 
@@ -12,9 +14,9 @@
 4. Runtime 集成：复用现有 QueryRuntime 和 SQL ToolGateway，通过既有 Harness opt-in 路径提供本地能力；默认 Legacy 保留。
 5. Warehouse 本轮：现有 CSV 导入报告到本地 SourceProfile 的桥接、目录与行数核对、源文件稳定性检查。后续目标：计划、审批、幂等回执持久化与重启对账；未知副作用状态拒绝自动重发。
 
-## 高影响扩展的具体范围
+## 原高影响扩展范围与当前状态
 
-- 为现有 Web ChatRequest 增加可选 `mode=auto|ask|investigate`，默认 auto，旧 SSE 名称不变；仅透传已存在的 Runtime mode，不改变鉴权。
+- CURRENT：公开 Web ChatRequest 已有可选 `mode=auto|ask|investigate`（默认 auto），工作台已接入；旧 SSE 名称和鉴权不变，不再作为待实施项。
 - Warehouse 使用可选本地 journal 持久保存批准计划和操作状态。优先复用现有 SQLiteRunStore；若需要新增表或存储格式，使用独立版本化存储，不迁移现有会话库、DataSpace 或生产数据。具体存储方案经代码核对后写入本文。
 - 内部新增节点用量记录和可恢复状态接线，沿用既有 State/Event 字段；不批量转换旧 Run。
 

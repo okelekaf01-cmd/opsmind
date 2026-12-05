@@ -394,12 +394,16 @@ class TableItem(BaseModel):
     ref: Optional[str] = None
 
 
+from src.services.collaboration_contracts import CollaborationInput
+
+
 class ChatRequest(BaseModel):
     session_id: str
     query: str
     deep_thinking: bool = False  # Deprecated: 使用 model_preset 替代
     model_preset: Optional[str] = None  # "fast" | "deep" | "pro"
     mode: Literal["auto", "ask", "investigate"] = "auto"
+    collaboration: CollaborationInput | None = None
 
 
 # ── 文件清除 ────────────────────────────────────────────────────────────────

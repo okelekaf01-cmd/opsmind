@@ -2,6 +2,7 @@
 
 import type { CSSProperties } from 'react'
 import { MarkdownContent } from '@/components/chat/MarkdownContent'
+import { WorkspaceCard } from '@/components/chat/WorkspaceCard'
 import { ChartViewer } from '@/components/visualization/ChartViewer'
 import { TableViewer } from '@/components/visualization/TableViewer'
 import {
@@ -87,6 +88,7 @@ export function AssistantResponseBlocks({
   return (
     <div style={stackStyle}>
       {blocks.map((block, index) => {
+        if (block.type === 'workspace_ref') return <WorkspaceCard key={`${block.id}-${block.revision}-${index}`} block={block} />
         const key = block.id ?? `${block.type}-${index}`
 
         if (block.type === 'paragraph') {

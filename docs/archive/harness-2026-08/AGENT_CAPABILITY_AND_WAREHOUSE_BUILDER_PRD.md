@@ -1,5 +1,7 @@
 # OpsMind Agent 能力与本地数仓构建 PRD
 
+> LEGACY · 归档于 2026-10-10。以下保留原阶段设计和当时状态；不作为当前实施任务或能力证明。现行说明见 [文档导航](../../../DOCUMENTATION.md)、[项目事实](../../../PROJECT_CONTEXT.md) 和 [Harness 架构](../../../AGENT_HARNESS_ARCHITECTURE_EVOLUTION.md)。
+
 > 文档类型：产品需求文档（PRD）  
 > 版本：v1.0  
 > 日期：2026-08-13  

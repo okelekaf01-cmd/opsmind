@@ -3,7 +3,8 @@
 > 文档类型：Stage 0 实施协议  
 > 版本：v0.1  
 > 日期：2026-08-18  
-> 状态：APPROVED FOR IMPLEMENTATION  
+> 状态：CURRENT FAKE BASELINE / REAL-MODEL UNKNOWN
+> last_verified：2026-10-10（脚本、用例与报告路径静态核对）；10 项 Golden Fake 已实现，真实 Legacy/Harness 模型基线未完成。以下保留原评测合同，不再作为待搭建的平台任务。
 > 上位设计：`AGENT_HARNESS_ARCHITECTURE_EVOLUTION.md`  
 > 范围：固定“订单 + 退款 -> 净收入”能力基线；不修改生产 Runtime 或公开协议
 

@@ -1,11 +1,17 @@
 # OpsMind Data Project 设计
 
-状态：`CURRENT CODE / UNVERIFIED`
+状态：`CURRENT SINGLE-SOURCE / LOCAL VALIDATION WITH LIMITS`
 
-日期：2026-09-26
+last_verified：2026-10-10（代码静态核对；同日上一轮合成数据项目/会话与分析旅程验证）
+
+原始决策：2026-09-17；多源目标确认：2026-09-26
 适用范围：本地桌面端、Web、Query Runtime、Agent Task
 
-> 本文记录当前“单主数据源”实现。2026-09-26 已确认的下一阶段目标是“多个只读来源 + 一个受管数仓”，详见 `MANAGED_WAREHOUSE_BUILDER_DESIGN.md`。目标模型尚未实现，不能把本文中的当前接口理解为最终结构。
+> 本文记录当前“单主数据源”实现。2026-09-26 已确认的多源目标是“多个只读来源 + 一个受管数仓”，详见 `MANAGED_WAREHOUSE_BUILDER_DESIGN.md`。当前迭代见 [HANDOFF](HANDOFF.md)。
+
+> 当前每项目一个 Primary Source；固定收入分析、项目绑定与会话解析已有本地验证，不能据此标记所有连接器、删除冲突和产品旅程已验收。下面记录当前代码合同与历史实施要求；多源数仓仍为 TARGET。完整状态见 [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md)。
+
+> 2026-10-24 已实现演进：[分析师与 AI 协作工作台](ANALYST_WORKSPACE_DESIGN.md) Q1/Q2 将查询、结果、图表和通用看板作为项目资产，允许分析师编辑只读 SQL 和展示配置。新增 workspace API、SQLite v2 与受管快照，不改变一个 Primary Source 的项目模型。下文“不增加 SQL 编辑器”仅描述原单源切片；当前事实以协作方案第 12 节为准。
 
 ## 1. 决策
 
@@ -271,7 +277,7 @@ DataSpace 详情页的完成按钮改为“绑定到数据项目”。
 - 越权访问统一返回 `404`，避免暴露资源存在性。
 - API 响应不返回密码、加密文本、物理 DataSpace 路径或密钥。
 - SQL 入口继续复用 `DBConnector`、SQL Validator、Request Guard 和只读 Tool Gateway。
-- UI 不增加 SQL 编辑器、写库按钮或数据库管理能力。
+- CURRENT 协作工作台已增加人工只读 SQL 编辑，复用统一 Runtime 与 SQL 安全边界；未开放写库按钮或数据库管理能力。新快照路径已验证 SQLite/DuckDB，外部 MySQL/PostgreSQL 尚未启用。具体合同见 `ANALYST_WORKSPACE_DESIGN.md`。
 - DataSpace 删除、项目换源、项目归档均不得隐式删除物理数据。
 
 ## 11. 实施阶段
@@ -294,7 +300,7 @@ DataSpace 详情页的完成按钮改为“绑定到数据项目”。
 - 已写入当前项目感知的新建对话、项目行快捷新建、项目菜单与项目内会话操作。
 - 已移除工具面板中的主连接入口。
 
-2026-09-17 桌面生产构建成功，TypeScript 检查和 Next.js 路由生成通过；本地 API 与 `/database?create=1` HTTP 探针返回成功。真实数据库创建/绑定和浏览器交互仍待用户手测。
+历史验证（2026-09-17）：桌面生产构建、TypeScript、路由生成及本地 API/页面探针通过。2026-10-10 合成数据项目/会话与固定收入浏览器旅程已验证；真实外部库创建/绑定及完整 Project-first 交互仍未全面验收。不能把历史待测句理解为当前完全没有浏览器验证。
 
 ### Phase 3：迁移与收口
 

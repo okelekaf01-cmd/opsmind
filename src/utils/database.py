@@ -1098,6 +1098,25 @@ class ChatDatabase:
             conn.commit()
         return message_id
 
+    def deliver_collaboration(self, session_id, user_id, turn_id, question, response, blocks):
+        """Recoverable message projection: retry delivery without repeating work."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute("SELECT 1 FROM sessions WHERE session_id=? AND user_id=? AND is_active=1",
+                            (session_id,user_id)).fetchone() is None:
+                raise ValueError("会话不存在")
+            for role,content in (("user",question),("assistant",response)):
+                if conn.execute("SELECT 1 FROM chat_messages WHERE session_id=? AND role=? "
+                    "AND json_extract(metadata,'$.collaboration_turn_id')=?",(session_id,role,turn_id)).fetchone():
+                    continue
+                metadata={"collaboration_version":1,"collaboration_turn_id":turn_id}
+                if role=="assistant":
+                    metadata["response_blocks"]=blocks
+                conn.execute("INSERT INTO chat_messages(session_id,role,content,timestamp,metadata) VALUES(?,?,?,?,?)",
+                             (session_id,role,content,_now_iso(),_json_dumps(metadata)))
+            conn.execute("UPDATE sessions SET updated_at=? WHERE session_id=?",(_now_iso(),session_id))
+            conn.commit()
+
     def get_messages(self, session_id: str, limit: int = 100) -> List[Dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(

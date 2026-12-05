@@ -1,11 +1,19 @@
 # OpsMind Query Runtime 设计方案
 
-> 状态：第一阶段已实施并通过自动化门禁；durable Task/Run 不在本阶段  
-> 日期：2026-07-15  
-> 范围：Query Runtime 边界、并发隔离、兼容迁移、测试门槛  
-> 不在范围：Task/Run 完整持久化、resume/rerun、CLI、MCP 标准化、目录大重排
+> 状态：CURRENT Runtime 核心合同；原第一阶段设计与迁移计划保留为历史依据
+> 原始设计日期：2026-07-15
+> 原第一阶段范围：Query Runtime 边界、并发隔离、入口迁移、测试门槛
+> 原第一阶段不在范围：Task/Run 完整持久化、resume/rerun、CLI、MCP 标准化、目录大重排；最新局部持久能力见第 0 节
 
-## 0. 当前实现状态
+## 0. 当前边界（last_verified：2026-10-10）
+
+工厂在统一 QueryRuntime 外围装配 AnalyticsQueryExecutor；确认口径的刷新/调查/重跑走分析工作台，其余请求委托 InvestigationQueryExecutor 与 Legacy。Web 默认 legacy，桌面显式 harness，investigate 使用严格策略。授权、Session lease、取消/超时与事件仍归 Runtime。
+
+Legacy registry/lease 仅进程内；Harness 已有 SQLite checkpoint/resume；Agent Mode 另有持久 Task/Step DAG、审核账本与 rerun。统一 Product Run journal、Artifact registry、多进程 lease 和跨库一致恢复仍为 TARGET。不能把已有局部持久能力写成“完全未实现”，也不能把它们等同于统一恢复。
+
+最近业务门禁为 2026-10-10 fast/coverage 各 276 passed；本轮仅做文档静态核对。完整 CURRENT/TARGET、证据与限制见 [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md)。第 1 节起保留原第一阶段决策与迁移合同，阶段性“不在范围”指当时范围。
+
+### 第一阶段历史验收（2026-07-15）
 
 2026-07-15 已完成第一阶段生产接线：
 
@@ -17,13 +25,13 @@
 - Artifact 文件名包含 `run_id` namespace；静态 Matplotlib 渲染只锁临界区。
 - fast/coverage 门禁为 48/48；`src/runtime` 行覆盖率 90.24%、分支覆盖率 68.48%。
 
-实现与原设计的一个有意差异：第一阶段持久化仍是 **Legacy Core 单写 + Core finalize**，Runtime 本身不重复写消息。完整 `RUNTIME_MANAGED`、run_id 幂等列、Artifact registry、durable journal/outbox、resume/rerun 和多进程 lease 延后到 Task/Run 阶段，当前不得宣称跨进程恢复。
+实现与原设计的一个有意差异：第一阶段持久化仍是 **Legacy Core 单写 + Core finalize**，Runtime 本身不重复写消息。完整 `RUNTIME_MANAGED`、run_id 幂等列、Artifact registry、durable journal/outbox、resume/rerun 和多进程 lease 延后到 Task/Run 阶段，该历史第一阶段结论不得用来否认后续 Harness/Task 的局部持久能力；当前仍不得宣称统一跨进程恢复。
 
 ---
 
 ## 1. 决策摘要
 
-OpsMind 下一步采用：
+原第一阶段采用的方案（已落地）：
 
 > **进程级 `QueryRuntime` + 每次查询独立 `QueryRun` / `RunContext` + `OpsMindCore.process_query()` 兼容适配器。**
 

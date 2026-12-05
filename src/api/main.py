@@ -44,8 +44,11 @@ from src.api.deps import get_query_runtime
 from src.api.routers import auth, chat, data_projects, dataspaces, db_connections, evidence, feishu_bot, files, knowledge, metrics, sessions, settings, status, tasks
 from src.api.routers import mcp as mcp_router
 from src.api.routers import analytics
-from src.api.task_runtime import DeterministicReportWorker, QueryRuntimeTaskExecutor
+from src.api.routers import workspace
+from src.api.task_runtime import DeterministicReportWorker, QueryRuntimeTaskExecutor, QueryRuntimeTaskVerifier
 from src.main_workflow import get_core
+
+APP_VERSION = "0.7.0"
 
 
 def _bounded_positive_env(name: str, default: int, *, maximum: int = 8) -> int:
@@ -96,6 +99,7 @@ async def _task_lifespan(application: FastAPI):
         store,
         worker_registry=worker_registry,
         planner=planner,
+        verifier=QueryRuntimeTaskVerifier(core.context_manager.db),
         max_concurrency=max_concurrency,
         role_concurrency=role_concurrency,
     )
@@ -132,7 +136,7 @@ async def _task_lifespan(application: FastAPI):
 app = FastAPI(
     title="OpsMind API",
     description="OpsMind 智能分析平台后端接口",
-    version="0.6.0",
+    version=APP_VERSION,
     lifespan=_task_lifespan,
 )
 
@@ -178,6 +182,7 @@ app.include_router(status.router, prefix="/api")
 app.include_router(db_connections.router, prefix="/api")
 app.include_router(data_projects.router, prefix="/api")
 app.include_router(analytics.router, prefix="/api")
+app.include_router(workspace.router, prefix="/api")
 app.include_router(evidence.router, prefix="/api")
 app.include_router(metrics.router, prefix="/api")
 app.include_router(dataspaces.router, prefix="/api")
@@ -188,4 +193,4 @@ app.include_router(tasks.router, prefix="/api")
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "version": "0.6.0"}
+    return {"status": "ok", "version": app.version}

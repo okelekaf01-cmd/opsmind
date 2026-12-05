@@ -78,6 +78,10 @@ class TaskStepRequest(BaseModel):
             raise ValueError("当前公开 worker 只允许 READ_ONLY；写操作必须经 Approval 和 Side-effect Ledger 注册")
         step_input = dict(base_input)
         step_input.update(self.input)
+        # These values come from the authenticated user and authorized session.
+        # A custom plan may add data inputs, but cannot replace execution identity.
+        for key in ("principal_id", "session_id"):
+            step_input[key] = base_input[key]
         if self.objective is not None:
             step_input["objective"] = self.objective.strip()
         return {

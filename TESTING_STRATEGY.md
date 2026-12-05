@@ -1,8 +1,9 @@
 # OpsMind Automated Testing Strategy
 
 > 状态：P0 测试平台骨架已实施，P0.4 关键业务链路迁移中  
-> 日期：2026-07-15  
-> P0 目标：先建立可信、快速、可重复的核心链路门禁，再实施 Query Runtime。
+> 原始设计日期：2026-07-15；last_verified：2026-10-10（配置与入口静态核对）
+> 最近运行基线：2026-11-03 fast/coverage 各 401 passed，statement + branch 综合覆盖率 40.0%；桌面 Node 10 passed、前端 Node 7 passed；Web/桌面前端构建和 SQLite/DuckDB + HTTP/SSE + Web/Electron 隔离旅程通过。模型均使用替身，不代表真实模型能力或完整宿主/安装器验收。
+> 当前门禁入口见 [TESTING.md](TESTING.md)。原 P0 建设顺序作为历史记录保留，不能据此重复实施 Runtime 或测试平台；前端自动化、外部模型与完整业务覆盖仍有缺口。
 
 ## 1. 目标
 
@@ -36,9 +37,7 @@ OpsMind 的测试体系不是追求一个好看的全仓库覆盖率，而是确
 - `scripts/test.py` 提供 doctor、分层 pytest、coverage 和声明式 HTTP 场景入口。
 - 自动测试默认使用临时目录、合成 fixture，并阻断非 loopback 网络。
 - `health.json` 和 `local_session_lifecycle.json` 提供真实 HTTP 手测等价样板。
-- 平台骨架首次稳定验证为 fast 10/10、两个隔离 HTTP 场景 7/7；当时综合覆盖率 1.6%，`src/` 为 0%。
-- P0.4 首个真实业务切片已覆盖认证、Session 生命周期、跨用户隔离和软删除边界：fast 13/13，总覆盖率 13.7%，行覆盖率 17.1%，分支覆盖率 3.4%；`src/utils/database.py` 51.4%，`src/utils/auth.py` 69.9%。
-- P0.4 授权边界切片已覆盖 Evidence、chat stream/stop 和 Context cache owner：API 5/5、integration 1/1、fast 16/16；总覆盖率 14.3%，行覆盖率 17.6%，分支覆盖率 4.2%，`src/services/evidence_pack.py` 70.2%。
+- 最近基线（2026-10-10）：fast/coverage 各 276 passed，statement + branch 综合覆盖率 34.3%；覆盖认证/Session/Evidence 授权、Runtime、Harness 和固定收入等关键合同，不代表完整业务或真实模型能力。
 - 前端没有 test、lint、typecheck script。
 - 历史测试仍混合单元、集成、脚本、真实模型评测、canary、E2E 和生成报告，不能视为当前门禁。
 - 部分测试直接调用私有方法或大量 patch 内部实现，重构时容易产生无意义失败。
@@ -235,7 +234,7 @@ Mock 原则：
 
 本地项目环境使用 Conda `opmind`（Python 3.10）；CI 使用 GitHub Actions `setup-python` 固定 Python 3.10。首轮只跑一个已验证版本，稳定后再增加矩阵，避免一开始把依赖兼容问题与测试体系建设混在一起。
 
-## 9. P0 实施顺序
+## 9. 原 P0 建设顺序（历史规划）
 
 ### P0.1：测试资产审计与版本化
 
@@ -260,7 +259,7 @@ Mock 原则：
 
 ### P0.4：迁移关键真实链路
 
-- 认证、Session 和 Evidence 权限切片已迁移；下一批实施 Runtime Fake/Legacy Contract，再迁移 SQL 安全、DataSpace 和 Evidence message ID 链路。
+- 认证、Session、Evidence、Runtime、SQL 安全及收入分析等合同已有门禁；历史 DataSpace 等资产仍需按风险逐批审计，不从本旧计划推断尚无 Runtime 测试。
 - FastAPI -> Core -> SQLite/DuckDB -> Result 使用本地替代依赖。
 - SSE Adapter parity。
 - SQL 安全和 Evidence message ID；Evidence 权限已由 owner/cross-user API 测试覆盖。
@@ -274,12 +273,12 @@ Mock 原则：
 
 ### P1：Runtime Contract、前端与真实外部链路
 
-- 测试平台稳定后，再实施 Query Runtime Fake/Legacy Contract Test。
+- Query Runtime Fake/Legacy Contract Test 已落地，后续 Adapter 持续复用。
 - 引入前端 unit/component test script。
 - 固化少量 Playwright E2E。
 - nightly 真实模型和 benchmark。
 
-## 10. P0 验收标准
+## 10. 原 P0 验收标准（后续变更仍应保持）
 
 1. 干净 clone 可以通过单一命令安装开发依赖并运行 PR 快速测试。
 2. 所有测试和必要合成 Fixture 被 Git 跟踪，生成报告和敏感数据被精确忽略。

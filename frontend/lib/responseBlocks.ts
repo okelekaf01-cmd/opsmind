@@ -31,6 +31,9 @@ function normalizeBlock(raw: unknown): AssistantResponseBlock | null {
   if (!isRecord(raw) || typeof raw.type !== 'string') return null
 
   switch (raw.type) {
+    case 'workspace_ref':
+      return raw.version === 1 && typeof raw.project_id === 'string' && typeof raw.session_id === 'string' && typeof raw.id === 'string' && ['query', 'chart', 'dashboard'].includes(String(raw.kind))
+        ? raw as unknown as AssistantResponseBlock : null
     case 'paragraph':
       return { ...raw, type: 'paragraph' } as AssistantParagraphBlock
     case 'chart_ref':

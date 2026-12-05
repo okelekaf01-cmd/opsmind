@@ -1,12 +1,20 @@
 # OpsMind
 
-本文档更新时间：2026-10-10。
+当前版本为 **v0.7.0 本地预览**。交付记录和下一项验收见 [开发交接](HANDOFF.md)。
 
-本 README 以当前代码为准。仓库历史 PRD / 设计稿已归档至 `docs/archive/`，活跃方案在 `docs/planning/`。
+本 README 以当前代码为准。全部活跃文档与历史入口见 [文档导航](DOCUMENTATION.md)；已被取代的方案见 [历史索引](docs/archive/README.md)。
+
+## 聊天协作分析
+
+进入数据项目，直接描述目标。AI 起草查询并按需运行，结果以带来源、参数和口径状态的工作卡片呈现；只查询时不自动绘图。点击“查看与编辑”修改同一份共享草稿，再让 AI 继续。改变展示可复用结果，改变 SQL 或参数需重新取数。
+
+图表可继续组合为待审阅看板，审阅后保存；整批刷新从“数据与工具 → 协作看板”运行。原查询与图表、收入模板与显式调查入口保留。当前新路径支持 SQLite/DuckDB；模型沿用现有 PLAN 配置，本地替身验收不代表真实模型能力。协议、预算和回滚见 [聊天协作设计](CHAT_COLLABORATION_DESIGN.md)。
 
 ## 项目定位
 
-OpsMind 是一个面向企业数据的 Local-first Data Warehouse Code Agent。架构上由六个工程支柱组成：
+OpsMind 是可独立承担数据分析任务的 Local-first 工作台，内置 Agent，也向外部 Agent 复用同一套基础能力。公司的具体口径、流程和审核策略通过配置或扩展表达。当前固定收入切片支持人确认口径；通用指标/方法与统一审核闭环仍为目标。
+
+当前能力包括 Data Project、查询/图表协作工作区、通用协作看板、固定收入分析工作台与 Electron 宿主，以及以下执行基础：
 
 1. **自研 ReAct Agent**（`src/agent.py`）——OpenAI tool calling 直接搓的循环，~14 个工具 + 三层硬性防死循环
 2. **自研 Docker 沙箱**（`sandbox/` 独立服务）——AST 白名单 + 容器隔离 + declare 模式（让 LLM 只写计算逻辑，渲染走标准化路径）
@@ -15,11 +23,23 @@ OpsMind 是一个面向企业数据的 Local-first Data Warehouse Code Agent。�
 5. **统一 Query Runtime**（`src/runtime/`）——Web、MCP、飞书和评测共用授权、Session lease、取消、超时、事件与每 Run 隔离
 6. **Graph-based Agent Harness**（`src/agent_harness/`）——显式状态、Capability Tool Gateway、证据验证、本地持久化、数仓构建和受控 Specialist Worker
 
-当前 Data Project 已支持绑定一个外部数据库或 DataSpace。已确认的下一阶段目标是让一个项目拥有多个只读来源与一个受管数仓：用户连接 MySQL、上传 Excel/CSV，Agent 提出 raw/core/mart 计划与 Schema Diff，经确认、测试后发布到本地 DuckDB。该能力尚未形成完整产品流程，详见 [受管数仓构建器设计](MANAGED_WAREHOUSE_BUILDER_DESIGN.md)。
+当前每个 Data Project 绑定一个外部数据库或 DataSpace。多源与受管 DuckDB 是后续路线，当前代码只提供部分底层构件。详见 [受管数仓构建器设计](MANAGED_WAREHOUSE_BUILDER_DESIGN.md)。
 
-## 指标与看板：第一版
+## 查询、图表与协作看板
 
-打开数据项目详情，进入默认的“指标与看板”页签：
+数据项目默认进入“协作分析”。从“数据与工具 → 查询与图表”可单独工作：审阅 AI 起草的 SQL 或直接编辑只读 SQL，填写日期、数字或枚举参数后运行。查询版本和结果独立保存，需要时再出图。
+
+图表建议基于已保存结果给出。支持表格、柱状图和折线图，可修改标题、字段、颜色与小数位。改图复用原结果，不自动查库或调用模型。结果预览上限为 1000 行；截断预览不能用于正式图表，请先在 SQL 中聚合或缩小范围。
+
+进入“协作看板”，添加最多 8 张已保存图表，调整顺序、单双列和整行布局，或采用布局建议。每个查询参数都要明确映射到公共参数。保存设计不刷新数据；手动刷新固定查询/图表版本，相同查询版本和参数只执行一次，全部成功后才发布新批次。失败、取消或超时保留上一批完整结果。版本/参数/发布在批次内一致，各卡片仍有各自的实际取数时间。
+
+查询、图表和看板属于项目，关闭原聊天后仍可打开。当前执行快照路径仅启用经过本地验证的 SQLite/DuckDB；MySQL/PostgreSQL 会明确拒绝该新路径，既有连接和聊天入口保持独立。AI 起草需要配置现有 PLAN 模型；未配置时明确失败，不使用模拟结果兜底。图表与布局建议为确定性规则，不调用模型。真实模型生成质量尚未验收。
+
+状态位于应用数据库同目录的 `analyst_workspace.db`（v2）及 `analyst_workspace/` 产物目录，仅支持单 Runtime 进程。v1 首次升级前自动保留 SQLite backup；正式升级/备份仍须停止新动作、等待 worker 退出，并一致备份应用库、analytics 库、workspace 库及受管产物。结果单份上限 2MB，受管产物总量 200MB；满额拒绝新写入，首版没有自动清理。实现、验收和保留数据的回滚见 [协作工作台设计](ANALYST_WORKSPACE_DESIGN.md)。
+
+## 指标与看板：固定收入分析
+
+打开数据项目详情，进入“指标与看板”页签：
 
 1. 新建收入看板，从真实订单/退款表选择键、日期、金额、状态和可选下钻维度，保存草稿。
 2. 核对退款按发生期或原订单期归属、币种、日期时区与金额范围，显式确认口径版本。
@@ -44,7 +64,7 @@ OpsMind 是一个面向企业数据的 Local-first Data Warehouse Code Agent。�
 
 ### 后端入口
 
-- `src/api/main.py` —— FastAPI 应用，版本 0.6.0
+- `src/api/main.py` —— FastAPI 应用，版本由 OpenAPI 和 `/api/health` 返回
 - `src/runtime/` —— 生产查询入口；每次查询创建独立 QueryRun/Core scope
 - `src/main_workflow.py` —— Legacy 业务编排与 `process_query()` 同步兼容入口
 - `src/router.py` —— 二维路由：`primary {CHAT/RAG/DATA/SCHEMA}` × `domain {FINANCE/GROWTH/HR/GOVT}` × `logic` 十种 LogicPattern
@@ -52,7 +72,9 @@ OpsMind 是一个面向企业数据的 Local-first Data Warehouse Code Agent。�
 
 ### 工作流
 
-`QueryRuntime` 处理用户请求的大致顺序：
+同一 QueryRuntime 按请求处理项目对话协作、专业查询与图表、固定收入分析或普通聊天。显式 investigate 使用严格调查策略。Web 默认 legacy，桌面启动显式启用 harness。
+
+下列步骤描述普通 Legacy 查询，不能用于推断所有请求都靠模型临时规划：
 
 1. 校验 Principal 与 Session owner，取得同 Session 独占 lease
 2. 创建带 `run_id`、取消 token、事件缓冲和 Artifact namespace 的独立执行 scope
@@ -65,7 +87,7 @@ OpsMind 是一个面向企业数据的 Local-first Data Warehouse Code Agent。�
 
 ### Agent Harness Preview
 
-默认行为不变，仍走 Legacy。仅在本地能力验证时显式启用：
+Web 工厂默认 `legacy`，桌面 supervisor 显式设置 `harness`。需要在 Web/本地验证结构化模型调查时可启用：
 
 ```powershell
 $env:OPSMIND_AGENT_RUNTIME = "harness"
@@ -73,7 +95,7 @@ $env:OPSMIND_AGENT_RUNTIME = "harness"
 $env:OPSMIND_HARNESS_RUN_STORE = "D:\path\to\harness_runs.db"
 ```
 
-应用工厂中的 Harness 接管内部 `QueryRequest(mode="investigate")`，从已授权数据库读取有界结构元数据，调用结构化 Model Planner，经只读 SQL 和交叉核验生成结果。它复用现有模型配置；其他 mode 和缺少数据源的会话继续使用 Legacy。显式调查中的模型/核验失败返回失败，不把未经核验的结果转为成功。
+应用工厂中的 Harness 接管内部 `QueryRequest(mode="investigate")`，从已授权数据库读取有界结构元数据，调用结构化 Model Planner，经只读 SQL 和交叉核验生成结果。它复用现有模型配置；普通非调查请求仍委托 Legacy。显式调查缺少数据源或未启用 Harness 时按严格策略拒绝，不伪装成普通聊天成功。显式调查中的模型/核验失败返回失败，不把未经核验的结果转为成功。
 
 模型和工具调用在执行前预扣预算；模型方案校验失败、SQL 失败或核验不通过最多触发两次重规划，并受总调用预算约束。默认最多描述 8 张表，模型上下文不读取行样本。关系、质量和业务口径目前只接收调用方明确传入的会话元数据，尚未自动装配整个知识库。两条 SQL 的文本不同与结果一致不能证明业务口径正确，真实模型效果尚待评测。
 
@@ -81,7 +103,7 @@ $env:OPSMIND_HARNESS_RUN_STORE = "D:\path\to\harness_runs.db"
 
 Warehouse Build 提供内部 Service 契约；`source_profile_from_ingest_report()` 可将现有 CSV 导入报告核对本地 DuckDB 后转为 SourceProfile。公开 HTTP/CLI 入口及 Warehouse 计划/审批的重启恢复仍待补齐；Worker 默认关闭。实现边界与后续项见 [本地升级方案](HARNESS_LOCAL_UPGRADE_DESIGN.md)。
 
-回滚：删除 `OPSMIND_AGENT_RUNTIME`（或设为 `legacy`）并重启进程。无需 Redis，不修改 Legacy 会话数据库。
+Web Harness 回退：删除 `OPSMIND_AGENT_RUNTIME`（或设为 `legacy`）并重启；显式调查将不能使用 Harness。桌面 supervisor 会设置自己的运行模式，不能靠删除外部环境变量回退。该切换不删除持久状态；无需 Redis。
 
 ### Agent 工具集
 
@@ -175,7 +197,7 @@ declare 模式：禁止用户代码直接 `fig.write_html()`，必须用 `declar
 
 ```bash
 pip install -r requirements.txt
-uvicorn src.api.main:app --reload --host 0.0.0.0 --port 8000
+python -m uvicorn src.api.main:app --reload --host 127.0.0.1 --port 8000
 # 或
 ./run_api.sh
 ```
@@ -183,15 +205,30 @@ uvicorn src.api.main:app --reload --host 0.0.0.0 --port 8000
 - API: http://127.0.0.1:8000
 - Docs: http://127.0.0.1:8000/docs
 
+上面的手动命令只监听本机；现有 `run_api.sh` 仍监听 `0.0.0.0:8000`，与手动命令不同。本次没有修改脚本。Windows 优先激活已有 `opmind` 环境；批处理中的个人解释器路径不属于可移植安装方式。
+
 ### 前端
 
 ```bash
 cd frontend
-pnpm install        # 项目已迁到 pnpm（见 pnpm-workspace.yaml）
+pnpm install        # 使用仓库跟踪的 pnpm lockfile
 pnpm dev
 ```
 
 - Frontend: http://localhost:3000
+
+浏览器默认同源 `/api`，Next 的服务端代理 `OPSMIND_API_ORIGIN` 默认指向 `http://localhost:8000`。`NEXT_PUBLIC_API_BASE` 仅用于需要浏览器直连时。
+
+### 桌面开发入口
+
+在 Python、前端与 Electron 依赖已准备好的开发机，从仓库根目录执行：
+
+```powershell
+node desktop/build-frontend.cjs
+.\run_desktop.bat
+```
+
+桌面输出 `.next-desktop`，本地 API/UI 使用 8001/3001；安装器和无需本机开发环境的分发尚未交付。详见 [桌面方案](OPSMIND_DESKTOP_PRD.md)。
 
 ### 沙箱
 
@@ -237,7 +274,7 @@ python scripts/test.py coverage
 python scripts/test.py scenario tests/automated/scenarios/local_session_lifecycle.json --start-server
 ```
 
-默认测试只收集 `tests/automated/`，阻止外部网络并使用 `.test-results/` 隔离临时目录。2026-08-18 本地基线为 Golden 10/10、fast/coverage 187/187、全仓库综合覆盖率 30.0%。真实模型、远程数据库、E2E 和 benchmark 必须显式触发：
+默认测试只收集 `tests/automated/`，阻止外部网络并使用 `.test-results/` 隔离临时目录。2026-10-10 最近基线为 fast/coverage 各 276 passed、全仓库 statement + branch 综合覆盖率 34.3%；Golden Fake 10 项，桌面 Node 测试 10 passed，桌面前端生产构建通过。本次文档清理未重跑业务测试。真实模型、远程数据库、E2E 和 benchmark 必须显式触发：
 
 ```bash
 python scripts/test.py external --allow-external
@@ -276,21 +313,22 @@ python scripts/test.py external --allow-external
 前端：
 - `frontend/app/chat/page.tsx` —— 核心聊天页
 - `frontend/app/database/page.tsx` —— 数据项目列表与创建入口；项目可绑定外部数据库或 DataSpace
-- `frontend/app/database/[projectId]/page.tsx` —— 项目数据源、Schema、有限样例和 Agent 调查入口
-- `frontend/app/data-sources/page.tsx` —— 数据源管理
+- `frontend/app/database/[projectId]/page.tsx` —— 默认协作分析，专业工具提供查询、图表、看板、数据结构与有限样例
+- `frontend/app/dataspaces/page.tsx` —— 数据空间管理
 - `frontend/app/knowledge/page.tsx` —— 知识库管理
 - `frontend/app/settings/page.tsx` —— 设置
 
 ## 相关说明
 
-- `PROJECT_STRUCTURE.md` —— 完整目录结构与模块职责
+- `PROJECT_STRUCTURE.md` —— 当前主要模块职责与路由
 - `PROJECT_CONTEXT.md` —— 当前实现、验证边界与活跃文档
 - `PRODUCT_STRATEGY.md` —— 产品定位与路线
 - `DATA_PROJECT_DESIGN.md` —— 当前单主数据源 Data Project 实现
-- `MANAGED_WAREHOUSE_BUILDER_DESIGN.md` —— 多个只读来源与受管数仓的下一阶段目标合同
+- `MANAGED_WAREHOUSE_BUILDER_DESIGN.md` —— 多个只读来源与受管数仓的目标合同
 - `OPSMIND_NEXT_PHASE_PRD.md` —— 下一阶段需求、里程碑与验收
 - `HANDOFF.md` —— 新会话接手快照
 - `frontend/README.md` —— 前端实现现状
 - `docs/archive/` —— 历史 PRD 与方案稿
-- `docs/planning/` —— 当前活跃方案
-- `data/dataspaces/bird/eval_report.md` —— NL2SQL 评测报告
+- [DOCUMENTATION.md](DOCUMENTATION.md) —— 当前文档导航、能力边界与历史入口
+
+本机 `data/` 下的评测输出不属于仓库共享能力证明；评测合同见 [Golden Eval](GOLDEN_EVAL_DESIGN.md)。

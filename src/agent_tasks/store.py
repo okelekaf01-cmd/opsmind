@@ -128,7 +128,14 @@ class SQLiteTaskStore:
         return tuple(_task(row) for row in rows)
 
     def get_task(self, task_id: str, principal_id: str) -> Task:
-        return _task(self._owned("tasks", "task_id", task_id, principal_id))
+        with self._lock:
+            row = self._connection.execute(
+                "SELECT * FROM tasks WHERE task_id=? AND principal_id=?",
+                (task_id, principal_id),
+            ).fetchone()
+        if row is None:
+            raise TaskNotFoundError(task_id)
+        return _task(row)
 
     def get_run(self, run_id: str, principal_id: str) -> Run:
         with self._lock:
@@ -175,23 +182,26 @@ class SQLiteTaskStore:
         return _run(row), token
 
     def heartbeat_planning_claim(self, *, run_id: str, token: str, lease_seconds: int = 30) -> None:
-        now, expiry = _now(), _now() + timedelta(seconds=lease_seconds)
         with self._transaction() as cx:
+            now = _now()
+            expiry = now + timedelta(seconds=lease_seconds)
             changed = cx.execute("UPDATE planner_claims SET expires_at=? WHERE run_id=? AND token=? AND expires_at>?", (_time(expiry), run_id, token, _time(now))).rowcount
             if changed != 1: raise LeaseLostError(run_id)
             cx.execute("UPDATE runs SET heartbeat_at=? WHERE run_id=?", (_time(now), run_id))
 
     def install_dag(self, *, run_id: str, plan: DagPlan | Mapping[str, Any], planner_token: str | None = None) -> Run:
         """Install a validated plan atomically and invalidate stale approval grants."""
-        now = _now(); normalized = _coerce_dag(plan)
+        normalized = _coerce_dag(plan)
         with self._transaction() as cx:
+            now = _now()
             run = cx.execute("SELECT r.*, t.capability_policy, t.budget FROM runs r JOIN tasks t ON t.task_id=r.task_id WHERE r.run_id=?", (run_id,)).fetchone()
             if run is None: raise TaskNotFoundError(run_id)
             if run["status"] not in {TaskStatus.PLANNING.value, TaskStatus.REPLANNING.value}:
                 raise InvalidTaskTransitionError("run is not accepting a plan")
             if planner_token is not None:
-                claim = cx.execute("SELECT token FROM planner_claims WHERE run_id=?", (run_id,)).fetchone()
-                if claim is None or claim["token"] != planner_token: raise LeaseLostError(run_id)
+                claim = cx.execute("SELECT token,expires_at FROM planner_claims WHERE run_id=?", (run_id,)).fetchone()
+                if claim is None or claim["token"] != planner_token or _parse_time(claim["expires_at"]) <= now:
+                    raise LeaseLostError(run_id)
             validate_dag_plan(normalized, capability_policy=_load(run["capability_policy"]) or {}, total_budget=_load(run["budget"]) or {})
             cx.execute("UPDATE approvals SET status=?,decided_at=?,decision_note=? WHERE run_id=? AND status=?", (ApprovalStatus.EXPIRED.value, _time(now), "DAG revision superseded approval", run_id, ApprovalStatus.PENDING.value))
             cx.execute("UPDATE artifact_conflicts SET status='SUPERSEDED',resolved_at=? WHERE run_id=? AND status='OPEN'", (_time(now), run_id))
@@ -340,8 +350,9 @@ class SQLiteTaskStore:
                 self._append_event(cx, task_id, run_id, "step.ready", {"step_id": row["step_id"]}, 0)
 
     def heartbeat(self, *, step_id: str, attempt_id: str, lease_token: str, lease_seconds: int = 30) -> Lease:
-        now, expiry = _now(), _now() + timedelta(seconds=lease_seconds)
         with self._transaction() as cx:
+            now = _now()
+            expiry = now + timedelta(seconds=lease_seconds)
             row = self._valid_lease(cx, step_id, attempt_id, lease_token, now)
             cx.execute("UPDATE leases SET expires_at=?, heartbeat_at=? WHERE attempt_id=?", (_time(expiry), _time(now), attempt_id))
             cx.execute("UPDATE attempts SET heartbeat_at=? WHERE attempt_id=?", (_time(now), attempt_id))
@@ -353,16 +364,16 @@ class SQLiteTaskStore:
 
     def record_verifier_decision(self, *, run_id: str, outcome: VerificationOutcome, verification_token: str | None = None) -> VerifierResult:
         """Persist a verifier outcome and perform the only success transition."""
-        now = _now()
         with self._transaction() as cx:
+            now = _now()
             row = cx.execute("SELECT r.*, t.status AS task_status FROM runs r JOIN tasks t ON t.task_id=r.task_id WHERE r.run_id=?", (run_id,)).fetchone()
             if row is None:
                 raise TaskNotFoundError(run_id)
             if row["status"] != TaskStatus.VERIFYING.value:
                 raise InvalidTaskTransitionError("run is not verifying")
             if verification_token is not None:
-                claim = cx.execute("SELECT token FROM verifier_claims WHERE run_id=?", (run_id,)).fetchone()
-                if claim is None or claim["token"] != verification_token:
+                claim = cx.execute("SELECT token,expires_at FROM verifier_claims WHERE run_id=?", (run_id,)).fetchone()
+                if claim is None or claim["token"] != verification_token or _parse_time(claim["expires_at"]) <= now:
                     raise LeaseLostError(run_id)
             result_id = _id()
             cx.execute(
@@ -407,8 +418,9 @@ class SQLiteTaskStore:
         return _run(row), token
 
     def heartbeat_verifier_claim(self, *, run_id: str, token: str, lease_seconds: int = 30) -> None:
-        now, expiry = _now(), _now() + timedelta(seconds=lease_seconds)
         with self._transaction() as cx:
+            now = _now()
+            expiry = now + timedelta(seconds=lease_seconds)
             changed = cx.execute("UPDATE verifier_claims SET expires_at=? WHERE run_id=? AND token=? AND expires_at>?", (_time(expiry), run_id, token, _time(now))).rowcount
             if changed != 1: raise LeaseLostError(run_id)
             cx.execute("UPDATE runs SET heartbeat_at=? WHERE run_id=?", (_time(now), run_id))
@@ -589,8 +601,8 @@ class SQLiteTaskStore:
         return _side_effect(row)
 
     def _finish_attempt(self, step_id: str, attempt_id: str, lease_token: str, status: AttemptStatus, output: Mapping[str, Any] | None, usage: Mapping[str, Any] | None, error: Mapping[str, Any] | None) -> Step:
-        now = _now()
         with self._transaction() as cx:
+            now = _now()
             row = self._valid_lease(cx, step_id, attempt_id, lease_token, now)
             if status is AttemptStatus.SUCCEEDED: next_step = StepStatus.SUCCEEDED
             elif (
@@ -826,12 +838,6 @@ class SQLiteTaskStore:
             except BaseException:
                 self._connection.execute("ROLLBACK"); raise
             else: self._connection.execute("COMMIT")
-
-    def _owned(self, table: str, key: str, value: str, principal_id: str) -> sqlite3.Row:
-        with self._lock:
-            row = self._connection.execute(f"SELECT x.* FROM {table} x JOIN tasks t ON t.task_id=CASE WHEN '{table}'='tasks' THEN x.task_id ELSE (SELECT r.task_id FROM runs r WHERE r.run_id=x.run_id) END WHERE x.{key}=? AND t.principal_id=?", (value, principal_id)).fetchone()
-        if row is None: raise TaskNotFoundError(value)
-        return row
 
     def _owned_step(self, step_id: str, principal_id: str) -> sqlite3.Row:
         with self._lock:

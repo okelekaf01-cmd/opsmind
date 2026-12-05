@@ -152,10 +152,17 @@ export interface AssistantTableRefBlock {
   table_type?: string
 }
 
+export interface WorkspaceRefBlock {
+  type: 'workspace_ref'; version: 1; project_id: string; session_id: string; turn_id: string
+  kind: 'query' | 'chart' | 'dashboard'; id: string; revision: number; title: string; status: 'review' | 'saved'
+  draft_id?: string | null; draft_revision?: number | null; result_id?: string; operation_id?: string
+}
+
 export type AssistantResponseBlock =
   | AssistantParagraphBlock
   | AssistantChartRefBlock
   | AssistantTableRefBlock
+  | WorkspaceRefBlock
 
 export interface AgentTraceEntry {
   message: string

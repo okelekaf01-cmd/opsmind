@@ -42,6 +42,7 @@ from src.runtime import (
 )
 from src.utils.chat_assets import build_chart_items, build_table_items
 from src.utils.json_utils import json_safe_dumps
+from src.services.analyst_contracts import WorkspaceConflict, WorkspaceNotFound, WorkspaceError
 
 router = APIRouter()
 
@@ -92,12 +93,19 @@ async def stream_chat(
                 principal=Principal(subject=current_user["id"]),
                 model_preset=resolved_preset,
                 mode=body.mode,
+                collaboration=body.collaboration.model_dump() if body.collaboration else None,
             )
         )
     except QueryAuthorizationError:
         return JSONResponse(status_code=404, content={"detail": "会话不存在"})
     except QueryConflictError as exc:
         return JSONResponse(status_code=409, content={"detail": str(exc)})
+    except WorkspaceNotFound:
+        return JSONResponse(status_code=404,content={"detail":"协作对象不存在"})
+    except WorkspaceConflict as exc:
+        return JSONResponse(status_code=409,content={"detail":str(exc)})
+    except WorkspaceError as exc:
+        return JSONResponse(status_code=400,content={"detail":str(exc)})
 
     async def event_generator():
         preprocessing_streamed = False

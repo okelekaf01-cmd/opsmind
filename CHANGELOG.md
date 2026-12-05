@@ -1,5 +1,30 @@
 # OpsMind Changelog
 
+## v0.7.0 · 本地预览 · 2026-12-04
+
+- 单源 Data Project 默认进入“协作分析”。对话和专业编辑器共享草稿，人工修订可用于下一轮，并保留版本化查询、结果、图表和看板。看板支持审阅保存与显式整批刷新。
+- 固定收入模板支持确认口径、对账、调查证据和换期重跑。普通聊天与显式调查继续共用 QueryRuntime。Electron 宿主复用工作台，落地页使用独立合成数据演示。
+- API、Web 和桌面版本元数据统一为 `0.7.0`。当前来源、验证与分发边界见 [PROJECT_CONTEXT](PROJECT_CONTEXT.md)，真实模型验收见 [HANDOFF](HANDOFF.md)。
+- 本地复验通过后端 401 项、桌面 Node 10 项、落地页 Node 7 项、TypeScript 检查与 Web/桌面前端构建。完整桌面启动、安装器与生产应用留待相应环境验收。
+
+### 2026-10-13 · 任务可靠性与结论依赖
+
+- 修复后台 Task 创建/读取的 SQL 列引用错误，以及过期 Planner/Verifier 仍可提交的问题；增加直接 DAG/租约/重试/取消/恢复门禁。
+- 修复自定义 Task steps/plan 输入可覆盖已认证用户与授权会话的问题，保持服务器确定的执行身份。
+- FastAPI 后台任务验收实际读取当前用户、对应会话的已验证 Evidence Pack，阻断假引用、未验证证据和报告追加假证据；既有 Step 结构验收开始执行，未知检查需人工补充。
+- 增加内部事实/假设/结论依赖与状态投影，支持传递失效、证据版本变化和局部重验；接入 Harness 叶子 Claim 发布。跨会话图持久化、通用方法和审核 UI 仍为 TARGET；没有新增存储格式或公开协议。
+- 离线验证：新增 41 项回归，最终后端 fast/coverage 各 317 passed，综合 statement + branch 覆盖率 36.5%；未验证真实模型与生产环境。
+
+
+### 2026-10-10 · 单源收入分析与桌面宿主整合
+
+- 整合 Data Project、固定收入分析工作台、后台 Agent Task 能力和 Electron 本地宿主（代码整合提交 `823fadd`）。项目可确认口径、保存/刷新看板、调查变化并保存方法换期间重跑；每项目仍只有一个 Primary Source。
+- 产品形态明确为独立分析工作台，内置 Agent 与外部工具复用同一核心。公司特定流程通过配置/扩展表达；通用指标/方法、统一提案/审核、定时监控与多源 Managed Warehouse 仍为 TARGET。
+- 上一轮验证：后端 fast/coverage 各 276 passed，综合 statement + branch 覆盖率 34.3%；桌面 Node 测试 10 passed，桌面前端生产构建通过；SQLite/DuckDB 合成分析旅程通过。未验证真实模型、生产、MySQL/PostgreSQL 分析 SQL、安装器或干净机器安装。
+- 清理文档：增加 DOCUMENTATION 导航，归档已完成阶段方案、旧路线图与博客；更新当前入口、架构边界、测试基线和 AI 操作手册。本轮文档验证不等于重新运行业务门禁。
+
+下方版本记录是当时的历史描述；其中测试数量、完成度和能力表述不能作为当前事实。当前可验证边界见 PROJECT_CONTEXT。
+
 ## v0.5.0 — 2026-04-23
 
 ### Harness Engineering：三层约束增强（src/agent.py + data/skills/）

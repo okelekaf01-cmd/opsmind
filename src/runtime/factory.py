@@ -59,6 +59,11 @@ def get_or_create_query_runtime(
             from src.runtime.analytics_executor import AnalyticsQueryExecutor
             from src.services.analytics_workspace import get_analytics_workspace
             executor = AnalyticsQueryExecutor(executor, get_analytics_workspace(core))
+            from src.runtime.workspace_executor import WorkspaceQueryExecutor
+            from src.services.analyst_workspace import get_analyst_workspace
+            executor = WorkspaceQueryExecutor(executor, get_analyst_workspace(core))
+            from src.runtime.collaboration_executor import CollaborationQueryExecutor
+            executor = CollaborationQueryExecutor(executor, get_analyst_workspace(core).collaboration)
             runtime = QueryRuntime(
                 authorize=DatabaseSessionAuthorizer(core.context_manager.db),
                 executor=executor,

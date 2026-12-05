@@ -1,59 +1,26 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { useRouter } from 'next/navigation'
-import { motion } from 'framer-motion'
+import { motion, MotionConfig, useReducedMotion } from 'framer-motion'
 import { isAuthenticated } from '@/lib/auth'
-import LandingEChart, { AXIS_STYLE } from '@/components/landing/LandingEChart'
-
-// ── Hero chart ─────────────────────────────────────────────────
-
-const HERO_CHART = {
-  grid: { top: 8, right: 12, bottom: 24, left: 8, containLabel: true },
-  tooltip: {
-    trigger: 'axis',
-    backgroundColor: 'rgba(12,12,14,0.97)',
-    borderColor: 'rgba(255,255,255,0.06)',
-    textStyle: { color: '#d4d4d8', fontSize: 11 },
-    formatter: (params: unknown[]) =>
-      (params as { marker: string; seriesName: string; value: number }[])
-        .map(p => `${p.marker}${p.seriesName}：<b>¥${p.value.toLocaleString()}</b>`)
-        .join('<br/>'),
-  },
-  xAxis: { type: 'category', data: ['门店A','门店B','门店C','门店D','门店E','门店F','门店G'], ...AXIS_STYLE },
-  yAxis: { type: 'value', ...AXIS_STYLE, axisLabel: { ...AXIS_STYLE.axisLabel, formatter: (v: number) => `¥${(v/1000).toFixed(0)}k` } },
-  series: [
-    {
-      name: '真实毛利', type: 'line', smooth: true,
-      data: [8400,6800,7200,5500,4100,3800,3200],
-      lineStyle: { color: '#60a5fa', width: 2 }, itemStyle: { color: '#60a5fa' }, showSymbol: false,
-      areaStyle: { color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1,
-        colorStops: [{ offset: 0, color: 'rgba(96,165,250,0.2)' },{ offset: 1, color: 'rgba(96,165,250,0)' }] } },
-    },
-    {
-      name: '剔除补贴后', type: 'line', smooth: true,
-      data: [6100,5200,5400,3900,3100,2600,2200],
-      lineStyle: { color: '#34d399', width: 1.5 }, itemStyle: { color: '#34d399' }, showSymbol: false,
-      areaStyle: { color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1,
-        colorStops: [{ offset: 0, color: 'rgba(52,211,153,0.12)' },{ offset: 1, color: 'rgba(52,211,153,0)' }] } },
-    },
-  ],
-}
+import AnalysisPreview from '@/components/landing/AnalysisPreview'
 
 // ── Typewriter component ───────────────────────────────────────
 
 const QUERIES = [
-  '把销售、退货、补贴三张表关联，算真实毛利',
-  '这个数仓里哪个门店连续 3 个月下滑？',
-  '用 Q3 的口径，重算今年各渠道同比',
+  '先确认退款归属，再比较两期净收入',
+  '收入下降，主要来自哪些渠道？',
+  '把这次分析保存，下个期间再跑一次',
 ]
 
 function TypewriterBubble() {
+  const reducedMotion = useReducedMotion()
   const [qi, setQi] = useState(0)
   const [len, setLen] = useState(0)
   const [erasing, setErasing] = useState(false)
 
   useEffect(() => {
+    if (reducedMotion) return
     const q = QUERIES[qi]
     if (!erasing) {
       if (len < q.length) {
@@ -70,9 +37,9 @@ function TypewriterBubble() {
       setErasing(false)
       setQi(i => (i + 1) % QUERIES.length)
     }
-  }, [len, erasing, qi])
+  }, [len, erasing, qi, reducedMotion])
 
-  const text = QUERIES[qi].slice(0, len)
+  const text = reducedMotion ? QUERIES[0] : QUERIES[qi].slice(0, len)
   const complete = !erasing && len === QUERIES[qi].length
 
   return (
@@ -87,7 +54,7 @@ function TypewriterBubble() {
       {/* 始终渲染并占位，仅用 opacity 切换显隐 */}
       <div className="flex items-center gap-2 transition-opacity duration-200" style={{ opacity: complete ? 1 : 0 }}>
         <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_5px_rgba(52,211,153,0.9)]" />
-        <span className="text-[11px] text-zinc-500">Agent 正在拆解任务…</span>
+        <span className="text-[11px] text-zinc-400">示例问题 · 从项目上下文继续</span>
         {[0,1,2].map(i => (
           <span key={i} className="h-1 w-1 rounded-full bg-zinc-600" style={{ animation: `dot-pulse 1.2s ${i*0.2}s ease-in-out infinite` }} />
         ))}
@@ -165,91 +132,82 @@ const GALLERY = [
 
 // ── Static data ────────────────────────────────────────────────
 
-// 范式平移：工程师在代码仓库 → AI 在数据仓库
-const PARADIGM = [
-  { k: '探查', repo: '读代码 / grep',   ds: 'inspect_data 探查字段', tool: 'inspect_data' },
-  { k: '写码', repo: '写脚本',          ds: '沙箱里写 Python',       tool: 'run_python' },
-  { k: '执行', repo: '跑 bash',         ds: '隔离环境里跑分析',       tool: 'sandbox' },
-  { k: '记忆', repo: '项目上下文',       ds: '数据空间复用·挂多对话',  tool: 'dataspace' },
+const WORKFLOW = [
+  { title: '确认怎么算', body: '订单状态、统计日期、退款归属，先形成你确认的指标版本。', detail: '口径变更留版本' },
+  { title: '看清哪里变', body: '在同一口径下比较期间，展开渠道贡献和数据质量检查。', detail: '快照与上次结果保留' },
+  { title: '沿证据调查', body: '从变化进入调查，查看 SQL 与结果，区分已支持与证据不足。', detail: '区分影响与原因' },
+  { title: '留给下次用', body: '保存分析方法，换期间重新取数与判定，减少重复准备。', detail: '每次重跑生成新结果' },
 ]
 
 const DATASPACES = [
-  { name: 'Q3 销售数仓',   tables: 3, status: '就绪',  c: 'text-emerald-400 border-emerald-400/20', mounts: 2, active: true },
-  { name: '门店运营明细',   tables: 5, status: '就绪',  c: 'text-emerald-400 border-emerald-400/20', mounts: 1, active: false },
-  { name: '投流 ROI 库',   tables: 2, status: '处理中', c: 'text-amber-400 border-amber-400/20',     mounts: 0, active: false },
+  { name: 'Q3 销售项目',   tables: 3, status: '就绪', c: 'text-emerald-400 border-emerald-400/20', mounts: 2, active: true },
+  { name: '门店收入复盘',   tables: 5, status: '就绪', c: 'text-emerald-400 border-emerald-400/20', mounts: 1, active: false },
+  { name: '渠道收入分析',   tables: 2, status: '就绪', c: 'text-emerald-400 border-emerald-400/20', mounts: 0, active: false },
 ]
 
 const SANDBOX_CODE = [
-  { t: 'sales  = pd.read_parquet("sales.parquet")',  c: 'text-zinc-400' },
-  { t: 'refund = pd.read_parquet("refund.parquet")', c: 'text-zinc-400' },
-  { t: 'df = sales.merge(refund, on="order_id")',    c: 'text-zinc-300' },
+  { t: 'refund_total = refund.groupby("order_id").refund.sum()', c: 'text-zinc-400' },
+  { t: `paid = orders.query("status == 'paid'")`, c: 'text-zinc-400' },
+  { t: 'df = paid.join(refund_total, on="order_id")', c: 'text-zinc-300' },
   { t: 'df["net"] = df.amount - df.refund.fillna(0)', c: 'text-zinc-300' },
-  { t: 'df.groupby("store").net.sum()', c: 'text-blue-300' },
+  { t: 'df.groupby("channel").net.sum()', c: 'text-blue-300' },
 ]
 
 const CLEAN_STEPS = [
-  { label: '发现 3 行重复数据', tag: '已删除', c: 'text-emerald-400 border-emerald-400/20' },
-  { label: '12 个缺失值补全', tag: '已填补', c: 'text-emerald-400 border-emerald-400/20' },
-  { label: '2 个异常值截断', tag: '已截断', c: 'text-amber-400 border-amber-400/20' },
-  { label: '生成数据质量报告', tag: '完成', c: 'text-blue-400 border-blue-400/20' },
+  { label: '订单键唯一性', tag: '已检查', c: 'text-emerald-400 border-emerald-400/20' },
+  { label: '金额类型与有效范围', tag: '已检查', c: 'text-emerald-400 border-emerald-400/20' },
+  { label: '日期有效性与退款关联', tag: '已检查', c: 'text-emerald-400 border-emerald-400/20' },
+  { label: '数据完整截至日期', tag: '由你确认', c: 'text-blue-300 border-blue-400/20' },
 ]
 
 const AGENT_STEPS = [
-  { fn: 'inspect_data', detail: '3 张表 · 探查字段类型与主键' },
-  { fn: 'run_python', detail: '沙箱内跨表关联 · 真实毛利计算' },
-  { fn: 'declare_chart', detail: '门店毛利对比 · KPI 卡片已输出' },
+  { fn: '读取结构', detail: '确认当前项目的数据源与可用字段' },
+  { fn: '只读查询', detail: '执行调查，并核对结果与证据引用' },
+  { fn: '返回判定', detail: '有证据的结论与未解假设分开展示' },
 ]
 
-// 自动语义层 + ER：导入时自动推断的实体与关系
+// 示例关系用于说明上下文，不代表自动确认业务口径。
 const ER_ENTITIES = [
   { name: 'sales', label: '订单事实表', fields: [
-    { c: 'order_id', tag: 'PK' }, { c: 'store_id', tag: '' }, { c: 'amount', tag: '' }, { c: 'ds', tag: '' },
+    { c: 'order_id', tag: 'PK' }, { c: 'channel_id', tag: 'FK' }, { c: 'amount', tag: '' }, { c: 'ds', tag: '' },
   ] },
   { name: 'refund', label: '退货表', fields: [
     { c: 'refund_id', tag: 'PK' }, { c: 'order_id', tag: 'FK' }, { c: 'refund_amt', tag: '' },
   ] },
-  { name: 'subsidy', label: '补贴表', fields: [
-    { c: 'subsidy_id', tag: 'PK' }, { c: 'store_id', tag: 'FK' }, { c: 'amount', tag: '' },
+  { name: 'channels', label: '渠道维度表', fields: [
+    { c: 'channel_id', tag: 'PK' }, { c: 'channel_name', tag: '' }, { c: 'source', tag: '' },
   ] },
 ]
 
 const ER_EDGES = [
-  { from: 'refund.order_id', to: 'sales.order_id', card: 'N:1', conf: 96 },
-  { from: 'subsidy.store_id', to: 'sales.store_id', card: 'N:1', conf: 88 },
+  { from: 'refund.order_id', to: 'sales.order_id', card: 'N:1', note: '关联键候选' },
+  { from: 'sales.channel_id', to: 'channels.channel_id', card: 'N:1', note: '关联键候选' },
 ]
 
-const MANUAL_STEPS = [
-  '人肉读每张表，猜字段含义',
-  '手写数据字典',
-  '逐对定义主键 / 外键 / JOIN',
-  '标注口径、枚举值',
-  '反复试错验证 JOIN 不膨胀',
-]
-
-const AUTO_STEPS = [
-  { t: '上传 CSV / ZIP', d: '多表一次导入' },
-  { t: '自动 profile + LLM 推断语义', d: '表义 · 粒度 · 主键 · 字段口径 · 枚举' },
-  { t: 'FK 候选 overlap 检测', d: '主外键 · 业务键 · 置信度' },
-  { t: 'ER 图 + 语义层就绪', d: '带 cardinality 与风险标注' },
-]
-
-// 可信凭证 Evidence Pack
-const EVIDENCE_CHAIN = [
-  { fn: 'db_list_tables', ms: '190ms' },
-  { fn: 'db_describe_table', ms: '160ms' },
-  { fn: 'db_execute_sql', ms: '3.1s' },
-  { fn: 'execute_analysis', ms: '3.6s' },
+const CONTEXT_STEPS = [
+  { t: '结构与字段', d: '读取表、字段类型与可用关系，减少反复描述。' },
+  { t: '业务含义', d: '保留表义与关系候选，关键业务定义仍由你核对。' },
+  { t: '质量与历史', d: '在项目中查看质量信息、分析结果与已保存方法。' },
 ]
 
 const LINEAGE = [
-  { k: '结论', v: '华东区利润 ¥1.2M 居首', accent: '#fff' },
-  { k: '执行', v: 'execute_analysis · declare_chart', accent: '#60a5fa' },
-  { k: 'SQL', v: 'SELECT region_name, SUM(mj_profit) … JOIN dim_region', accent: '#a78bfa' },
-  { k: '数据源', v: 'dw_trd_ord_di ⋈ dim_region', accent: '#34d399' },
-  { k: '数据指纹', v: 'sql:sha256:pqr678', accent: '#f7cc8f' },
+  { k: '指标', v: '本期净收入 ¥105,600', accent: '#fff' },
+  { k: '确认口径', v: 'v3 · 退款按发生期归属', accent: '#60a5fa' },
+  { k: '计算结果', v: '¥118,000 − ¥12,400 = ¥105,600', accent: '#34d399' },
+  { k: '查询与来源', v: '只读 SQL · orders / refunds', accent: '#a1a1aa' },
+  { k: '分析快照', v: '9 月 15–28 日 · 版本与结果保留', accent: '#f7cc8f' },
 ]
 
-const GUARDRAILS = ['SQL 只读 · 非 SELECT 拦截', 'JOIN 膨胀基数检测', '沙箱禁止网络出口']
+const GUARDRAILS = ['只读 SQL 安全链', '计算与质量检查', '证据不足明确标注']
+
+const FAQ = [
+  { q: '我需要先学会写 SQL 吗？', a: '你可以通过字段选择和口径确认建立收入看板，再从变化发起调查。Agent 可以协助查询和分析；你仍可以展开 SQL、计算结果与证据，核对数字的含义。' },
+  { q: '现在可以分析什么数据？', a: '一个数据项目目前绑定一个外部数据库或一个数据空间，数据空间中可以有多张表。已落地的指标流程从订单与退款的收入分析开始，也保留对话式数据探索；多个独立来源统一建仓仍在规划中。' },
+  { q: '我的数据会发送给模型吗？', a: '本地运行时，项目数据与分析状态保存在本机。使用远程模型时，完成任务所需的提示、结构或查询结果可能发送给你配置的模型服务；具体范围取决于分析路径。本地运行不等于模型调用完全离线。' },
+  { q: 'AI 给出的结果都可信吗？', a: '确认口径的收入分析会执行计算、质量检查与贡献对账，调查保留 SQL 和证据。校验通过有具体范围，不能自动证明业务因果；缺少投放、活动等依据时，相关原因会保留为证据不足。重要判断仍需要你审核。' },
+  { q: '看板会自动刷新和预警吗？', a: '目前支持保存、再次打开与手动刷新，旧快照保留。定时刷新、持续监控和主动通知尚未开放，查看最新数据需要手动刷新。' },
+  { q: '现在能下载独立桌面安装包吗？', a: '无需开发环境的独立桌面安装包仍在准备中。目前可以通过工作台体验入口使用，正式下载就绪后会在这里开放。' },
+]
 
 // ── Spring animation variant ───────────────────────────────────
 
@@ -263,13 +221,14 @@ const slideUp = (delay = 0) => ({
 // ── Page ──────────────────────────────────────────────────────
 
 export default function LandingPage() {
-  const router = useRouter()
   const [authed, setAuthed] = useState(false)
   useEffect(() => { setAuthed(isAuthenticated()) }, [])
-  const go = () => router.push(authed ? '/' : '/login')
+  const workbenchHref = authed ? '/' : '/login'
 
   return (
-    <main className="relative min-h-screen overflow-x-hidden text-white" style={{ background: '#080808' }}>
+    <MotionConfig reducedMotion="user">
+    <main className="landing-page relative min-h-svh overflow-x-clip text-white" style={{ background: '#080808' }}>
+      <noscript><style>{`.landing-page [style*="opacity"] { opacity: 1 !important; transform: none !important; }`}</style></noscript>
 
       {/* Grain */}
       <div className="pointer-events-none fixed inset-0 z-[1] opacity-[0.025]" style={{
@@ -301,263 +260,66 @@ export default function LandingPage() {
 
         {/* Nav links */}
         <div className="hidden md:flex items-center gap-1">
-          {['范式', '功能', '定价', '文档'].map(label => (
-            <a key={label} href={`#${label}`} className="px-3.5 py-2 text-[13px] text-zinc-500 transition hover:text-zinc-200 rounded-lg hover:bg-white/[0.04]">
+          {[{ label: '分析流程', id: 'workflow' }, { label: '产品能力', id: 'features' }, { label: '可信分析', id: 'trust' }, { label: '常见问题', id: 'faq' }].map(({ label, id }) => (
+            <a key={label} href={`#${id}`} className="px-3.5 py-2 text-[13px] text-zinc-400 transition hover:text-zinc-200 rounded-lg hover:bg-white/[0.04]">
               {label}
             </a>
           ))}
         </div>
 
         {/* CTA */}
-        <button onClick={go} className="rounded-full border border-white/[0.09] bg-white/[0.04] px-4 py-2 text-sm font-medium text-zinc-300 backdrop-blur-md transition hover:bg-white/[0.08] hover:text-white">
-          进入工作台 →
-        </button>
+        <a href={workbenchHref} className="inline-flex min-h-11 items-center rounded-full border border-white/[0.09] bg-white/[0.04] px-4 py-2 text-sm font-medium text-zinc-300 transition hover:bg-white/[0.08] hover:text-white">
+          进入工作台
+        </a>
       </nav>
 
       {/* ── Hero ── */}
       <section className="relative z-10 mx-auto max-w-3xl px-6 pt-8 pb-12 text-center md:pt-12">
         <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.55, ease: [0.16,1,0.3,1] }}>
-          {/* Eyebrow */}
-          <div className="mb-5 inline-flex items-center gap-2 rounded-full border border-white/[0.08] bg-white/[0.03] px-3.5 py-1.5 text-[12px] text-zinc-400 backdrop-blur-md">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]" />
-            像 agent 一样工作 · 就在你的数据仓库里
-          </div>
-          <h1 className="text-[40px] font-extrabold leading-[1.08] tracking-[-0.05em] text-white md:text-[64px] [font-family:var(--font-red-hat-display)]">
-            不是又一个问答框
-            <br />
-            <span className="bg-gradient-to-r from-blue-300 via-blue-400 to-emerald-300 bg-clip-text text-transparent">
-              是住进你数仓的 AI 分析师
-            </span>
+          <h1 className="text-[36px] font-extrabold leading-[1.18] tracking-[-0.045em] text-white sm:text-[52px] md:text-[64px] [font-family:var(--font-red-hat-display)]">
+            把数据变化<br />变成有依据的判断
           </h1>
-          <p className="mx-auto mt-5 max-w-xl text-[17px] leading-relaxed text-zinc-500">
-            把数据建成一个空间——AI 在里面探查字段、写代码清洗、跨表计算、出结论。
-            <span className="text-zinc-400">记得住、能复用、每一步可追溯。</span>
+          <p className="mx-auto mt-6 max-w-2xl text-base leading-8 text-zinc-300 md:text-lg">
+            AI 数据分析工作台，把指标口径、看板、证据调查和可重跑的方法，留在同一个数据项目。
           </p>
           <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
-            <button onClick={go} className="rounded-xl bg-white px-7 py-3.5 text-sm font-bold text-black shadow-[0_0_28px_rgba(255,255,255,0.1)] transition hover:scale-[1.02]">
-              免费开始使用
-            </button>
-            <a href="#paradigm" className="px-5 py-3.5 text-sm text-zinc-600 transition hover:text-zinc-300">
-              看它怎么工作 ↓
+            <a href={workbenchHref} className="inline-flex min-h-12 items-center rounded-xl bg-white px-7 py-3.5 text-sm font-bold text-black shadow-[0_0_28px_rgba(255,255,255,0.1)] transition hover:scale-[1.02]">
+              进入工作台
+            </a>
+            <a href="#product-demo" className="px-5 py-3.5 text-sm text-zinc-400 transition hover:text-zinc-300">
+              体验分析流程 ↓
             </a>
           </div>
+          <p className="mt-5 text-xs leading-6 text-zinc-400">确认一次口径 · 保留每次结果 · 下一次继续分析</p>
         </motion.div>
       </section>
 
-      {/* ── Product Window ── */}
-      <section className="relative z-10 w-full px-5 md:px-8">
-        <div className="mx-auto" style={{ maxWidth: 1480 }}>
+      <section id="product-demo" aria-label="交互式产品流程演示" className="relative z-10 mx-auto w-full max-w-[1320px] scroll-mt-6 px-4 md:px-8">
+        <AnalysisPreview workbenchHref={workbenchHref} />
+      </section>
 
-          {/* Deep glow behind window */}
-          <div
-            className="pointer-events-none absolute -inset-x-[4%] -bottom-[100px] top-[10%]"
-            style={{ background: 'radial-gradient(ellipse 80% 60% at 50% 85%, rgba(37,99,235,0.22), transparent 70%)' }}
-          />
-
-          <motion.div
-            initial={{ opacity: 0, y: 32 }} animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.75, delay: 0.22, ease: [0.16,1,0.3,1] }}
-            className="relative overflow-hidden rounded-2xl border border-white/[0.07]"
-            style={{
-              background: '#0f0f0f',
-              boxShadow: '0 0 0 1px rgba(255,255,255,0.055), 0 24px 48px rgba(0,0,0,0.9), 0 48px 100px rgba(0,0,0,0.55), 0 8px 16px rgba(0,0,0,0.7)',
-            }}
-          >
-            {/* Window chrome */}
-            <div className="flex items-center gap-1.5 border-b border-white/[0.05] px-4 py-2.5" style={{ background: '#161616' }}>
-              <span className="h-3 w-3 rounded-full" style={{ background: '#ff5f56' }} />
-              <span className="h-3 w-3 rounded-full" style={{ background: '#febc2e' }} />
-              <span className="h-3 w-3 rounded-full" style={{ background: '#28c840' }} />
-              <span className="mx-auto text-[10px] font-medium tracking-[0.35em] text-white/[0.14]">OPSMIND</span>
-            </div>
-
-            <div className="flex" style={{ minHeight: 480 }}>
-
-              {/* Sidebar */}
-              <div className="hidden lg:flex w-[230px] shrink-0 flex-col border-r border-white/[0.045]" style={{ background: '#0b0b0b' }}>
-                {/* Brand */}
-                <div className="flex items-center gap-2.5 border-b border-white/[0.04] px-4 py-3.5">
-                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-sm font-bold text-white/80" style={{ background: 'linear-gradient(135deg,rgba(59,130,246,0.5),rgba(37,99,235,0.2))' }}>O</div>
-                  <div>
-                    <div className="text-[13px] font-semibold text-white/75">OpsMind</div>
-                    <div className="text-[10px] text-white/28">AI 数据工作台</div>
-                  </div>
-                </div>
-                {/* Nav */}
-                <div className="flex flex-col gap-0.5 p-2">
-                  {[
-                    { label: '数据空间', active: false },
-                    { label: '聊天工作台', active: true },
-                    { label: '知识库', active: false },
-                    { label: '系统设置', active: false },
-                  ].map(item => (
-                    <div key={item.label} className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-[12.5px] cursor-pointer transition-colors ${item.active ? 'text-white/85' : 'text-white/28 hover:bg-white/[0.04] hover:text-white/55'}`}
-                      style={item.active ? { background: 'rgba(255,255,255,0.065)' } : {}}>
-                      <span className={`h-1.5 w-1.5 rounded-sm shrink-0 ${item.active ? 'bg-blue-400' : 'bg-white/20'}`} />
-                      {item.label}
-                    </div>
-                  ))}
-                </div>
-                {/* Mounted dataspace */}
-                <div className="mt-3 px-2">
-                  <div className="px-2 py-1 mb-1">
-                    <span className="text-[9px] font-semibold uppercase tracking-[0.12em] text-white/[0.2]">已挂载数据空间</span>
-                  </div>
-                  <div className="rounded-lg border border-blue-400/15 px-2.5 py-2" style={{ background: 'rgba(59,130,246,0.06)' }}>
-                    <div className="flex items-center gap-2">
-                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400/80" />
-                      <span className="flex-1 truncate text-[11px] text-white/75">Q3 销售数仓</span>
-                      <span className="rounded border border-white/[0.08] px-1.5 py-0.5 text-[9px] text-white/40">3 表</span>
-                    </div>
-                    <div className="mt-1 pl-3.5 text-[10px] text-white/30">sales · refund · subsidy</div>
-                  </div>
-                </div>
-                {/* Sessions */}
-                <div className="mt-3 px-2">
-                  <div className="flex items-center justify-between px-2 py-1 mb-1">
-                    <span className="text-[9px] font-semibold uppercase tracking-[0.12em] text-white/[0.2]">对话列表</span>
-                    <div className="flex gap-1">
-                      <span className="flex h-4 w-4 items-center justify-center rounded bg-blue-500/20 text-[9px] text-blue-300">1</span>
-                      <span className="flex h-4 w-4 cursor-pointer items-center justify-center rounded border border-white/[0.07] text-[11px] text-white/25 hover:text-white/55 transition-colors">+</span>
-                    </div>
-                  </div>
-                  <div className="group flex items-center gap-2 rounded-lg px-2.5 py-2 cursor-pointer hover:bg-white/[0.03] transition-colors" style={{ background: 'rgba(255,255,255,0.048)' }}>
-                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400/80" />
-                    <span className="flex-1 truncate text-[11px] text-white/70">门店真实毛利</span>
-                    <span className="hidden text-[10px] text-white/22 group-hover:block">✎</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Main */}
-              <div className="flex flex-1 flex-col min-w-0">
-
-                {/* Status bar */}
-                <div className="flex flex-wrap items-center gap-1.5 border-b border-white/[0.04] px-4 py-2" style={{ background: '#111' }}>
-                  {[
-                    { text: '模型 DeepSeek', dot: 'bg-blue-400/80' },
-                    { text: '数据空间 Q3销售 · 3 表', dot: 'bg-emerald-400/70' },
-                    { text: '知识库 近库', dot: 'bg-amber-400/70' },
-                  ].map(c => (
-                    <span key={c.text} className="flex items-center gap-1.5 rounded-full border border-white/[0.055] px-2.5 py-[3px] text-[10px] text-zinc-500">
-                      <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${c.dot}`} />{c.text}
-                    </span>
-                  ))}
-                  <div className="ml-auto flex gap-1.5">
-                    <button className="rounded border border-white/[0.055] px-2.5 py-[3px] text-[10px] text-zinc-600 hover:text-zinc-400 transition-colors">工具 展开</button>
-                    <button className="rounded border border-white/[0.055] px-2.5 py-[3px] text-[10px] text-zinc-600 hover:text-zinc-400 transition-colors">状态 展开</button>
-                  </div>
-                </div>
-
-                {/* Messages */}
-                <div className="flex-1 overflow-hidden px-5 py-5 flex flex-col gap-4">
-                  {/* User */}
-                  <div className="flex justify-end">
-                    <div className="max-w-[78%] rounded-2xl rounded-tr-sm border border-blue-400/14 bg-blue-950/25 px-4 py-2.5 text-sm text-zinc-100">
-                      把销售、退货、补贴三张表关联，算每个门店的真实毛利
-                    </div>
-                  </div>
-                  {/* AI */}
-                  <div className="flex flex-col gap-3">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400 shadow-[0_0_5px_rgba(52,211,153,0.9)]" />
-                      <span className="text-[11px] text-zinc-500">Agent 完成 · 3 项工具调用</span>
-                      <span className="rounded border border-white/[0.055] px-1.5 py-0.5 text-[10px] text-zinc-600 font-mono">inspect_data</span>
-                      <span className="hidden sm:inline rounded border border-white/[0.055] px-1.5 py-0.5 text-[10px] text-zinc-600 font-mono">run_python</span>
-                      <span className="hidden md:inline rounded border border-white/[0.055] px-1.5 py-0.5 text-[10px] text-zinc-600 font-mono">declare_chart</span>
-                    </div>
-                    <p className="text-sm leading-relaxed text-zinc-300">
-                      <span className="font-semibold text-white/80">三张表已在沙箱内按 order_id 关联，剔除退货与促销补贴后，</span>门店 A 真实毛利 ¥8.4k 居首；门店 G 名义销售不低，但补贴占比过高，真实毛利垫底，建议复核投放口径。
-                    </p>
-                    {/* Chart card */}
-                    <div className="rounded-xl border border-white/[0.055] overflow-hidden" style={{ background: 'rgba(0,0,0,0.3)' }}>
-                      <div className="flex items-center gap-2 border-b border-white/[0.04] px-3 py-1.5" style={{ background: 'rgba(255,255,255,0.018)' }}>
-                        <button className="rounded border border-white/[0.055] px-2 py-0.5 text-[10px] text-zinc-600 hover:text-zinc-400 transition-colors">↓ 下载</button>
-                        <span className="text-[10px] text-zinc-700">各门店真实毛利（已剔除补贴）</span>
-                        <button className="ml-auto rounded border border-white/[0.055] px-2 py-0.5 text-[10px] text-zinc-600 hover:text-zinc-400 transition-colors">⛶ 全屏</button>
-                      </div>
-                      <div className="p-4">
-                        <div className="mb-3 grid grid-cols-3 gap-2">
-                          {[
-                            { label: '真实毛利合计', value: '¥38.9k', color: '#34d399' },
-                            { label: '补贴侵蚀', value: '-27%', color: '#f7cc8f' },
-                            { label: '最优门店', value: '门店 A', color: '#60a5fa' },
-                          ].map(m => (
-                            <div key={m.label} className="rounded-lg border border-white/[0.045] p-2.5 text-center" style={{ background: 'rgba(255,255,255,0.02)' }}>
-                              <div className="text-[10px] text-zinc-500">{m.label}</div>
-                              <div className="mt-0.5 text-base font-bold tabular-nums" style={{ color: m.color }}>{m.value}</div>
-                            </div>
-                          ))}
-                        </div>
-                        <div className="overflow-hidden rounded-lg border border-white/[0.04]">
-                          <LandingEChart option={HERO_CHART} height={140} active={true} />
-                        </div>
-                        <div className="mt-2 flex items-center gap-4 text-[10px] text-zinc-600">
-                          <span className="flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-blue-300" />真实毛利</span>
-                          <span className="flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-emerald-300" />剔除补贴后</span>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Input */}
-                <div className="border-t border-white/[0.04] px-4 py-3">
-                  <div className="rounded-xl border border-white/[0.06] px-4 py-3" style={{ background: 'rgba(255,255,255,0.022)' }}>
-                    <div className="text-sm text-zinc-700 mb-2.5">追问这个数仓里的任何问题…</div>
-                    <div className="flex items-center justify-between">
-                      <button className="text-lg leading-none text-white/20 hover:text-white/50 transition-colors">+</button>
-                      <button className="rounded-lg border border-white/[0.07] px-3 py-1 text-[11px] text-zinc-600 hover:text-zinc-300 transition-colors">快速 ↓</button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </motion.div>
+      <section id="workflow" className="relative z-10 mx-auto mt-24 w-full max-w-[1200px] scroll-mt-8 px-5 md:mt-32 md:px-8">
+        <motion.div {...slideUp()} className="max-w-2xl">
+          <h2 className="text-[28px] font-bold tracking-tight text-white md:text-[38px]">从“数变了”到“为什么”</h2>
+          <p className="mt-4 text-base leading-8 text-zinc-400">一次分析的价值，应该延续到下一次。把确认过的定义、查过的证据和有效的方法，变成项目里的积累。</p>
+        </motion.div>
+        <div className="mt-10 grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
+          {WORKFLOW.map((step, index) => <motion.div key={step.title} {...slideUp(index * 0.05)} className="rounded-2xl bg-white/[0.025] p-6">
+            <h3 className="text-lg font-semibold text-white">{step.title}</h3>
+            <p className="mt-4 text-sm leading-7 text-zinc-300">{step.body}</p>
+            <p className="mt-6 text-xs leading-6 text-blue-300">{step.detail}</p>
+          </motion.div>)}
         </div>
       </section>
 
-      {/* ── Paradigm: repo → warehouse ── */}
-      <section id="paradigm" className="relative z-10 mx-auto mt-28 w-full px-5 md:px-8" style={{ maxWidth: 1100 }}>
-        <motion.div {...slideUp()} className="text-center">
-          <div className="mb-4 inline-block font-mono text-[11px] uppercase tracking-[0.2em] text-blue-400/60">The paradigm</div>
-          <h2 className="text-[30px] font-extrabold tracking-[-0.04em] text-white md:text-[40px] [font-family:var(--font-red-hat-display)]">
-            工程师怎么在代码仓库里工作，<br className="hidden md:block" />
-            OpsMind 就怎么在你的数仓里工作
-          </h2>
-          <p className="mx-auto mt-4 max-w-xl text-sm leading-relaxed text-zinc-500">
-            通用模型是对话框里的助手——你得反复喂数据、它记不住、搞不定多张表。
-            把同一套「agent 在仓库里干活」的范式平移到数据上，就是 OpsMind。
-          </p>
-        </motion.div>
-
-        <motion.div {...slideUp(0.1)} className="mt-12 grid grid-cols-2 gap-3 md:grid-cols-4">
-          {PARADIGM.map(p => (
-            <div key={p.k} className="rounded-2xl border border-white/[0.055] p-5 transition-colors hover:border-white/[0.12]" style={{ background: 'rgba(255,255,255,0.018)' }}>
-              <div className="text-[15px] font-bold text-white [font-family:var(--font-red-hat-display)]">{p.k}</div>
-              <div className="mt-4 flex items-center gap-2 text-[12px] text-zinc-600">
-                <span className="rounded border border-white/[0.06] px-1.5 py-0.5 font-mono text-[10px]">代码</span>
-                {p.repo}
-              </div>
-              <div className="my-2 h-px w-full" style={{ background: 'linear-gradient(90deg,rgba(96,165,250,0.25),transparent)' }} />
-              <div className="flex items-center gap-2 text-[12px] text-zinc-300">
-                <span className="rounded border border-blue-400/20 bg-blue-400/5 px-1.5 py-0.5 font-mono text-[10px] text-blue-300">数据</span>
-                {p.ds}
-              </div>
-              <div className="mt-3 font-mono text-[10px] text-white/25">{p.tool}</div>
-            </div>
-          ))}
-        </motion.div>
-      </section>
-
       {/* ── Bento Features ── */}
-      <section id="功能" className="relative z-10 mx-auto mt-28 w-full px-5 pb-20 md:px-8" style={{ maxWidth: 1480 }}>
+      <section id="features" className="relative z-10 mx-auto mt-28 w-full px-5 pb-20 md:px-8" style={{ maxWidth: 1480 }}>
 
         <motion.div {...slideUp()} className="mb-14 text-center">
           <h2 className="text-[32px] font-extrabold tracking-[-0.04em] text-white md:text-[42px] [font-family:var(--font-red-hat-display)]">
-            会动手干活的 AI 分析师
+            让每次分析都有积累
           </h2>
-          <p className="mt-3 text-sm text-zinc-600">不是套模板出图——是有数仓、会写码、能追溯的完整分析链路</p>
+          <p className="mt-3 text-sm text-zinc-400">数据、定义、查询与结果，各有位置，也能在一起工作</p>
         </motion.div>
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
@@ -568,19 +330,20 @@ export default function LandingPage() {
             style={{ background: 'rgba(255,255,255,0.018)', minHeight: 320 }}
           >
             <div>
-              <span className="font-mono text-[10px] text-white/[0.18]">01</span>
-              <h3 className="mt-2 text-xl font-bold text-white [font-family:var(--font-red-hat-display)]">数据空间 · 你的私有数仓</h3>
-              <p className="mt-1 text-sm text-zinc-500">建一次、反复问。多张表自动入仓，挂到任意对话复用，AI 永远记得住你的数据。</p>
+
+              <h3 className="mt-2 text-xl font-bold text-white [font-family:var(--font-red-hat-display)]">数据项目 · 分析有自己的主场</h3>
+              <p className="mt-1 text-sm text-zinc-400">为数据源建立项目，把会话、看板、口径版本与分析方法放在一起。再次打开，从已有上下文继续。</p>
             </div>
-            <div className="flex flex-col gap-2">
+            <div className="flex flex-col gap-2" data-ui>
+              <p className="mb-1 text-xs text-zinc-400">项目列表示意</p>
               {DATASPACES.map(s => (
                 <div key={s.name} className={`flex items-center gap-3 rounded-xl border px-3.5 py-2.5 transition-colors ${s.active ? 'border-blue-400/25' : 'border-white/[0.05] hover:border-white/[0.1]'}`}
                   style={{ background: s.active ? 'rgba(96,165,250,0.06)' : 'rgba(255,255,255,0.02)' }}>
                   <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[11px] text-blue-300" style={{ background: 'rgba(59,130,246,0.12)' }}>▦</div>
                   <span className="flex-1 truncate text-[13px] font-medium text-zinc-200">{s.name}</span>
-                  <span className="shrink-0 text-[11px] text-zinc-500">{s.tables} 张表</span>
-                  {s.mounts > 0 && <span className="shrink-0 rounded-full border border-white/[0.08] px-2 py-0.5 text-[10px] text-zinc-500">挂载 {s.mounts} 对话</span>}
-                  <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] ${s.c}`}>{s.status}</span>
+                  <span className="shrink-0 text-[11px] text-zinc-400">{s.tables} 张表</span>
+                  {s.mounts > 0 && <span className="hidden shrink-0 rounded-full border border-white/[0.08] px-2 py-0.5 text-[11px] text-zinc-400 sm:inline">{s.mounts} 个会话</span>}
+                  <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] ${s.c}`}>{s.status}</span>
                 </div>
               ))}
             </div>
@@ -593,19 +356,19 @@ export default function LandingPage() {
             style={{ background: 'rgba(255,255,255,0.018)', minHeight: 320 }}
           >
             <div>
-              <span className="font-mono text-[10px] text-white/[0.18]">02</span>
-              <h3 className="mt-2 text-xl font-bold text-white [font-family:var(--font-red-hat-display)]">沙箱里真的会写代码</h3>
-              <p className="mt-1 text-sm text-zinc-500">遇到模板搞不定的，AI 直接写 Python——任意预处理、跨表关联、自定义图表。</p>
+
+              <h3 className="mt-2 text-xl font-bold text-white [font-family:var(--font-red-hat-display)]">SQL 之外，也能用 Python</h3>
+              <p className="mt-1 text-sm text-zinc-400">需要进一步探索时，让 Agent 在隔离沙箱里处理数据、做计算，过程与工具输出可以查看。</p>
             </div>
-            <div className="flex-1 rounded-xl border border-white/[0.06] p-4 font-mono text-[11.5px] leading-relaxed" style={{ background: 'rgba(0,0,0,0.35)' }}>
-              <div className="mb-2.5 flex items-center gap-1.5 text-[10px] text-zinc-600">
+            <div className="min-w-0 flex-1 overflow-x-auto rounded-xl border border-white/[0.06] p-4 font-mono text-[11.5px] leading-relaxed" style={{ background: 'rgba(0,0,0,0.35)' }}>
+              <div className="mb-2.5 flex items-center gap-1.5 text-[11px] text-zinc-400">
                 <span className="h-2 w-2 rounded-full" style={{ background: '#ff5f56' }} />
                 <span className="h-2 w-2 rounded-full" style={{ background: '#febc2e' }} />
                 <span className="h-2 w-2 rounded-full" style={{ background: '#28c840' }} />
                 <span className="ml-1.5">run_python · sandbox</span>
               </div>
               {SANDBOX_CODE.map((l, i) => (
-                <div key={i} className={l.c}>
+                <div key={i} className={`${l.c} whitespace-nowrap`}>
                   <span className="mr-2 select-none text-white/15">{i + 1}</span>{l.t}
                 </div>
               ))}
@@ -614,7 +377,7 @@ export default function LandingPage() {
               <span className="flex items-center gap-1.5 rounded-full border border-emerald-400/20 px-2.5 py-1 text-emerald-400" style={{ background: 'rgba(52,211,153,0.06)' }}>
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />在隔离沙箱中执行
               </span>
-              <span className="text-zinc-600">退出码 0 · 0.8s</span>
+              <span className="text-zinc-400">Python 分析示例</span>
             </div>
           </motion.div>
 
@@ -624,14 +387,14 @@ export default function LandingPage() {
             style={{ background: 'rgba(255,255,255,0.018)' }}
           >
             <div>
-              <span className="font-mono text-[10px] text-white/[0.18]">03</span>
-              <h3 className="mt-2 text-xl font-bold text-white [font-family:var(--font-red-hat-display)]">多表自动入仓 · 跨表关联</h3>
-              <p className="mt-1 text-sm text-zinc-500">CSV / Excel / ZIP 一传，自动建 DuckDB，跨表跑真 SQL</p>
+
+              <h3 className="mt-2 text-xl font-bold text-white [font-family:var(--font-red-hat-display)]">把表整理成可查询的数据</h3>
+              <p className="mt-1 text-sm text-zinc-400">数据空间把导入的 CSV 表整理进 DuckDB，支持同一空间内的多表查询。</p>
             </div>
             <div className="flex flex-col items-center gap-2 py-1">
               <div className="flex gap-2">
-                {['sales', 'refund', 'subsidy'].map(t => (
-                  <span key={t} className="rounded-lg border border-white/[0.07] px-2.5 py-1.5 font-mono text-[10px] text-zinc-400" style={{ background: 'rgba(255,255,255,0.02)' }}>{t}</span>
+                {['orders', 'refunds', 'channels'].map(t => (
+                  <span key={t} className="rounded-lg border border-white/[0.07] px-2.5 py-1.5 font-mono text-[11px] text-zinc-400" style={{ background: 'rgba(255,255,255,0.02)' }}>{t}</span>
                 ))}
               </div>
               <span className="text-white/20">↓</span>
@@ -640,39 +403,31 @@ export default function LandingPage() {
               </div>
               <span className="text-white/20">↓</span>
               <div className="w-full rounded-lg border border-white/[0.05] px-3 py-2 font-mono text-[10.5px] text-blue-300" style={{ background: 'rgba(0,0,0,0.3)' }}>
-                SELECT store, SUM(net)<br />FROM sales JOIN refund …
+                SELECT channel, SUM(net)<br />FROM revenue_by_order …
               </div>
             </div>
           </motion.div>
 
-          {/* Card 4 — 智能数据清洗 */}
+          {/* Card 4 — 先检查质量，再发布结果 */}
           <motion.div {...slideUp(0.24)}
             className="group md:col-span-4 flex flex-col gap-5 rounded-2xl border border-white/[0.055] p-6 transition-all duration-500 hover:border-amber-500/[0.18] hover:shadow-[0_0_0_1px_rgba(251,191,36,0.07),0_16px_48px_rgba(0,0,0,0.5)]"
             style={{ background: 'rgba(255,255,255,0.018)' }}
           >
             <div>
-              <span className="font-mono text-[10px] text-white/[0.18]">04</span>
-              <h3 className="mt-2 text-xl font-bold text-white [font-family:var(--font-red-hat-display)]">智能数据清洗</h3>
-              <p className="mt-1 text-sm text-zinc-500">脏数据自动修复，有结论才给你看</p>
+
+              <h3 className="mt-2 text-xl font-bold text-white [font-family:var(--font-red-hat-display)]">先检查质量，再发布结果</h3>
+              <p className="mt-1 text-sm text-zinc-400">固定收入分析检查重复键、金额和日期；检查失败，不覆盖上次成功快照。</p>
             </div>
             <div className="flex flex-col gap-2.5">
               {CLEAN_STEPS.map(s => (
                 <div key={s.label} className="flex items-center gap-3">
-                  <div className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] text-emerald-400" style={{ background: 'rgba(52,211,153,0.08)' }}>✓</div>
+                  <div className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] text-emerald-400" style={{ background: 'rgba(52,211,153,0.08)' }}>✓</div>
                   <span className="flex-1 text-[13px] text-zinc-300">{s.label}</span>
-                  <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] ${s.c}`}>{s.tag}</span>
+                  <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] ${s.c}`}>{s.tag}</span>
                 </div>
               ))}
             </div>
-            <div className="mt-auto">
-              <div className="flex items-center justify-between mb-1.5 text-[11px]">
-                <span className="text-zinc-500">数据质量</span>
-                <span className="font-semibold text-emerald-400">98.5%</span>
-              </div>
-              <div className="h-1.5 overflow-hidden rounded-full" style={{ background: 'rgba(255,255,255,0.05)' }}>
-                <div className="h-full rounded-full" style={{ width: '98.5%', background: 'linear-gradient(90deg,#10b981,#34d399)' }} />
-              </div>
-            </div>
+            <p className="mt-auto rounded-lg bg-amber-300/[0.06] px-3 py-3 text-xs leading-6 text-amber-200/90">遇到问题先停下来核对，保留原结果，不静默修改源数据。</p>
           </motion.div>
 
           {/* Card 5 — Agent 链路 */}
@@ -681,20 +436,20 @@ export default function LandingPage() {
             style={{ background: 'rgba(255,255,255,0.018)' }}
           >
             <div>
-              <span className="font-mono text-[10px] text-white/[0.18]">05</span>
-              <h3 className="mt-2 text-xl font-bold text-white [font-family:var(--font-red-hat-display)]">Agent 推理链路</h3>
-              <p className="mt-1 text-sm text-zinc-500">每一步工具调用都看得见、可追溯</p>
+
+              <h3 className="mt-2 text-xl font-bold text-white [font-family:var(--font-red-hat-display)]">调查过程，有迹可循</h3>
+              <p className="mt-1 text-sm text-zinc-400">查看执行步骤与结果，重要判断由你复核。</p>
             </div>
             <div className="flex flex-col">
               {AGENT_STEPS.map((step, i) => (
                 <div key={step.fn} className="flex gap-3">
                   <div className="flex flex-col items-center">
-                    <div className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] text-emerald-400" style={{ background: 'rgba(52,211,153,0.08)' }}>✓</div>
+                    <div className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] text-emerald-400" style={{ background: 'rgba(52,211,153,0.08)' }}>✓</div>
                     {i < AGENT_STEPS.length - 1 && <div className="mx-auto w-px flex-1 my-1.5" style={{ background: 'rgba(255,255,255,0.05)' }} />}
                   </div>
                   <div className="pb-4">
                     <div className="text-[12px] font-medium text-zinc-300 font-mono">{step.fn}</div>
-                    <div className="mt-0.5 text-[11px] text-zinc-600">{step.detail}</div>
+                    <div className="mt-0.5 text-[11px] text-zinc-400">{step.detail}</div>
                   </div>
                 </div>
               ))}
@@ -707,12 +462,12 @@ export default function LandingPage() {
       {/* ── Visualization gallery ── */}
       <section id="gallery" className="relative z-10 mx-auto mt-28 w-full px-5 md:px-8" style={{ maxWidth: 1480 }}>
         <motion.div {...slideUp()} className="mb-12 text-center">
-          <div className="mb-4 inline-block font-mono text-[11px] uppercase tracking-[0.2em] text-violet-400/60">Visualization</div>
+
           <h2 className="text-[28px] font-extrabold tracking-[-0.04em] text-white md:text-[40px] [font-family:var(--font-red-hat-display)]">
-            什么分析维度，都有对的图
+            把结果变成看得懂的图
           </h2>
-          <p className="mx-auto mt-4 max-w-2xl text-sm leading-relaxed text-zinc-500">
-            AI 按分析意图自动选型——<span className="text-zinc-300">38 种交互图表 + 8 种分析表格</span>，覆盖趋势 / 分布 / 构成 / 流向 / 相关 / 对比 / 达成 / 质量 / 流程 / 地理十大维度。你不用懂可视化。
+          <p className="mx-auto mt-4 max-w-2xl text-sm leading-relaxed text-zinc-400">
+            用趋势看时间变化，用对比找差异，用构成解释分布。<span className="text-zinc-300">交互图表与分析表格</span>帮助你读懂结果，再回到数据与口径核对。
           </p>
         </motion.div>
 
@@ -723,49 +478,48 @@ export default function LandingPage() {
                 <ChartThumb type={g.key} />
               </div>
               <div className="text-[11.5px] text-zinc-300">{g.name}</div>
-              <span className="rounded-full border border-white/[0.07] px-1.5 py-0.5 text-[9px] text-zinc-600">{g.dim}</span>
+              <span className="rounded-full border border-white/[0.07] px-1.5 py-0.5 text-[11px] text-zinc-400">{g.dim}</span>
             </div>
           ))}
         </motion.div>
 
-        <motion.p {...slideUp(0.16)} className="mt-7 text-center text-[12px] text-zinc-600">
-          …以及瀑布、桑基、人口金字塔、控制图、Q-Q 图等共 38 种，全部按意图自动匹配、可下载
+        <motion.p {...slideUp(0.16)} className="mt-7 text-center text-[12px] text-zinc-400">
+          图表类型示意 · 可视化用于解释结果，业务判断仍需结合口径与证据
         </motion.p>
       </section>
 
       {/* ── Semantic layer + ER ── */}
-      <section id="semantic" className="relative z-10 mx-auto mt-8 w-full px-5 pb-4 md:px-8" style={{ maxWidth: 1100 }}>
+      <section id="semantic" className="relative z-10 mx-auto mt-24 w-full px-5 pb-4 md:px-8" style={{ maxWidth: 1100 }}>
         <motion.div {...slideUp()} className="text-center">
-          <div className="mb-4 inline-block font-mono text-[11px] uppercase tracking-[0.2em] text-emerald-400/60">Semantic layer</div>
+
           <h2 className="text-[28px] font-extrabold tracking-[-0.04em] text-white md:text-[38px] [font-family:var(--font-red-hat-display)]">
-            上传表的那一刻，<br className="md:hidden" />语义层和 ER 关系已经建好了
+            让分析从数据上下文开始
           </h2>
-          <p className="mx-auto mt-4 max-w-xl text-sm leading-relaxed text-zinc-500">
-            别人要数据工程师花几天写数据字典、人肉连主外键。OpsMind 在导入时自动 profile + LLM 推断——
-            <span className="text-zinc-400">表义、字段口径、主外键、JOIN 关系，全部带置信度。</span>
+          <p className="mx-auto mt-4 max-w-xl text-sm leading-relaxed text-zinc-400">
+            数据空间支持结构画像、表义与关系候选。<span className="text-zinc-300">AI 有上下文可参考，你也有明确的业务口径可确认。</span>候选关系是调查线索，不能替代正式定义。
           </p>
         </motion.div>
 
         {/* ER diagram */}
         <motion.div {...slideUp(0.08)} className="mt-12 rounded-2xl border border-white/[0.055] p-6 md:p-8" style={{ background: 'rgba(255,255,255,0.018)' }}>
-          <div className="mb-5 flex items-center gap-2 text-[12px] text-zinc-500">
+          <div className="mb-5 flex flex-wrap items-center gap-2 text-[12px] text-zinc-400">
             <span className="flex h-5 w-5 items-center justify-center rounded-md text-[11px] text-emerald-300" style={{ background: 'rgba(52,211,153,0.12)' }}>▦</span>
-            自动生成的 ER 图 · Q3 销售数仓
-            <span className="ml-auto rounded-full border border-emerald-400/20 px-2.5 py-0.5 text-[10px] text-emerald-400" style={{ background: 'rgba(52,211,153,0.06)' }}>无需人工标注</span>
+            数据空间关系示意 · 销售数据
+            <span className="ml-auto rounded-full border border-emerald-400/20 px-2.5 py-0.5 text-[11px] text-emerald-400" style={{ background: 'rgba(52,211,153,0.06)' }}>关系候选待核对</span>
           </div>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
             {ER_ENTITIES.map((e, idx) => (
               <div key={e.name} className={`rounded-xl border p-0 overflow-hidden ${idx === 0 ? 'border-blue-400/25' : 'border-white/[0.07]'}`} style={{ background: 'rgba(0,0,0,0.3)' }}>
                 <div className="flex items-center justify-between border-b border-white/[0.06] px-3.5 py-2" style={{ background: idx === 0 ? 'rgba(96,165,250,0.08)' : 'rgba(255,255,255,0.02)' }}>
                   <span className="font-mono text-[12px] font-semibold text-zinc-200">{e.name}</span>
-                  <span className="text-[10px] text-zinc-500">{e.label}</span>
+                  <span className="text-[11px] text-zinc-400">{e.label}</span>
                 </div>
                 <div className="flex flex-col">
                   {e.fields.map(f => (
                     <div key={f.c} className="flex items-center gap-2 border-b border-white/[0.03] px-3.5 py-1.5 last:border-0">
                       <span className="flex-1 font-mono text-[11.5px] text-zinc-400">{f.c}</span>
-                      {f.tag === 'PK' && <span className="rounded border border-amber-400/25 px-1.5 py-0.5 text-[9px] text-amber-300">🔑 PK</span>}
-                      {f.tag === 'FK' && <span className="rounded border border-blue-400/25 px-1.5 py-0.5 text-[9px] text-blue-300">🔗 FK</span>}
+                      {f.tag === 'PK' && <span className="rounded border border-amber-400/25 px-1.5 py-0.5 text-[11px] text-amber-300">PK</span>}
+                      {f.tag === 'FK' && <span className="rounded border border-blue-400/25 px-1.5 py-0.5 text-[11px] text-blue-300">FK</span>}
                     </div>
                   ))}
                 </div>
@@ -777,107 +531,49 @@ export default function LandingPage() {
             {ER_EDGES.map(edge => (
               <div key={edge.from} className="flex flex-wrap items-center gap-2 rounded-lg border border-white/[0.05] px-3.5 py-2 text-[11.5px]" style={{ background: 'rgba(255,255,255,0.015)' }}>
                 <span className="font-mono text-zinc-400">{edge.from}</span>
-                <span className="text-white/25">──</span>
-                <span className="rounded border border-emerald-400/20 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">{edge.card}</span>
-                <span className="text-white/25">──▶</span>
+                <span className="text-zinc-400">──</span>
+                <span className="rounded border border-emerald-400/20 px-1.5 py-0.5 font-mono text-[11px] text-emerald-300">{edge.card}</span>
+                <span className="text-zinc-400">──▶</span>
                 <span className="font-mono text-zinc-400">{edge.to}</span>
-                <span className="ml-auto flex items-center gap-1.5 text-[10px] text-zinc-500">
-                  置信度
-                  <span className="font-semibold text-emerald-400">{edge.conf}%</span>
+                <span className="ml-auto flex items-center gap-1.5 text-[11px] text-zinc-400">
+                  <span className="font-medium text-emerald-300">{edge.note}</span>
                 </span>
               </div>
             ))}
           </div>
         </motion.div>
 
-        {/* manual vs auto */}
-        <motion.div {...slideUp(0.16)} className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
-          {/* manual */}
-          <div className="rounded-2xl border border-white/[0.05] p-6" style={{ background: 'rgba(255,255,255,0.012)' }}>
-            <div className="mb-4 flex items-center justify-between">
-              <span className="text-[13px] font-semibold text-zinc-400">传统方式 · 人工</span>
-              <span className="rounded-full border border-red-400/20 px-2.5 py-0.5 text-[10px] text-red-400/80" style={{ background: 'rgba(248,113,113,0.06)' }}>约 3 天 · 易错</span>
-            </div>
-            <div className="flex flex-col gap-2.5">
-              {MANUAL_STEPS.map((s, i) => (
-                <div key={s} className="flex items-center gap-3 text-[12.5px] text-zinc-500">
-                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] text-zinc-600" style={{ background: 'rgba(255,255,255,0.04)' }}>{i + 1}</span>
-                  {s}
-                </div>
-              ))}
-            </div>
-          </div>
-          {/* auto */}
-          <div className="rounded-2xl border border-emerald-400/15 p-6" style={{ background: 'rgba(52,211,153,0.04)' }}>
-            <div className="mb-4 flex items-center justify-between">
-              <span className="text-[13px] font-semibold text-emerald-300">OpsMind · 自动</span>
-              <span className="rounded-full border border-emerald-400/25 px-2.5 py-0.5 text-[10px] text-emerald-400" style={{ background: 'rgba(52,211,153,0.08)' }}>导入即就绪 · 带置信度</span>
-            </div>
-            <div className="flex flex-col gap-2.5">
-              {AUTO_STEPS.map(s => (
-                <div key={s.t} className="flex items-start gap-3">
-                  <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] text-emerald-400" style={{ background: 'rgba(52,211,153,0.1)' }}>✓</span>
-                  <div>
-                    <div className="text-[12.5px] text-zinc-200">{s.t}</div>
-                    <div className="text-[11px] text-zinc-600">{s.d}</div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </motion.div>
+        <div className="mt-5 grid gap-5 md:grid-cols-3">
+          {CONTEXT_STEPS.map(step => <motion.div key={step.t} {...slideUp(0.1)} className="p-4"><h3 className="text-base font-medium text-zinc-200">{step.t}</h3><p className="mt-3 text-sm leading-7 text-zinc-400">{step.d}</p></motion.div>)}
+        </div>
       </section>
 
       {/* ── Trust / Evidence Pack ── */}
       <section id="trust" className="relative z-10 mx-auto mt-28 w-full px-5 pb-8 md:px-8" style={{ maxWidth: 1100 }}>
         <motion.div {...slideUp()} className="text-center">
-          <div className="mb-4 inline-block font-mono text-[11px] uppercase tracking-[0.2em] text-blue-400/60">Trust by evidence</div>
+
           <h2 className="text-[28px] font-extrabold tracking-[-0.04em] text-white md:text-[38px] [font-family:var(--font-red-hat-display)]">
-            AI 说的每个数字，都查得到出处
+            结论可以追问，依据可以展开
           </h2>
-          <p className="mx-auto mt-4 max-w-xl text-sm leading-relaxed text-zinc-500">
-            不是张口就来。每次回答自动生成一份<span className="text-zinc-300">可信凭证</span>——
-            执行了什么、用了哪张表、数字从哪算的、是否通过校验，全程可追溯、可重现。
+          <p className="mx-auto mt-4 max-w-xl text-sm leading-relaxed text-zinc-400">
+            确认口径的分析，保留版本、SQL、计算结果与快照。<span className="text-zinc-300">看到一个数字，也能知道它是怎样算出来的。</span>缺少支持的原因，明确留下不确定性。
           </p>
         </motion.div>
 
         <div className="mt-12 grid grid-cols-1 gap-3 md:grid-cols-2">
-          {/* Evidence Pack card */}
-          <motion.div {...slideUp(0.08)} className="rounded-2xl border border-white/[0.06] p-6" style={{ background: 'rgba(255,255,255,0.018)' }}>
-            <div className="mb-4 flex items-center justify-between">
-              <span className="text-[13px] font-semibold text-zinc-300">可信凭证 · Evidence Pack</span>
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/25 px-2.5 py-1 text-[11px] font-semibold text-emerald-400" style={{ background: 'rgba(52,211,153,0.08)' }}>
-                ✓ Verified
-              </span>
+          <motion.div {...slideUp(0.08)} data-ui className="rounded-2xl border border-white/[0.06] p-6" style={{ background: 'rgba(255,255,255,0.018)' }}>
+            <h3 className="text-base font-semibold text-zinc-200">让判断停在证据支持的地方</h3>
+            <div className="mt-6 space-y-4">
+              <div className="rounded-xl bg-emerald-400/[0.06] p-4"><p className="text-sm font-medium text-emerald-300">计算已核对</p><p className="mt-2 text-sm leading-7 text-zinc-300">净收入下降 ¥14,400；已支付减少与退款增加的合计一致。</p></div>
+              <div className="rounded-xl bg-blue-400/[0.06] p-4"><p className="text-sm font-medium text-blue-300">贡献已拆解</p><p className="mt-2 text-sm leading-7 text-zinc-300">搜索渠道贡献下降额的 50%，提示你优先查看相关订单。</p></div>
+              <div className="rounded-xl bg-amber-400/[0.06] p-4"><p className="text-sm font-medium text-amber-200">原因待补证据</p><p className="mt-2 text-sm leading-7 text-zinc-300">缺少活动与投放数据，不能直接归因于营销策略。</p></div>
             </div>
-            <div className="flex flex-col gap-1.5 text-[12px]">
-              <div className="flex justify-between"><span className="text-zinc-500">执行方式</span><span className="text-zinc-300">数仓查询 · db_query</span></div>
-              <div className="flex justify-between"><span className="text-zinc-500">模型</span><span className="font-mono text-zinc-400">deepseek-chat</span></div>
-            </div>
-            <div className="my-4 h-px w-full bg-white/[0.06]" />
-            <div className="mb-1.5 text-[11px] text-zinc-600">工具调用 · {EVIDENCE_CHAIN.length} 步</div>
-            <div className="flex flex-col gap-1.5">
-              {EVIDENCE_CHAIN.map(s => (
-                <div key={s.fn} className="flex items-center gap-2.5">
-                  <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[9px] text-emerald-400" style={{ background: 'rgba(52,211,153,0.1)' }}>✓</span>
-                  <span className="flex-1 font-mono text-[11.5px] text-zinc-400">{s.fn}</span>
-                  <span className="text-[10.5px] text-zinc-600">{s.ms}</span>
-                </div>
-              ))}
-            </div>
-            <div className="my-4 h-px w-full bg-white/[0.06]" />
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px]">
-              <span className="text-zinc-500">数据指纹</span>
-              <span className="font-mono text-[10.5px] text-amber-300/80">sql:sha256:pqr678</span>
-              <span className="ml-auto inline-flex items-center gap-1.5 text-emerald-400">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />Grounding 3/3 数字已回查
-              </span>
-            </div>
+            <p className="mt-5 text-xs leading-6 text-zinc-400">合成案例示意。数值一致、业务口径与因果判断有各自的验证范围。</p>
           </motion.div>
 
           {/* Lineage trace */}
           <motion.div {...slideUp(0.16)} className="rounded-2xl border border-white/[0.06] p-6" style={{ background: 'rgba(255,255,255,0.018)' }}>
-            <div className="mb-5 text-[13px] font-semibold text-zinc-300">数据血缘 · 从结论回溯到源</div>
+            <div className="mb-5 text-[13px] font-semibold text-zinc-300">分析依据 · 从数字回到定义</div>
             <div className="flex flex-col">
               {LINEAGE.map((step, i) => (
                 <div key={step.k} className="flex gap-3">
@@ -886,7 +582,7 @@ export default function LandingPage() {
                     {i < LINEAGE.length - 1 && <div className="my-1 w-px flex-1" style={{ background: 'rgba(255,255,255,0.08)' }} />}
                   </div>
                   <div className="pb-3.5 min-w-0">
-                    <div className="text-[10.5px] uppercase tracking-wide text-zinc-600">{step.k}</div>
+                    <div className="text-[10.5px] uppercase tracking-wide text-zinc-400">{step.k}</div>
                     <div className="mt-0.5 truncate font-mono text-[11.5px] text-zinc-300">{step.v}</div>
                   </div>
                 </div>
@@ -894,7 +590,7 @@ export default function LandingPage() {
             </div>
             <div className="mt-1 flex flex-wrap gap-2">
               {GUARDRAILS.map(g => (
-                <span key={g} className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] px-2.5 py-1 text-[10.5px] text-zinc-500" style={{ background: 'rgba(255,255,255,0.02)' }}>
+                <span key={g} className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] px-2.5 py-1 text-[10.5px] text-zinc-400" style={{ background: 'rgba(255,255,255,0.02)' }}>
                   <span className="h-1.5 w-1.5 rounded-full bg-blue-400/70" />{g}
                 </span>
               ))}
@@ -903,20 +599,35 @@ export default function LandingPage() {
         </div>
       </section>
 
-      {/* ── CTA ── */}
-      <section className="relative z-10 border-t border-white/[0.045] py-20 text-center">
-        <p className="mb-2 text-sm text-zinc-600">准备好了吗？</p>
-        <p className="mb-7 text-[15px] font-medium text-zinc-400">建一个数据空间，让 AI 住进去——从今天开始不依赖任何人。</p>
-        <button onClick={go} className="rounded-xl bg-white px-8 py-4 font-bold text-black shadow-[0_0_40px_rgba(255,255,255,0.07)] transition hover:scale-[1.02]">
-          免费开始使用 →
-        </button>
+      <section id="faq" className="relative z-10 mx-auto mt-24 max-w-[1050px] scroll-mt-8 px-5 md:px-8">
+        <motion.div {...slideUp()} className="mb-8"><h2 className="text-[28px] font-bold tracking-tight text-white md:text-[38px]">开始前，你可能想知道</h2><p className="mt-4 text-base leading-7 text-zinc-400">能力、数据与使用方式，先说清楚。</p></motion.div>
+        <div className="grid items-start gap-3 md:grid-cols-2">
+          {FAQ.map(item => <details key={item.q} className="group rounded-xl bg-white/[0.03] p-5"><summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-4 text-sm font-medium leading-6 text-zinc-200">{item.q}<span aria-hidden="true" className="shrink-0 text-xl text-blue-300 transition-transform group-open:rotate-45">+</span></summary><p className="mt-4 text-sm leading-7 text-zinc-400">{item.a}</p></details>)}
+        </div>
       </section>
 
+      <section id="start" className="relative z-10 mx-auto my-24 max-w-[1200px] px-5 md:my-32 md:px-8">
+        <motion.div {...slideUp()} className="flex flex-col items-start justify-between gap-8 rounded-2xl border border-blue-400/15 bg-blue-400/[0.045] px-6 py-10 md:flex-row md:items-center md:px-12 md:py-14">
+          <div><h2 className="text-[28px] font-bold tracking-tight text-white md:text-[36px]">让下一次复盘，从这里接着做</h2><p className="mt-4 max-w-xl text-sm leading-7 text-zinc-300">从一个数据项目开始，把反复解释的数字，变成可查看、可核对、可继续的分析。</p><p className="mt-3 text-xs leading-6 text-zinc-400">当前为工作台体验入口；独立桌面安装包准备中。</p></div>
+          <a href={workbenchHref} className="inline-flex min-h-12 shrink-0 items-center rounded-xl bg-white px-7 py-3.5 text-sm font-bold text-black transition hover:bg-blue-100">进入工作台</a>
+        </motion.div>
+      </section>
+      <footer className="relative z-10 mx-auto flex max-w-[1480px] flex-wrap items-center justify-between gap-5 px-5 pb-8 text-xs leading-6 text-zinc-400 md:px-8"><span className="text-base font-semibold tracking-tight text-zinc-200">OpsMind</span><p>有依据的数据分析，留得下的分析方法。</p><a href="#faq" className="min-h-11 py-3 hover:text-white">使用与数据说明</a></footer>
+
       <style>{`
+        .landing-page { color-scheme: dark; }
+        .landing-page section { scroll-margin-top: 24px; }
+        .landing-page :is(button, a, summary):focus-visible { outline: 2px solid #93c5fd; outline-offset: 5px; }
+        .landing-page button, .landing-page a, .landing-page summary { -webkit-tap-highlight-color: transparent; }
+        .landing-page summary::-webkit-details-marker { display: none; }
+        @media (prefers-reduced-motion: reduce) {
+          .landing-page *, .landing-page *::before, .landing-page *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+        }
         @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0} }
         @keyframes dot-pulse { 0%,100%{opacity:0.25} 50%{opacity:1} }
       `}</style>
 
     </main>
+    </MotionConfig>
   )
 }

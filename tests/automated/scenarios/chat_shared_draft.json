@@ -1,0 +1,14 @@
+{
+  "name": "Shared draft to parent chat run",
+  "description": "Run only on an isolated synthetic project. Reviews a manual constant SQL draft without a model; verifies SSE and durable history.",
+  "required_variables": ["email", "password", "project_id"],
+  "steps": [
+    {"name":"log in","request":{"method":"POST","path":"/api/auth/login","json":{"email":"${email}","password":"${password}"}},"expect":{"status":200},"capture":{"access_token":"json.access_token"}},
+    {"name":"create project session","request":{"method":"POST","path":"/api/data-projects/${project_id}/sessions","headers":{"Authorization":"Bearer ${access_token}"},"json":{"name":"Synthetic shared draft scenario"}},"expect":{"status":201},"capture":{"session_id":"json.id"}},
+    {"name":"create shared query draft","request":{"method":"POST","path":"/api/data-projects/${project_id}/workspace/conversations/${session_id}/drafts","headers":{"Authorization":"Bearer ${access_token}"},"json":{"kind":"query","definition":{"name":"Synthetic constant","sql":"SELECT 1 AS value","parameters":[]},"parameters":{}}},"expect":{"status":201,"json_paths":{"revision":1}},"capture":{"draft_id":"json.id"}},
+    {"name":"review and execute through parent Runtime","request":{"method":"POST","path":"/api/chat/stream","headers":{"Authorization":"Bearer ${access_token}"},"json":{"session_id":"${session_id}","query":"Run the reviewed draft","collaboration":{"request_key":"scenario-review","expected_revision":0,"review":{"draft_id":"${draft_id}","revision":1,"action":"run"}}}},"expect":{"status":200,"sse_events":["status",{"event":"response_blocks","data_paths":{"blocks.1.type":"workspace_ref","blocks.1.kind":"query","blocks.1.status":"saved"}},"done"]}},
+    {"name":"read authoritative conversation","request":{"method":"GET","path":"/api/data-projects/${project_id}/workspace/conversations/${session_id}","headers":{"Authorization":"Bearer ${access_token}"}},"expect":{"status":200,"json_paths":{"revision":1,"drafts.0.status":"applied","turns.0.status":"succeeded","turns.0.delivery":"delivered"}}},
+    {"name":"read versioned card history","request":{"method":"GET","path":"/api/sessions/${session_id}/messages","headers":{"Authorization":"Bearer ${access_token}"}},"expect":{"status":200,"json_paths":{"messages.1.response_blocks.1.type":"workspace_ref","messages.1.response_blocks.1.revision":1}}}
+  ],
+  "cleanup":[{"name":"delete isolated session","if_variables":["access_token","session_id"],"request":{"method":"DELETE","path":"/api/sessions/${session_id}","headers":{"Authorization":"Bearer ${access_token}"}},"expect":{"status":200}}]
+}

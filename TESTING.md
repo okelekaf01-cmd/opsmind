@@ -57,6 +57,13 @@ python scripts/test.py external --allow-external
 python scripts/test.py fast -- -x -vv
 ```
 
+Windows 若在 `tmp_path` 初始化阶段对默认 pytest 临时目录报 `WinError 5`，可为本次运行指定新的目录，避免改动原临时目录：
+
+```powershell
+$opsmindRunId = [guid]::NewGuid().ToString('N').Substring(0, 8)
+python scripts/test.py fast -- "--basetemp=.test-results/fast-$opsmindRunId"
+```
+
 profile 无测试时返回非零退出码，避免一个空门禁被误认为通过。
 
 ## 3. 手测等价 HTTP 场景
@@ -176,3 +183,37 @@ tests/automated/
 GitHub Actions 运行 `doctor --profile fast` 和 `coverage`，并在成功或失败时上传报告。覆盖率当前先建立基线；未确认稳定基线前不设置虚假的全仓库高阈值。
 
 2026-08-18 本地可信基线：Golden Fake Eval 10/10，fast/coverage 187/187，全仓库 statement + branch 综合覆盖率 30.0%，`src/agent_harness` 72.1%。外部 Legacy Golden、BIRD 和真实模型 benchmark 不属于默认门禁，本轮未运行。
+
+## 7. 协作查询/看板浏览器验收
+
+2026-10-24：query/dashboard integration、HTTP 与 Runtime 合同纳入默认门禁，fast/coverage 各 373 passed，综合覆盖率 39.0%。使用合成 SQLite/DuckDB，仅替换模型网络边界；不代表真实模型质量或公开 benchmark 成绩。
+
+完整浏览器旅程为显式手动验收，不在 fast 中自动启动服务。使用现有 Python、Node、Playwright 与已安装浏览器；不需要修改项目依赖或测试配置。先确认本机 8000/3000 空闲，不得终止未知进程。三个终端分别运行：
+
+```powershell
+# 仓库根目录，已激活 opmind
+python tests/automated/e2e/analyst_browser_host.py
+
+# frontend 目录
+npm.cmd run build
+npm.cmd run start -- --hostname 127.0.0.1 --port 3000
+
+# 仓库根目录；Playwright 须已可解析，或设置 PLAYWRIGHT_MODULE 指向现有模块
+# CHROME_PATH 可选，指向现有 Chrome/Chromium 可执行文件
+node tests/automated/e2e/analyst_workspace_browser.cjs
+```
+
+合成服务将应用库、来源和产物隔离至 `.test-artifacts/analyst-browser/run-*`，元数据、截图和结果报告位于其父目录。脚本只针对该合成服务的测试账号，拒绝外部 HTTP/数据库网络连接，使用 Fake Model；不接真实模型或业务数据。浏览器验证迟到提案保留编辑、只查结果、改图不重查、看板映射/排序/布局/刷新与重开，检查 1440/768/390px 和页面异常。结束后停止自己启动的两个服务，保留测试目录作为证据。若共享 pytest 临时目录权限不匹配，可为每次运行指定独立 `--basetemp=.test-results/<run>`；不要更改全局临时目录权限或覆盖其他运行。
+
+## 聊天协作回归（2026-11-03）
+
+C1～C3 的定向入口：
+
+```powershell
+python scripts/test.py integration tests/automated/integration/test_chat_collaboration.py --basetemp=.test-results/collaboration-integration
+python scripts/test.py api tests/automated/api/test_chat_collaboration_http.py --basetemp=.test-results/collaboration-api
+python scripts/test.py fast -- --basetemp=.test-results/collaboration-fast
+python scripts/test.py coverage -- --basetemp=.test-results/collaboration-coverage
+```
+
+每次使用新的 basetemp，避免复用被其他进程持有的临时目录。生成物与进程临时目录应放 D:；仅为当前测试进程设置 TEMP/TMP，不修改系统设置。`chat_shared_draft.json` 在隔离合成项目验证零模型的草稿审阅、父 Run 与历史卡片。`analyst_browser_host.py` 阻断外网，仅替换模型网络边界；`chat_collaboration_browser.cjs` 验证 Web 与 Electron 真实 preload 的同一旅程，`analyst_workspace_browser.cjs` 回归原专业入口。浏览器、Chrome/Electron 和输出 metadata 由调用方注入，不新增依赖；桌面专用构建与完整 Supervisor 启动的验收边界分别记录。

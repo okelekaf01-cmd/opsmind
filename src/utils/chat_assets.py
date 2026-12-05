@@ -404,6 +404,10 @@ def normalize_response_blocks(
             if not isinstance(raw, dict):
                 continue
             block_type = raw.get("type")
+            if block_type == "workspace_ref" and raw.get("version")==1:
+                if raw.get("kind") in {"query","chart","dashboard"} and all(isinstance(raw.get(k),str) and raw[k] for k in ("id","project_id","session_id","turn_id")):
+                    normalized.append({k:v for k,v in raw.items() if k in {"type","version","kind","id","revision","project_id","session_id","turn_id","title","status","draft_id","draft_revision","result_id","operation_id"}})
+                continue
             if block_type == "paragraph" and raw.get("content"):
                 normalized.append({
                     "type": "paragraph",

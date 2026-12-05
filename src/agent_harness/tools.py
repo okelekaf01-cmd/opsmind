@@ -569,7 +569,12 @@ class ReadSqlTool:
 
         # Do not pre-validate here: DBConnector.execute_sql owns the existing
         # SQL validator, read-only transaction policy, and result-size rules.
-        result = self._connector.execute_sql(sql, limit=limit, as_dataframe=False)
+        if request.args.get("snapshot") is True:
+            result = self._connector.execute_snapshot(sql,
+                parameters=dict(request.args.get("parameters") or {}), limit=limit or 1000,
+                cancellation_token=cancellation_token)
+        else:
+            result = self._connector.execute_sql(sql, limit=limit, as_dataframe=False)
         if not result.success:
             return ToolObservation.error(
                 "query_invalid",
@@ -580,6 +585,21 @@ class ReadSqlTool:
             )
         if _is_cancelled(cancellation_token):
             return ToolObservation.cancelled()
+        column_types = {}
+        if request.args.get("snapshot") is True:
+            from datetime import date, datetime
+            from decimal import Decimal
+            for row in result.rows:
+                for value in row.values():
+                    if (value is not None and not isinstance(value,(str,bool,int,float,Decimal,date,datetime))) or (
+                        isinstance(value,float) and not math.isfinite(value)) or (
+                        isinstance(value,Decimal) and not value.is_finite()):
+                        return ToolObservation.error("unsupported_result_value",data={"error":"查询包含不支持或非有限的值，请在 SQL 中明确转换"})
+            for column in result.columns:
+                sample = next((row[column] for row in result.rows if row[column] is not None), None)
+                column_types[column] = ("decimal" if isinstance(sample, Decimal) else
+                    "datetime" if isinstance(sample, (datetime,date)) else
+                    "number" if type(sample) in (int,float) else "unknown" if sample is None else "text")
         return ToolObservation.success(
             data={
                 "columns": result.columns,
@@ -587,6 +607,8 @@ class ReadSqlTool:
                 "row_count": result.row_count,
                 "truncated": result.truncated,
                 "elapsed_ms": result.elapsed_ms,
+                "executed_sql": result.executed_sql,
+                "column_types": column_types,
             }
         )
 

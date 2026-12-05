@@ -5,22 +5,28 @@ import { Archive, BookOpenText, ChevronDown, ChevronRight, Database, Folder, Fol
 import { usePathname, useRouter } from 'next/navigation'
 import { createDataProjectSession, deleteDataProject, getFileInfo, getSessions, listDataProjects, updateDataProject } from '@/lib/api'
 import { useAppContext } from '@/lib/context'
-import type { DataProjectInfo, FileInfo } from '@/types'
+import type { DataProjectInfo, FileInfo, Session } from '@/types'
 import { ThemeToggle } from '@/components/ui/ThemeToggle'
 import { BrandMark } from './BrandMark'
 import { NewChatButton } from './NewChatButton'
 import { SessionItem } from './SessionItem'
 
-interface SidebarProps { onClose?: () => void }
+interface SidebarProps {
+  onClose?: () => void
+  preview?: { projectId: string; projects: DataProjectInfo[]; sessions: Session[] }
+}
 
-export function Sidebar({ onClose }: SidebarProps = {}) {
-  const pathname = usePathname()
+export function Sidebar({ onClose, preview }: SidebarProps = {}) {
+  const currentPathname = usePathname()
+  const pathname = preview ? `/database/${preview.projectId}` : currentPathname
   const router = useRouter()
   const { state, dispatch } = useAppContext()
-  const { sessions, activeSessionId, uploadedFile, uploadedFiles } = state
+  const { uploadedFile, uploadedFiles } = state
+  const sessions = preview?.sessions ?? state.sessions
+  const activeSessionId = preview ? preview.sessions[0]?.id ?? null : state.activeSessionId
   const restoringSessions = useRef<Set<string>>(new Set())
-  const [projects, setProjects] = useState<DataProjectInfo[]>([])
-  const [expanded, setExpanded] = useState<Set<string>>(new Set())
+  const [projects, setProjects] = useState<DataProjectInfo[]>(() => preview?.projects ?? [])
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(preview?.projects.map(item => item.project_id)))
   const [pinnedProjects, setPinnedProjects] = useState<Set<string>>(new Set())
   const [menuProjectId, setMenuProjectId] = useState<string | null>(null)
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null)
@@ -35,13 +41,15 @@ export function Sidebar({ onClose }: SidebarProps = {}) {
   ]
 
   useEffect(() => {
+    if (preview) return
     try {
       const saved = JSON.parse(localStorage.getItem('opsmind-pinned-projects') ?? '[]') as string[]
       setPinnedProjects(new Set(saved))
     } catch { setPinnedProjects(new Set()) }
-  }, [])
+  }, [preview])
 
   useEffect(() => {
+    if (preview) return
     let cancelled = false
     Promise.all([getSessions(), listDataProjects()])
       .then(([sessionList, projectList]) => {
@@ -53,14 +61,16 @@ export function Sidebar({ onClose }: SidebarProps = {}) {
       })
       .catch(() => { if (!cancelled) setLoadError('后端不可用，无法加载项目') })
     return () => { cancelled = true }
-  }, [dispatch, pathname])
+  }, [dispatch, pathname, preview])
 
   useEffect(() => {
+    if (preview) return
     if (activeSessionId || sessions.length === 0) return
     dispatch({ type: 'SET_ACTIVE_SESSION', id: sessions[0].id })
-  }, [activeSessionId, sessions, dispatch])
+  }, [activeSessionId, sessions, dispatch, preview])
 
   useEffect(() => {
+    if (preview) return
     if (!activeSessionId) return
     const session = sessions.find(item => item.id === activeSessionId)
     if (!session?.has_file || uploadedFiles[activeSessionId] || uploadedFile?.sessionId === activeSessionId || restoringSessions.current.has(activeSessionId)) return
@@ -72,7 +82,7 @@ export function Sidebar({ onClose }: SidebarProps = {}) {
       })
       .catch(() => dispatch({ type: 'CLEAR_UPLOADED_FILE', sessionId: activeSessionId }))
       .finally(() => restoringSessions.current.delete(activeSessionId))
-  }, [activeSessionId, sessions, uploadedFiles, uploadedFile, dispatch])
+  }, [activeSessionId, sessions, uploadedFiles, uploadedFile, dispatch, preview])
 
   const sessionsByProject = useMemo(() => {
     const grouped = new Map<string, typeof sessions>()
@@ -146,7 +156,7 @@ export function Sidebar({ onClose }: SidebarProps = {}) {
     } catch (problem) { setLoadError(problem instanceof Error ? problem.message : '项目仍有活动对话，无法归档') }
   }
 
-  return <aside className="flex h-full w-[304px] shrink-0 flex-col overflow-hidden border-r border-[var(--layer-border)] bg-[var(--surface)]">
+  return <aside inert={preview ? true : undefined} aria-label={preview ? '真实产品侧栏展示，操作请使用右侧工作区' : undefined} className="flex h-full w-[304px] shrink-0 flex-col overflow-hidden border-r border-[var(--layer-border)] bg-[var(--surface)]">
     <div className="flex shrink-0 items-center gap-3 border-b border-[var(--layer-border)] px-4 py-4">
       <BrandMark size={30} />
       <div className="min-w-0 flex-1"><div className="text-[15px] font-bold tracking-[-0.03em] text-[var(--text-bright)]">OpsMind</div><div className="mt-0.5 flex items-center gap-1 text-[11px] text-[var(--text-muted)]"><Sparkles size={11} />智能工作台</div></div>
@@ -201,7 +211,7 @@ export function Sidebar({ onClose }: SidebarProps = {}) {
           {looseSessions.length > 0 && <div className="mt-4"><div className="px-2 py-1 text-[11px] font-bold text-[var(--text-muted)]">临时对话</div>{looseSessions.slice(0, 8).map(session => <SessionItem key={session.id} session={session} isActive={session.id === activeSessionId} compact />)}</div>}
         </div>
       </div>
-      <ThemeToggle />
+      {preview ? <p className="px-3 py-3 text-xs text-[var(--text-muted)]">合成项目 · 页面内演示</p> : <ThemeToggle />}
     </div>
   </aside>
 }
