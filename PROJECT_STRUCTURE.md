@@ -2,7 +2,7 @@
 
 状态：`CURRENT` · last_verified：2026-10-10（路径与职责静态核对）
 
-完整入口见 [文档导航](DOCUMENTATION.md)。本图描述当前代码边界；多源受管数仓、通用方法编排和监控的产品流程属于 TARGET。
+完整入口见 [文档导航](DOCUMENTATION.md)，系统图与分析时序见 [架构与框架选型](ARCHITECTURE.md)。多源受管数仓、通用方法编排和监控的产品流程属于 TARGET。
 
 ## 应用边界
 
@@ -31,7 +31,7 @@
 |---|---|
 | `/` | 按登录态与默认首页设置跳转 |
 | `/database` | 数据项目列表、创建与来源绑定 |
-| `/database/[projectId]` | 指标与看板、数据结构及项目调查 |
+| `/database/[projectId]` | 默认协作分析，专业编辑器、看板、数据结构与项目调查按需进入 |
 | `/chat` | 项目/兼容会话、SSE、工具轨迹与产物 |
 | `/dataspaces`、`/dataspaces/[id]` | 数据空间创建、CSV/ZIP 上传和入库进度 |
 | `/knowledge` | 文档知识库 |

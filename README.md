@@ -1,5 +1,11 @@
 # OpsMind
 
+> 🌐 **在线体验**：[opsmind.site](https://opsmind.site) · 📐 **架构说明**：[ARCHITECTURE.md](ARCHITECTURE.md) · 📄 **开源协议**：[MIT](LICENSE)
+
+OpsMind 是一个 **Local-first 数据分析工作台**。用户在数据项目里提出问题，与 AI 一起编写和审阅 SQL，保存带版本的结果、图表和看板，并在需要时复查证据或重新运行。
+
+**Agent 核心编排由 OpsMind 自研。** 普通聊天的 Agent 路径使用**自研 ReAct 循环与手写 Tool Calling 编排**。它通过 OpenAI 兼容 API 调用模型，自行解析 `tool_calls`、检查和调度工具、拦截重复调用，并把执行结果送回模型。项目协作使用结构化动作计划，显式调查使用自研 Harness，两者与普通聊天共享 `QueryRuntime` 的授权、取消、超时和事件机制。 [查看架构图与框架选型评估](ARCHITECTURE.md)
+
 当前版本为 **v0.7.0 本地预览**。交付记录和下一项验收见 [开发交接](HANDOFF.md)。
 
 本 README 以当前代码为准。全部活跃文档与历史入口见 [文档导航](DOCUMENTATION.md)；已被取代的方案见 [历史索引](docs/archive/README.md)。
@@ -16,7 +22,7 @@ OpsMind 是可独立承担数据分析任务的 Local-first 工作台，内置 A
 
 当前能力包括 Data Project、查询/图表协作工作区、通用协作看板、固定收入分析工作台与 Electron 宿主，以及以下执行基础：
 
-1. **自研 ReAct Agent**（`src/agent.py`）——OpenAI tool calling 直接搓的循环，~14 个工具 + 三层硬性防死循环
+1. **自研 ReAct 循环与 Tool Calling**在 [`src/agent.py`](src/agent.py#L1218) 中实现，支持文件分析和数据库分析两套工具集。
 2. **自研 Docker 沙箱**（`sandbox/` 独立服务）——AST 白名单 + 容器隔离 + declare 模式（让 LLM 只写计算逻辑，渲染走标准化路径）
 3. **DataSpace + 数仓知识层**（`src/services/dataspace.py` + `src/services/knowledge_base/`）——CSV → DuckDB → 三库一体（语义/关系/质量）自动构建
 4. **SQL 安全三件套**（`src/services/db_engine.py`）——RequestGuard + SQLValidator + SQLRepairer，引擎层强制只读

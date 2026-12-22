@@ -11,6 +11,7 @@
 | 使用和本地启动 | [README](README.md) | 当前能力、入口、限制和启动命令 |
 | 接手开发 | [HANDOFF](HANDOFF.md) | 阅读顺序、近期交付和待办边界 |
 | 核对当前架构 | [PROJECT_CONTEXT](PROJECT_CONTEXT.md)、[PROJECT_STRUCTURE](PROJECT_STRUCTURE.md) | CURRENT/TARGET、代码职责和证据 |
+| 查看架构图与框架选型 | [ARCHITECTURE](ARCHITECTURE.md) | 当前执行路径、业务时序、自研成本与性能对照方案 |
 | 理解产品方向 | [PRODUCT_STRATEGY](PRODUCT_STRATEGY.md) | 独立分析工作台、可复用工具、公司流程扩展边界 |
 | 运行测试 | [TESTING](TESTING.md)、[TESTING_STRATEGY](TESTING_STRATEGY.md) | 当前命令、门禁与测试策略 |
 | 查看本次能力更新 | [CHANGELOG](CHANGELOG.md) | 按日期记录交付；旧版本记录只代表当时状态 |
