@@ -143,6 +143,8 @@
 
 ### CURRENT
 
+- CURRENT（last_verified：2026-12-29）：`scripts/test.py fast` 403 项通过，2 项 external 未选中。Golden fake 10/10。合成服务在本地 Web 完成渠道汇总、基于结果绘图及调整最低金额后重查。`tests/automated/integration/test_collaboration_eval.py` 提供 SQLite/DuckDB 双库单题对照，真实 PLAN 成绩尚无。证据与命令见 [复验记录](docs/EVALUATION.md)。模型、样例或运行器变化后重验。
+
 - 2026-12-04 v0.7.0 收口复验：后端 fast 401 项通过，桌面 Node 10 项、落地页 Node 7 项通过，TypeScript 及 Web/桌面前端构建通过。Windows 快测使用独立 `--basetemp` 绕过旧临时目录权限问题，见 `TESTING.md`，后端报告见 `.test-results/junit-fast.xml`。本轮覆盖率及浏览器旅程沿用原验证日期。
 - 本地 `tests/` 下约有 70 个历史 Python 文件；它们尚未完成逐个审计和迁移，不属于默认门禁。
 - `tests/automated/` 是可信自动化测试区；`pytest.ini` 通过 `testpaths` 和 `--confcutdir` 隔离历史测试与旧 conftest。

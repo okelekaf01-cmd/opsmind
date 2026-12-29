@@ -37,7 +37,7 @@ OpsMind 的测试体系不是追求一个好看的全仓库覆盖率，而是确
 - `scripts/test.py` 提供 doctor、分层 pytest、coverage 和声明式 HTTP 场景入口。
 - 自动测试默认使用临时目录、合成 fixture，并阻断非 loopback 网络。
 - `health.json` 和 `local_session_lifecycle.json` 提供真实 HTTP 手测等价样板。
-- 最近基线（2026-10-10）：fast/coverage 各 276 passed，statement + branch 综合覆盖率 34.3%；覆盖认证/Session/Evidence 授权、Runtime、Harness 和固定收入等关键合同，不代表完整业务或真实模型能力。
+- 固定收入历史基线（2026-10-10）：fast/coverage 各 276 passed，statement + branch 综合覆盖率 34.3%；覆盖认证/Session/Evidence 授权、Runtime、Harness 和固定收入等关键合同，不代表完整业务或真实模型能力。
 - 前端没有 test、lint、typecheck script。
 - 历史测试仍混合单元、集成、脚本、真实模型评测、canary、E2E 和生成报告，不能视为当前门禁。
 - 部分测试直接调用私有方法或大量 patch 内部实现，重构时容易产生无意义失败。

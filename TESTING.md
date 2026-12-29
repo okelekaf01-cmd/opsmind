@@ -1,5 +1,7 @@
 # OpsMind 测试手册
 
+当前离线结果及受控的真实模型检查见[复验记录](docs/EVALUATION.md)。
+
 OpsMind 使用一个可信自动化测试区和一个统一脚本入口：
 
 - `tests/automated/`：默认 PR 门禁，只放可重复、可版本化的测试。

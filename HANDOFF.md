@@ -20,6 +20,8 @@
 
 ## 验证边界
 
+2026-12-29 已完成本地开源文档整理，复验见[评测记录](docs/EVALUATION.md)。已添加单题 PLAN 对照入口，真实调用和跨期任务仍待验收。
+
 2026-12-04 收口复验通过后端 fast 401 项、桌面 Node 10 项、落地页 Node 7 项、TypeScript 检查及 Web 和桌面前端构建。通过本地 HTTP 检查 `/api/health` 和 OpenAPI，两个入口与 Web、桌面包元数据均报告 `0.7.0`。Windows 快测使用独立 `--basetemp` 目录，见 [TESTING](TESTING.md)。
 
 2026-11-03 的协作验收使用临时 SQLite/DuckDB 和模型替身，覆盖 Web、Electron 隔离窗口及关联 API/Runtime，后端 fast 与 coverage 各 401 项通过。具体边界见 [协作设计](CHAT_COLLABORATION_DESIGN.md#9-当前实现与验收2026-11-03)。真实模型、外部数据库、完整桌面启动及生产应用仍待各自验收。
